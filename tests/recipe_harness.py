@@ -343,8 +343,8 @@ def running(command: list[str], ready_url: str, log: Path, **popen: Any) -> Iter
 
 
 @contextmanager
-def running_proxy(upstream: str, folder: Path) -> Iterator[str]:
-    """The proxy of this checkout, started as a user starts it. Yields its root URL."""
+def running_proxy(upstream: str, folder: Path, **settings: str) -> Iterator[str]:
+    """The proxy of this checkout, started as a user starts it, with these extra settings. Yields its root URL."""
     port = free_port()
     env = clean_env(
         folder / "proxy-home",
@@ -356,6 +356,7 @@ def running_proxy(upstream: str, folder: Path) -> Iterator[str]:
         # This process's import path: packages in the user's own site folder are not found
         # through the empty home.
         PYTHONPATH=os.pathsep.join([str(REPO_ROOT), *filter(None, sys.path)]),
+        **settings,
     )
     start = "from llm_shield_proxy.cli import main; main()"
     command = [sys.executable, "-c", start, "--host", "127.0.0.1", "--port", str(port)]

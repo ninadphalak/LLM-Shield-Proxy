@@ -119,6 +119,7 @@ from llm_shield_proxy.streaming.native_formats import (
     rehydrate_native_stream,
     restore_native_reply,
 )
+from llm_shield_proxy.streaming.provider_values import ROOT, Place, reply_place
 from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, check_reply_depth, restore_reply
 from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.streaming import (
@@ -2650,8 +2651,7 @@ async def _proxy_catch_all_internal(
                         if settings.ENABLE_RESPONSE_PII_REDACTION and not native_shaped:
                             # In the request's context, so the role's settings apply (as when streamed).
                             scan_target = await asyncio.to_thread(
-                                _redact_model_originated_json_response, res_json, vault
-
+                                _redact_model_originated_json_response, res_json, vault, reply_place(path)
                             )
                         if native_shaped:
                             # Scanned (with response redaction on) and restored as its stream would be.
@@ -3162,6 +3162,7 @@ async def _proxy_catch_all_internal(
                 vault,
                 bool(settings.ENABLE_RESPONSE_PII_REDACTION),
                 entities_detected > 0,
+                reply_place(path, is_post=False),
             )
         except RehydratedOutputTooLarge:
             logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
@@ -3233,8 +3234,11 @@ def _tripwire_response(
     return Response(content="Forbidden", status_code=403)
 
 
-def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrate: bool) -> bytes:
-    """A non-POST reply, with model-originated PII redacted and the caller's values restored.
+def _redact_passthrough_reply(
+    content: bytes, vault: Any, redact: bool, rehydrate: bool, place: Place = ROOT
+) -> bytes:
+    """A non-POST reply, or a whole one on the Envoy listener, with model-originated PII redacted
+    and the caller's values restored. `place`: see `_redact_model_originated_json_response`.
 
     JSON is walked (any root type); other UTF-8 text is scanned as text, and so is JSON nested
     deeper than the walk's bound (as the POST route's raw-text fallback does). Bytes that are
@@ -3257,7 +3261,7 @@ def _redact_passthrough_reply(content: bytes, vault: Any, redact: bool, rehydrat
             text = _RehydrateBudget().rehydrate(vault, text)
         return text.encode("utf-8")
     if redact:
-        parsed = _redact_model_originated_json_response(parsed, vault)
+        parsed = _redact_model_originated_json_response(parsed, vault, place)
     if rehydrate:
         parsed = restore_reply(parsed, vault, _RehydrateBudget())
     return jsonio.dumps(parsed)
@@ -3393,7 +3397,7 @@ def _rehydrate_json_response(res_json: Any, vault: Any, budget: Optional[_Rehydr
     return restore_reply(res_json, vault, _RehydrateBudget() if budget is None else budget)
 
 
-def _redact_model_originated_json_response(res_json: Any, vault: Any) -> Any:
+def _redact_model_originated_json_response(res_json: Any, vault: Any, place: Place = ROOT) -> Any:
     """Redact model-originated PII anywhere in a non-streaming response.
 
     Every string, not a list of shapes: the model chooses the field it writes in. An earlier version of this function walked exactly the rehydration
@@ -3402,13 +3406,14 @@ def _redact_model_originated_json_response(res_json: Any, vault: Any) -> Any:
     unscanned with `ENABLE_RESPONSE_PII_REDACTION` on.
 
     Runs before rehydration, the same order the SSE path uses; see
-    `redact_model_originated_tree` for the structural-key exception list.
+    `redact_model_originated_tree` for the structural-key exception list. `place` is what the path
+    the client called says about the reply (`provider_values.reply_place`).
 
     Any JSON root is scanned: an array reply (Gemini without alt=sse) or a bare string
     used to be returned untouched.
     """
     if isinstance(res_json, (dict, list, str)):
-        return redact_model_originated_tree(res_json, vault)
+        return redact_model_originated_tree(res_json, vault, place=place)
     return res_json
 
 

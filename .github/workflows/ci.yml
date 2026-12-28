@@ -210,6 +210,12 @@ jobs:
             exit 1
           fi
 
+      - name: Run the real SDKs through the proxy under each profile
+        env:
+          SHIELD_REQUIRE_SDKS: "1"
+        run: |
+          pytest -v tests/test_real_clients_under_each_profile.py
+
   envoy-listener:
     runs-on: ubuntu-latest
     timeout-minutes: 20

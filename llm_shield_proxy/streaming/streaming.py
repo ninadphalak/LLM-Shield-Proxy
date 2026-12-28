@@ -33,6 +33,7 @@ from llm_shield_proxy.security.canary import (
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
+from llm_shield_proxy.streaming.provider_values import ROOT, Place, id_keys, is_provider_value, place_below
 from llm_shield_proxy.streaming.reply_scan import ReplyScan, ReplyScanFailed
 
 logger = logging.getLogger(__name__)
@@ -277,6 +278,7 @@ def redact_model_originated_tree(
     skip_keys: frozenset = frozenset(),
     arguments: bool = False,
     raise_on_error: bool = False,
+    place: Place = ROOT,
 ) -> Any:
     """Recursively redact model-originated PII in EVERY string a response carries.
 
@@ -297,16 +299,20 @@ def redact_model_originated_tree(
     handled by the retention buffer. The non-streaming caller passes nothing: there is no
     buffer, so content must be scanned here or not at all. `arguments` is True inside a tool
     call's decoded arguments, where a key named `logprobs` is the caller's own.
-    `raise_on_error` is passed to the text scan.
+    `raise_on_error` is passed to the text scan. `place` is where `node` sits in the reply: what
+    the provider made is left alone there (see `provider_values`).
     """
     if isinstance(node, dict):
         sealed = sealed_keys(node)
+        ids = id_keys(node, place)
         out = {
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
+                or is_provider_value(key, value, ids, place, vault, raise_on_error)
                 else redact_model_originated_tree(
-                    value, vault, skip_keys, arguments or key in ("input", "args", "arguments"), raise_on_error
+                    value, vault, skip_keys, arguments or key in ("input", "args", "arguments"), raise_on_error,
+                    place_below(node, key, place),
                 )
             )
             for key, value in node.items()
@@ -315,7 +321,7 @@ def redact_model_originated_tree(
             match_text(out, out != node, lambda text: redact_model_originated_text(text, vault, raise_on_error))
         return out
     if isinstance(node, list):
-        return [redact_model_originated_tree(item, vault, skip_keys, arguments, raise_on_error) for item in node]
+        return [redact_model_originated_tree(item, vault, skip_keys, arguments, raise_on_error, place) for item in node]
     if isinstance(node, str):
         return redact_model_originated_text(node, vault, raise_on_error)
     return node
@@ -410,6 +416,7 @@ def _redact_sibling_strings(
     tails: Optional[_SiblingPathTails] = None,
     path: str = "",
     aside: AbstractSet[Tuple[int, str]] = frozenset(),
+    place: Place = ROOT,
 ) -> Any:
     """Redact model-originated PII in event fields OTHER than the delta content.
 
@@ -440,24 +447,29 @@ def _redact_sibling_strings(
     `aside` names the fields of this event a retention window scanned and restored, as
     (id of the object, key) while the event is alive: a field elsewhere with the same name
     is scanned.
+
+    `place` is where `node` sits in the event: the provider's ids are left alone there, as in a
+    whole reply (see `provider_values`).
     """
     if isinstance(node, dict):
-        place = id(node)
+        node_id = id(node)
         if (node.get("logprobs") or node.get("logprobsResult")) and not in_arguments(path):
             node = without_logprobs(node)
         sealed = sealed_keys(node)
+        ids = id_keys(node, place)
         return {
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS
                 or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
-                or (place, key) in aside
+                or (node_id, key) in aside
                 or _is_sealed(key, value, sealed)
+                or is_provider_value(key, value, ids, place, buffer.vault)
                 # Structural keys are skipped BEFORE the path is extended, so an `id` or a
                 # `model` never becomes a tracked path. They are stable across events, so
                 # probing them would join a value to itself and match on every event.
                 else _redact_sibling_strings(
-                    value, buffer, skip_content, tails, f"{path}.{key}", aside
+                    value, buffer, skip_content, tails, f"{path}.{key}", aside, place_below(node, key, place)
                 )
             )
             for key, value in node.items()
@@ -474,6 +486,7 @@ def _redact_sibling_strings(
                 tails,
                 f"{path}[{_list_entry_identity(item, position)}]",
                 aside,
+                place,
             )
             for position, item in enumerate(node)
         ]

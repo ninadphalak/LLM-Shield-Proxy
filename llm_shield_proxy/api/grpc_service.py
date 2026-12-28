@@ -46,6 +46,7 @@ from llm_shield_proxy.streaming.native_formats import (
     native_reply_streams,
     rehydrate_native_stream,
 )
+from llm_shield_proxy.streaming.provider_values import reply_place
 from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.streaming import rehydrate_sse_stream
 
@@ -329,7 +330,7 @@ class ExtProcService(ExternalProcessorBase):
                         if is_final:
                             try:
                                 restored = await asyncio.get_running_loop().run_in_executor(
-                                    thread_pool, contextvars.copy_context().run, _restore_whole_reply, b"".join(pieces), vault
+                                    thread_pool, contextvars.copy_context().run, _restore_whole_reply, b"".join(pieces), vault, path
                                 )
                             except ReplyScanFailed:
                                 await stream.send_message(_immediate_json(502, *upstream_io.REPLY_SCAN_FAILED))
@@ -424,7 +425,7 @@ def _reply_too_large_immediate_response() -> ProcessingResponse:
     return _immediate_json(502, "upstream_error", message, "upstream_reply_too_large")
 
 
-def _restore_whole_reply(content: bytes, vault: Any) -> Optional[bytes]:
+def _restore_whole_reply(content: bytes, vault: Any, path: Optional[str] = None) -> Optional[bytes]:
     """A reply that is no stream, as the HTTP proxy restores one; `content` itself when there is
     nothing to do, None when the values restored in it pass the proxy's limit."""
     from llm_shield_proxy.api.main import RehydratedOutputTooLarge, _redact_passthrough_reply
@@ -433,7 +434,8 @@ def _restore_whole_reply(content: bytes, vault: Any) -> Optional[bytes]:
     if not redact and TOKEN_PREFIX.encode() not in content:
         return content
     try:
-        return _redact_passthrough_reply(content, vault, redact, True)
+        place = reply_place(unquote((path or "").partition("?")[0]))
+        return _redact_passthrough_reply(content, vault, redact, True, place)
     except RehydratedOutputTooLarge:
         return None
 

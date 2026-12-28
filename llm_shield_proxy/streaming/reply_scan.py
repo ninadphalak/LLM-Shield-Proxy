@@ -141,7 +141,7 @@ def _normalized_parts(text: str) -> Iterator[Tuple[str, int, int, bool]]:
     yield text[cursor:], cursor, len(text), True
 
 
-def _found_when_normalized(shown: str) -> List[Finding]:
+def _found_when_normalized(shown: str, entropy: bool = True) -> List[Finding]:
     """What the detectors find once an unusual character is read as the plain one it stands for, or
     an invisible one is left out ("bob@example.org" with a full-width "@"). At the place in `shown`
     it came from."""
@@ -152,7 +152,7 @@ def _found_when_normalized(shown: str) -> List[Finding]:
     normalized = normalize_and_desmuggle(shown)
     if normalized == shown:
         return []
-    findings = pii_engine.detect_spans(normalized, metered=False)
+    findings = pii_engine.detect_spans(normalized, metered=False, entropy_tier=entropy)
     if not findings:
         return []
     parts = [part for part in _normalized_parts(shown) if part[0]]
@@ -226,17 +226,20 @@ class ReplyScan:
         half_length: Callable[[str], int] = lambda _text: 0,
         one_step: bool = False,
         holds: bool = True,
+        entropy: bool = True,
     ) -> None:
         """A failed scan raises ReplyScanFailed under FAIL_CLOSED, and forwards the text under
         FAIL_OPEN; with `raise_on_error` the caller gets the exception there too.
         `half_length`: how many characters at the end of a text can be the start of a stand-in.
         `one_step`: the text that is held is all that the next step will know (the guard route).
-        `holds`: False for a field beside the text, of which nothing is held (see `_at_once`)."""
+        `holds`: False for a field beside the text, of which nothing is held (see `_at_once`).
+        `entropy`: False reads the text with every detector but the one for long random strings."""
         self._vault = vault
         self._raise_on_error = raise_on_error
         self._half_length = half_length
         self._one_step = one_step
         self._holds = holds
+        self._entropy = entropy
         self.start_again()
 
     def start_again(self) -> None:
@@ -363,7 +366,7 @@ class ReplyScan:
 
         try:
             own, shown = _shown(text, self._vault)
-            findings = pii_engine.detect_spans(shown, metered=False)
+            findings = pii_engine.detect_spans(shown, metered=False, entropy_tier=self._entropy)
         except Exception as exc:  # noqa: BLE001
             if self._raise_on_error or settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
                 raise
@@ -372,7 +375,7 @@ class ReplyScan:
             logger.warning("Response PII scan failed (%s); forwarding unscanned text", type(exc).__name__)
             return [], []
         try:
-            if hidden := _found_when_normalized(shown):
+            if hidden := _found_when_normalized(shown, self._entropy):
                 findings = _joined(findings, hidden, shown)
         except Exception as exc:  # noqa: BLE001
             if self._raise_on_error or settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":

@@ -4150,6 +4150,7 @@ class PIIEngine:
         formats_of_1_8: bool = False,
         operator_choices: bool = True,
         left: Optional[List[_Span]] = None,
+        entropy_tier: bool = True,
     ) -> List[Tuple[int, int, str, str]]:
         """Returns entity spans detected by the enabled 3-tier cascade.
 
@@ -4181,6 +4182,8 @@ class PIIEngine:
                 `formats_of_1_8` (identifiers, encoded-data decisions, the query credential check).
                 The reference fields apply them themselves (_reference_spans).
             left: gets the numbers and hashes of request text that are sent as written on purpose.
+            entropy_tier: False leaves out the entropy tier only. For a value of a reply at a place where
+                the provider puts an id: to that tier an id is a key (streaming/provider_values.py).
 
         Returns:
             List of non-overlapping spans: (start_index, end_index, entity_type, matched_text)
@@ -4272,7 +4275,7 @@ class PIIEngine:
                         found_in.append((match.start(), match.end(), entity_type, text[match.start():match.end()]))
 
         # Tier 2: Shannon Entropy Analysis (Detects unformatted API keys, hashes, secret tokens)
-        if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and not tier1_only:
+        if self.enable_tier2 and settings.ENABLE_TIER2_ENTROPY and entropy_tier and not tier1_only:
             candidates = [CANDIDATE_SECRET_PATTERN]
             if "\\" in text:
                 candidates = [_escape_aware(CANDIDATE_SECRET_PATTERN), _on_an_escape(CANDIDATE_SECRET_PATTERN)]
