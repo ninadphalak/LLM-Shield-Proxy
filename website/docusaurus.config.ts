@@ -135,6 +135,9 @@ const config: Config = {
             type: 'rss',
             title: 'LLM-Shield-Proxy articles',
             description: 'Practical guides on personal data, secrets and audits when an application calls an LLM API.',
+            // Each item carries the article's description and its link, not the whole text.
+            createFeedItems: async ({defaultCreateFeedItems, ...args}) =>
+              (await defaultCreateFeedItems(args)).map(({content, ...item}) => item),
           },
         },
         theme: {
@@ -231,7 +234,13 @@ const config: Config = {
             {label: 'Limitations', to: '/docs/limitations'},
             {label: 'Compliance', to: '/docs/compliance-overview'},
             {label: 'Research', to: '/docs/research-publications'},
-            ...(showArticles ? [{label: 'Articles', to: '/articles'}] : []),
+            ...(showArticles
+              ? [
+                  {label: 'Articles', to: '/articles'},
+                  // `pathname://` makes the browser load the file itself; it is not a page of the site.
+                  {label: 'Articles feed (RSS)', to: 'pathname:///articles/rss.xml'},
+                ]
+              : []),
           ],
         },
         {

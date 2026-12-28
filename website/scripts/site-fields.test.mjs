@@ -234,3 +234,9 @@ test('the release notes index gives 1.14.0 or a newer version', () => {
   const [major, minor] = latestRelease(page).split('.').map(Number);
   assert.ok(major > 1 || (major === 1 && minor >= 14), latestRelease(page));
 });
+
+test('the footer and the article list link to the articles feed', () => {
+  for (const file of ['../docusaurus.config.ts', '../src/theme/BlogPostItems/index.tsx']) {
+    assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /pathname:\/\/\/articles\/rss\.xml/, file);
+  }
+});
