@@ -74,7 +74,8 @@ class ReplyCopies(VaultStore):
                 self._drop(next(iter(self._sessions)))
 
     def read(self, name: str, virtual_key_id: str) -> Optional[bytes]:
-        self.get_existing_vault(name, virtual_key_id)  # drops an old one, renews the others
+        if self.get_existing_vault(name, virtual_key_id) is None:  # this renews its lifetime
+            return None
         with self._lock:
             return self._copies.get(f"{virtual_key_id}:{name}")
 
