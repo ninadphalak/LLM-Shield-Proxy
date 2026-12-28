@@ -40,7 +40,7 @@ flowchart LR
 * **Other routes keep the client's value:** On a route other than a completions path, a `stream_options` object the client sent is forwarded unchanged. A client can still ask a provider for usage itself.
 * **What metering counts:** OpenAI chat and legacy completions, embeddings, the Responses API, Anthropic Messages (also chat converted for Anthropic), Gemini `generateContent` and Ollama `/api/chat` and `/api/generate`, streamed or not. Only OpenAI completions need `stream_options` for that. Input that Anthropic reports as read from or written to its cache is counted in full as `prompt`, and Gemini thinking tokens as `completion`, so the figure is not a cost.
 * **What metering does not count:** Ollama and Gemini embeddings, Claude on Vertex AI, Bedrock's own routes, a Responses API reply fetched later with GET (background mode), and the tokens Anthropic spends on compacting a conversation on its side. Through the Envoy listener, only streamed OpenAI and Anthropic replies are counted.
-* **A stream that ends early** counts what the provider had reported until then, for example when you press Esc in Claude Code. For Anthropic that is the input and almost none of the output. For OpenAI chat it is usually nothing.
+* **A stream that ends early** counts what the provider had reported until then, for example when you press Esc in Claude Code. For Anthropic that is the input and almost none of the output. For OpenAI chat and the Responses API it is usually nothing.
 
 ## FAQ
 

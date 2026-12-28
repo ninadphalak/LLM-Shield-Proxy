@@ -367,8 +367,8 @@ Other providers were not tested.
   send through the proxy.
 - **FinOps metering counts tokens, not money.** The tokens of these agents are counted for each
   proxy key and model, streamed or not. There is no price, budget or spending cap. A reply you
-  stop early, for example with Esc in Claude Code, counts its input and only the output the
-  provider had reported until then, which is almost none. Not counted: Claude on Vertex AI,
+  stop early counts what the provider had reported until then: with Esc in Claude Code that is
+  the input and almost none of the output, in Codex usually nothing. Not counted: Claude on Vertex AI,
   Bedrock's own routes, a Responses API reply fetched later (background mode), and the tokens
   Anthropic spends on compacting a conversation on its side. Through the Envoy listener, only
   streamed OpenAI and Anthropic replies are counted. See
