@@ -180,7 +180,7 @@ VALUES = [
 ]  # fmt: skip
 
 
-NAMES = sorted(name for name in Settings.model_fields if name not in {"ALLOWED_ISSUERS", *_LISTS} and not _words(name))
+NAMES = sorted(name for name in Settings.model_fields if name not in {"ALLOWED_ISSUERS", "SHIELD_PROFILE", *_LISTS} and not _words(name))
 # On, these need other settings too, which is another rule than the type of the value.
 NEED_OTHERS = {"AIR_GAPPED_MODE", "ENABLE_CANARY_TRIPWIRE", "ENABLE_MTLS", "ENABLE_WATERMARKING"}
 

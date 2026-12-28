@@ -104,8 +104,8 @@ The file can hold only these settings:
 `SYSTEM_PROMPT_VALUES`, `TOOL_DESCRIPTION_VALUES`.
 
 A file that cannot be read, or that has no `SHIELD_PROFILE` line, another setting, a setting twice or a value
-that is not valid, stops the start with a message that names the file and the line. The proxy reads the
-file at start-up. Restart it after a change.
+that is not valid, stops the start with a message that names the file, and the line if there is one. The proxy
+reads the file at start-up. Restart it after a change.
 
 The start-up log names the file, its base and what it sets:
 
