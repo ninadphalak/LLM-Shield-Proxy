@@ -344,10 +344,14 @@ TRUSTED_PLACES: Dict[str, list[Tuple[str, str]]] = {
             "text.format.schema", "input[mcp_list_tools].tools[].input_schema",
             "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
             "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
+        ],
+        id=[
+            "previous_response_id", "conversation", "conversation.id", "tools[file_search].vector_store_ids[]",
+            "tools[code_interpreter].container", "tools[code_interpreter].container.file_ids[]",
         ]),
     "openai embeddings": _rows(number=["dimensions", "input", "input[]", "input[][]"]),
     "llama.cpp completion": _rows(number=["seed", "top_k", "prompt", "prompt[]", "prompt[][]"], schema=["json_schema"]),
-    "anthropic": [*_ANTHROPIC, ("tools", "tools")],
+    "anthropic": [*_ANTHROPIC, *_rows(tools=["tools"], id=["container", "container.id"])],
     "anthropic batch": _in("requests[].params", [*_ANTHROPIC, ("schema", "tools[].input_schema")]),
     "gemini": [*_GEMINI, ("tools", "tools"), *_in("generateContentRequest", _GEMINI_NESTED)],
     "gemini batch": [
@@ -399,7 +403,10 @@ def _at(path: str, value: Any) -> Any:
 
 
 # What each kind of place leaves as sent.
-LEFT_AS_SENT = {"number": CARD, "schema": BOUNDS, "tools": [{"name": "f", "parameters": BOUNDS}]}
+LEFT_AS_SENT = {
+    "number": CARD, "schema": BOUNDS, "tools": [{"name": "f", "parameters": BOUNDS}],
+    "id": "resp_Zk3vQ8mT1xWb7RyLc5NdHs2JfPg9KaUe",  # elsewhere: test_ids_the_client_sends_back.py
+}
 PLACES = [(name, kind, path) for name, rows in TRUSTED_PLACES.items() for kind, path in sorted(rows)]
 
 
