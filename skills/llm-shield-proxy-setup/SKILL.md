@@ -23,7 +23,8 @@ the ones that the plan needs.
 - **Ask before you change.** Show each change to an application file, a Compose file or a cluster,
   and wait for a yes. A yes to the plan covers what the plan shows and nothing more.
 - **Keep the safe defaults.** `SHIELD_FAILURE_MODE` stays `FAIL_CLOSED`. `VALID_VIRTUAL_KEYS` is
-  always set. The proxy listens on `127.0.0.1` unless other machines must reach it.
+  always set. The one exception is a proxy that only Envoy uses ([envoy.md](references/envoy.md)): with no keys it
+  refuses every direct call. The proxy listens on `127.0.0.1` unless other machines must reach it.
   `TELEMETRY_ENABLED` stays off. Never choose the profile `permissive` unless the person asks for it
   and you have told them that personal data can then reach the provider when a scan fails.
 - **Sign nobody up.** Do not subscribe the person to anything, or add them to a list of users. Open

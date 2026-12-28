@@ -14,15 +14,16 @@ same pod as the proxy. In every other case, point the client at the proxy: that 
 | | Client calls the proxy | Behind Envoy |
 | :--- | :--- | :--- |
 | Values replaced in the body, the URL and the headers, and restored in the reply | yes | yes |
-| Client keys, roles, rate limits | yes | no. Envoy decides who may call. |
-| The proxy holds the provider key | yes | no. The application or Envoy sends it. |
-| Retries, a second provider, time limits for the provider | yes | no. Set these in Envoy. |
-| Tool rules (`/v1/mcp`) | yes | no |
-| Audit log | each model request | only values found in a header or in the URL |
-| Metrics for requests and latency | yes | no |
-| A conversation keeps its stand-ins | yes, with `X-Session-ID` | no. Each request stands alone. The provider sees encrypted tokens such as `[ENC_v2_...]`. |
+| Client keys, roles, rate limits | yes | Envoy's part: it decides who may call. |
+| The proxy holds the provider key | yes | The application or Envoy sends the key. |
+| Retries, a second provider, time limits for the provider | yes | Envoy's part: set them there. |
+| Tool rules (`/v1/mcp`) | yes | Clients call `/v1/mcp` on the proxy itself, with a client key. |
+| Audit log | each model request | Findings in a header or in the URL. Envoy's own access log, once turned on, has each request. |
+| Metrics for requests and latency | yes | Envoy's own metrics |
+| A conversation keeps its stand-ins | yes, with `X-Session-ID` | Each request stands alone. The provider sees encrypted tokens such as `[ENC_v2_...]`. |
 
-For an audit this matters: tell the person that values replaced in a body leave no record here.
+If the person needs an audit log of each request, let the client call the proxy and not Envoy: see
+[audit-ready.md](audit-ready.md).
 
 ## Set it up
 
@@ -66,7 +67,10 @@ volumes:
 
 - `ENABLE_EXT_PROC` is on by default. Set it all the same: then a listener that cannot start stops the proxy, with the
   reason in the log. With pip, install `llm-shield-proxy[ext-proc]`. It does not run on Windows.
-- `VALID_VIRTUAL_KEYS` stays out here. Envoy does not use it, and without it the proxy refuses every direct call.
+- `VALID_VIRTUAL_KEYS` stays out here, the one exception to the rule in [SKILL.md](../SKILL.md#rules-for-the-whole-job).
+  Envoy does not use it, and without it the proxy answers every direct call with HTTP 401. Leave `OVERRIDE_CLIENT_AUTH`
+  and `ENABLE_OPEN_BYOK_PASSTHROUGH` off, or direct calls get in. If somebody also calls the proxy itself, such as for
+  `/v1/mcp`, set the keys.
 - The application's base URL becomes `http://envoy:8080/v1`, or without `/v1` for the Anthropic SDK. It keeps its provider
   key. Do not publish port 8080 to other machines: this Envoy asks nobody for a key.
 - A request over 1 MiB gets HTTP 413 from Envoy, until the person raises the buffer limit of the listener.

@@ -72,7 +72,8 @@ autoscaling:
 - It adds pods over 70% of the processor or 80% of the memory **that is requested**, not of the limit. An idle pod is
   already at about 65% of 128Mi. If pods are added without load, raise the memory request.
 - It removes one pod a minute, after 5 quiet minutes, so that open replies can finish.
-- Turn it on in a quiet hour: for some seconds there can be only one pod, until the autoscaler sets the number.
+- Turn it on in a quiet hour. The Deployment then no longer names a number of pods. Kubernetes starts from one pod, and
+  the autoscaler brings it to `autoscaling.minReplicas` within a short time.
 
 **Check:** `kubectl -n <namespace> get hpa` shows percentages under `TARGETS`. `<unknown>` means that there is no metrics
 server, or that it has no numbers yet.
@@ -97,7 +98,8 @@ networkPolicy:
         - port: http
 ```
 
-- Leave `networkPolicy.extraIngress` out if no Prometheus reads the metrics.
+- Each further namespace that calls the proxy, also the proxy's own one and that of an Ingress, needs an entry of its own
+  in `networkPolicy.extraIngress`, like the one for monitoring. Leave out the entries that nobody needs.
 - The proxy may then call port 443 and 6379 at every address, and DNS. `networkPolicy.egressCIDRs` makes that narrower.
   Provider addresses change, so do this only for a gateway with a fixed address.
 - Another port, such as a gateway in the cluster, a name service or Redis on 6380, needs a rule in
@@ -200,7 +202,7 @@ externalSecret:
    finish. Leave `terminationGracePeriodSeconds` above `DRAIN_TIMEOUT_SECONDS`.
 4. Check the pods and the version in `/readyz`, then do parts 3 and 4 of [check-it-works.md](check-it-works.md).
 
-Keep `--atomic`. If the new pods do not start, Helm goes back by itself. Without it, Helm says `deployed` although the new pod
+Keep `--atomic`. With Helm 4 the option is `--rollback-on-failure`. If the new pods do not start, Helm goes back by itself. Without it, Helm says `deployed` although the new pod
 fails, and the old pods go on serving. Do not use `--reuse-values`: it can miss new values of the chart.
 
 To go back by hand, after a yes:

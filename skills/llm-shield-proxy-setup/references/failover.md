@@ -8,7 +8,8 @@ provider, so set retries and fallbacks there.
 
 | What the first provider does | Calls to it | Then |
 | :--- | :--- | :--- |
-| Cannot be reached, drops the connection, or answers HTTP 408 or 5xx | up to 4, with short waits, together up to about 4 seconds | the fallback provider |
+| Refuses or drops the connection, or answers HTTP 408 or 5xx | up to 4, with short waits, together up to about 4 seconds | the fallback provider |
+| Its address does not answer at all | 4, and each waits for `HTTP_CONNECT_TIMEOUT_SECONDS`: with the defaults over 40 seconds together | the fallback provider |
 | Answers HTTP 429 or 529, a rate limit | 1 | the fallback provider |
 | Got the call and does not answer in time | 1. It may still be working on it, and bill for it. | the fallback provider |
 | Answers HTTP 400, 401 or 403 | 1 | the client gets that error. **The fallback is not tried.** |
@@ -54,10 +55,11 @@ the person that the SDK in the application may retry too.
 
 - **Long answers or a reasoning model end with a timeout:** raise `HTTP_TIMEOUT_SECONDS`, or let the application stream.
 - **The fallback should take over sooner:** lower it, but keep it above the longest normal answer. A shorter limit also
-  cuts good answers off.
-- The client's own limit must be longer than all of this together: for a provider that hangs, two times
-  `HTTP_TIMEOUT_SECONDS` with a fallback. Otherwise the client gives up before the second provider answers. Look also
-  at the limit of a load balancer in front of the proxy.
+  cuts good answers off. For an address that does not answer, lower `HTTP_CONNECT_TIMEOUT_SECONDS` to 2 or 3.
+- The client's own limit must be longer than all of this together: with a fallback, two times `HTTP_TIMEOUT_SECONDS` for
+  a provider that hangs, plus four times `HTTP_CONNECT_TIMEOUT_SECONDS`. A client with a shorter limit gives up first and
+  never sees the fallback's answer. Then lower these two, or raise the client's limit. Look also at the limit of a load
+  balancer in front of the proxy.
 
 Put the settings where the way of running has its settings. In Kubernetes they go in `extraEnv`, and the person adds
 `FALLBACK_API_KEY` to the Secret with the other keys.
@@ -138,8 +140,8 @@ sends one request with invented text straight to that provider, with the applica
 ## Notice it when it happens
 
 A client does not see that the second provider answered. The proxy's log does: `UPSTREAM_RETRY_ATTEMPT` for each retry,
-and `PROVIDER_FAILOVER_TRIGGERED` with the address for each change to the fallback. There is no metric for it, so the
-person sets an alert on that word in their logs.
+and `PROVIDER_FAILOVER_TRIGGERED` with the address for each change to the fallback. The person sets
+an alert on that word in their logs.
 
 More: [retries](https://llmshieldproxy.com/docs/features/advanced-threat-defense-enterprise-resilience/antifragile-exponential-retries),
 [failover](https://llmshieldproxy.com/docs/features/advanced-threat-defense-enterprise-resilience/provider-failover-routing) and
