@@ -36,6 +36,7 @@ flowchart TD
 
 ## Implementation Details & Edge Cases
 * **Kubernetes Orchestration:** You must configure the Kubernetes `terminationGracePeriodSeconds` to be *longer* than `DRAIN_TIMEOUT_SECONDS` (e.g., 30s grace period for a 25s drain timeout). Otherwise, Kubernetes will forcefully kill the pod with `SIGKILL` before the proxy can finish draining.
+* **Docker and Compose:** With Docker, use `docker stop -t 30`, or `stop_grace_period: 30s` in Compose. Docker's own limit is 10 seconds, which is shorter than the default drain time of 25 seconds.
 * **HTTP/2 Connection Pooling:** The shared `httpx.AsyncClient` pool is closed in its entirety after the drain wait expires. The proxy does not selectively close idle sockets upon receiving the signal.
 
 ## FAQ

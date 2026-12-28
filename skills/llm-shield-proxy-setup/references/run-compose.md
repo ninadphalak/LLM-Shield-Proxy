@@ -85,17 +85,20 @@ request unmasked.
 
 ## Start it
 
-After the yes:
+After the yes, start the proxy alone:
 
 ```bash
 docker compose config --quiet
-docker compose up -d
+docker compose up -d llm-shield
 docker compose logs llm-shield
 ```
 
 The first command checks the file. Do not run it without `--quiet`: it would print the keys.
 
 Read the start-up summary in the log as described at the end of [run-local.md](run-local.md#after-the-start).
+
+When parts 1 to 3 of [check-it-works.md](check-it-works.md) pass, `docker compose up -d` starts the application
+with its new address.
 
 To upgrade, change the tag, then run `docker compose pull llm-shield` and `docker compose up -d`.
 

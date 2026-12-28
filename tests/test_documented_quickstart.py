@@ -163,7 +163,7 @@ def _without_specimens(report: str) -> str:
 @pytest.mark.parametrize(
     "page, needle",
     [
-        (CI_PAGE, "llm-shield-proxy --port"),
+        (CI_PAGE, "llm-shield-proxy --host"),
         (README, "--target-api-key sk-demo"),
         (PROXY_PAGE, "--target-api-key sk-demo"),
         (LLM_GUARD_PAGE, "--target-api-key sk-demo"),
@@ -178,6 +178,8 @@ def test_one_line_start_and_check_reports_clean(page, needle, tmp_path):
     split = proxy_line.index("llm-shield-proxy")
     env = dict(word.split("=", 1) for word in proxy_line[:split])
     doc_port = int(proxy_line[proxy_line.index("--port") + 1])
+    # The client key is published on the page, so only this machine may reach the proxy.
+    assert proxy_line[proxy_line.index("--host") + 1] == "127.0.0.1"
 
     _run_documented_pair(env, doc_port, _selfcheck_args(block), tmp_path)
 
@@ -270,7 +272,7 @@ def test_the_submit_page_one_liner_is_the_subcommand_that_needs_no_claim():
 
 def test_ci_page_powershell_example_sets_the_same_environment():
     """The PowerShell twin cannot run on Linux CI, so pin it to the bash block it mirrors."""
-    bash = _block_with(CI_PAGE, "bash", "llm-shield-proxy --port")
+    bash = _block_with(CI_PAGE, "bash", "llm-shield-proxy --host")
     proxy_line = next(w for w in _commands(bash) if "llm-shield-proxy" in w and "pip" not in w)
     bash_env = dict(word.split("=", 1) for word in proxy_line[: proxy_line.index("llm-shield-proxy")])
 

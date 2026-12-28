@@ -28,7 +28,8 @@ its other secrets.
 | Groq | `https://api.groq.com/openai/v1` | `UPSTREAM_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `UPSTREAM_API_KEY` |
 | Together | `https://api.together.xyz/v1` | `UPSTREAM_API_KEY` |
-| Another OpenAI-compatible API | its base URL | `UPSTREAM_API_KEY` |
+| Another OpenAI-compatible API, such as a company gateway | its base URL | `UPSTREAM_API_KEY` |
+| Another API in Anthropic's format, such as a company gateway | its base URL, without `/v1` | `UPSTREAM_API_KEY` |
 
 One proxy has one `UPSTREAM_BASE_URL`. For two providers, run one copy of the proxy for each, on
 different ports. Or, if the project uses LiteLLM, use its guardrail

@@ -21,6 +21,10 @@ export OPENAI_API_KEY=<provider key>
 
 In Windows PowerShell: `$env:VALID_VIRTUAL_KEYS = "<client key>"`, and the same for the other one.
 
+If the provider key stands only in a file that now gets the client key, such as the application's `.env`,
+the person first saves it in their secret store. The proxy needs it at each start, and so does undoing the
+set-up. The person makes the change in the `.env`.
+
 Your own shell may not have these variables. If so, ask the person to run the start command too.
 
 ## One Docker container
@@ -79,7 +83,10 @@ The log has a start-up summary. Check these lines:
 - `Client keys accepted:` is 1 or more.
 - `Provider key set:` is `yes`. With the LiteLLM guardrail it is `no`, and that is right.
 - `Profile:` names the profile the person chose. If the line is not there, the version is older than
-  1.16.0 and no profile is active.
+  1.16.0 and no profile is active. If replies are to be scanned, the line also holds
+  `ENABLE_RESPONSE_PII_REDACTION=true`. An older version prints nothing about it. There, check that the setting
+  is in the start command, the Compose file or the values file.
 - `Failure mode:` is `FAIL_CLOSED`, unless the person chose `permissive`.
 
-The summary never shows a key. Then go on with [wire-clients.md](wire-clients.md).
+The summary never shows a key. Then do parts 1 to 3 of [check-it-works.md](check-it-works.md). When they pass,
+go on with [wire-clients.md](wire-clients.md).

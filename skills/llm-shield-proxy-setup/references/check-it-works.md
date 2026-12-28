@@ -1,13 +1,17 @@
 # Check that it works
 
-Use invented data only. Do the checks in this order. Report each result as it is.
+Use invented data only. Do the checks in this order: parts 1 to 3 before the application uses the proxy,
+part 4 after it was switched. Report each result as it is.
 
 ## 1. The program works on this machine
 
-With pip (1.9.0 or later):
+Use the one line that fits. The first is for pip. All need version 1.9.0 or later:
 
 ```bash
 llm-shield-proxy demo
+docker run --rm ghcr.io/ninadphalak/llm-shield-proxy:vX.Y.Z demo
+docker compose exec llm-shield llm-shield-proxy demo
+kubectl -n <namespace> exec deployment/llm-shield-llm-shield-proxy -- llm-shield-proxy demo
 ```
 
 It needs no key and sends nothing off the machine. It prints what the application sent, what the
@@ -70,7 +74,16 @@ docker compose exec llm-shield llm-shield-proxy redact "Email sarah@example.com 
 ```
 
 Otherwise ask the proxy itself, which checks the client key too. It runs in a shell
-that has the client key in `SHIELD_CLIENT_KEY`, so the person may have to run it:
+that has the client key in `SHIELD_CLIENT_KEY`, so the person may have to run it. It is the
+client key that the person stored. With one client key, these set it without showing it. The first is for
+the shell that starts the proxy, the second for Kubernetes:
+
+```bash
+export SHIELD_CLIENT_KEY="$VALID_VIRTUAL_KEYS"
+export SHIELD_CLIENT_KEY="$(kubectl -n <namespace> get secret llm-shield-keys -o jsonpath='{.data.VALID_VIRTUAL_KEYS}' | base64 -d)"
+```
+
+Then:
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/guard/redact \
@@ -91,19 +104,20 @@ proxy looks the same. So look in the proxy's log too:
 ```bash
 docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
 docker compose logs llm-shield | grep -o '"entity_breakdown": {[^}]*}'
-kubectl -n <namespace> logs deployment/llm-shield-llm-shield-proxy | grep -o '"entity_breakdown": {[^}]*}'
+kubectl -n <namespace> logs -l app.kubernetes.io/name=llm-shield-proxy --tail=-1 | grep -o '"entity_breakdown": {[^}]*}'
 ```
 
-Use the one line that fits. With pip, look at the terminal of the proxy. Expect
-`"entity_breakdown": {"EMAIL": 1}`. The log holds the type and the count, not the value. The `curl`
+Use the one line that fits. The `kubectl` line reads every pod of the proxy. With pip, look at
+the terminal of the proxy. Expect `"entity_breakdown": {"EMAIL": 1}`. The log holds the type and the count, not the value. The `curl`
 check in part 3 also writes such a line, so compare before and after. No new line means that the application does
 not go through the proxy.
 
 With the LiteLLM guardrail, look instead for one `guard/redact` line and one `guard/rehydrate` line for
 the request.
 
-Last, search the project once more for the provider's host name. Each place that is left goes past the
-proxy.
+Last, search the project once more for the provider's host name. A client that still has it goes past the
+proxy. The proxy's own `UPSTREAM_BASE_URL` is right to have it. Tell the person about notes, such as a
+README, that still describe the old way.
 
 ## If something is wrong
 
