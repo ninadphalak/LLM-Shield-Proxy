@@ -275,18 +275,28 @@ def test_what_sends_more_to_the_provider_is_the_persons_decision() -> None:
     assert "let the person decide" in section.split("| What should stay")[0]
 
 
-def test_the_gap_report_keeps_its_hard_rules() -> None:
+def test_the_skill_never_posts_for_the_person() -> None:
+    for path in sorted(SKILL.rglob("*.md")):
+        text = " ".join(_text(path).split())
+        assert "gh issue create" not in text and "gh pr create" not in text, path.name
+    assert "Open no issue and no pull request for them." in " ".join(_text(SKILL / "SKILL.md").split())
+
+
+def test_the_gap_section_keeps_its_hard_rules() -> None:
     section = " ".join(_section(SKILL / "SKILL.md", "Report what this skill did not cover").split())
-    # Approval of the exact text comes before the command that posts.
-    assert "Show all of it" in section and "Post only after a yes to that exact text" in section
-    assert section.index("Post only after a yes") < section.index("gh issue create")
-    # What a report never holds.
-    never = section.split("Leave these out, always:")[1].split("3. ")[0]
+    # The person writes and sends the report. The agent does neither.
+    assert "they write the report and send it themselves" in section
+    assert "Do not write the report, not even a draft. Do not fill in the form." in section
+    assert "Do not post anything, do not run `gh`, and do not open an issue or a pull request." in section
+    # What the one line never holds.
+    never = section.split("Leave these out of that line, always:")[1].split("Do not write the report")[0]
     kinds = ("a key", "a real value", "host name", "internal URL", "name of a company or a person", "contents of a file")
-    for kind in (*kinds, "log line with data"):
+    for kind in (*kinds, "log line"):
         assert kind in never, kind
     # Once, at the end, and a no is final.
-    assert "Offer it once, at the end of the job" in section and "do not ask again" in section
+    assert "Say it once, at the end of the job" in section and "says no or says nothing, drop it" in section
+    # A suspected leak goes the private way.
+    assert "do not give the form" in section and "SECURITY.md" in section
 
 
 def test_the_gap_form_is_the_one_the_skill_links() -> None:

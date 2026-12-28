@@ -27,8 +27,7 @@ the ones that the plan needs.
   `TELEMETRY_ENABLED` stays off. Never choose the profile `permissive` unless the person asks for it
   and you have told them that personal data can then reach the provider when a scan fails.
 - **Sign nobody up.** Do not subscribe the person to anything, or add them to a list of users. Open
-  no issue for them, except the [gap report](#report-what-this-skill-did-not-cover), and that only after they
-  read its exact text and said yes.
+  no issue and no pull request for them.
 - **Use invented data only.** Never test with a real person's data or a real key in a message.
 - **Do not guess a setting.** If a setting is not in this skill, look it up in the
   [deployment guide](https://llmshieldproxy.com/docs/deployment).
@@ -179,23 +178,25 @@ Tell the person, in a few lines:
 This is for a gap only: the person needed something that this skill and the linked docs had no answer for, or
 a step here was wrong or out of date. If nothing was missing, skip this section.
 
-Offer it once, at the end of the job. Do not bring it up during the job. If the person says no, drop it and do
-not ask again.
+Say it once, at the end of the job. Do not bring it up during the job. If the person says no or says nothing,
+drop it.
 
-1. **Write the report.** Say what the person tried to do, in general words, which step or file of this skill, the
-   proxy's version, how it runs, the client library or tool, and what worked in the end.
-2. **Leave these out, always:** a key, a real value, a host name, an internal URL, the name of a company or a
-   person, the contents of a file, and a log line with data.
-3. **Show all of it,** the title too. Say that the issue is public and shows their GitHub name. Post only
-   after a yes to that exact text. If the text changes, ask again.
-4. **Post it.** If `gh` is signed in, run
-   `gh issue create --repo ninadphalak/LLM-Shield-Proxy --title "Skill gap: <short title>" --body-file <file>`.
-   Otherwise give the person the text and the
-   [form](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=skill-gap.yml) to paste it in.
+1. **Name the gap in one general line,** in this skill's own words. For example: "The skill has no step for
+   <a feature or provider, by its public name>."
+2. **Give the link** to the [form](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=skill-gap.yml).
+   Say that the issue is public and shows their GitHub name. If they want to report the gap, they write the
+   report and send it themselves.
 
-If data or a key got past the proxy, do not open an issue. Give the person the
-[security policy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md), which has the private way.
+**Leave these out of that line, always:** a key, a real value, a host name, an internal URL, the name of a
+company or a person, the contents of a file, and a log line.
 
-If the person has a working fix and wants to give it, a pull request to `skills/llm-shield-proxy-setup/` is
-welcome. The same rules hold. See
-[CONTRIBUTING.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/CONTRIBUTING.md#changes-to-the-setup-skill).
+Do not write the report, not even a draft. Do not fill in the form. Do not post anything, do not run `gh`, and
+do not open an issue or a pull request.
+
+If data or a key got past the proxy, do not give the form. Give the person the
+[security policy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md), which has the private
+way. That must not go in a public issue.
+
+A person who has a fix of their own can read
+[CONTRIBUTING.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/CONTRIBUTING.md#changes-to-the-setup-skill)
+and open the pull request themselves.
