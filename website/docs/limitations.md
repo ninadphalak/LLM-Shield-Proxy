@@ -55,6 +55,10 @@ scanned or replaced.
   the file directly.
 - **The OpenAI Batch API** starts with a file upload, so the input file is refused with HTTP 400. Send
   the requests one by one through the proxy, or run the batch directly.
+- **Anthropic Message Batches.** Creating a batch and reading its status go through the proxy. The
+  results do not: the SDK fetches them from Anthropic's own address, and the stand-ins in them are not
+  replaced with the real values. Send the requests one by one through the proxy when you need the real
+  values back.
 - **The Realtime API** (websocket). The proxy has no websocket route, so a session does not open
   through it. Connect that client directly.
 
