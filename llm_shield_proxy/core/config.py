@@ -498,8 +498,8 @@ class Settings(BaseSettings):
         default="https://api.openai.com",
         description=(
             "The address every request goes to. When it is not set, and the proxy has ANTHROPIC_API_KEY or "
-            "GEMINI_API_KEY (or ANTHROPIC_LOGIN_PASSTHROUGH is on), the path of each request names its provider: "
-            "OpenAI, Anthropic or Gemini. Set it, also to its default value, to send everything to one address."
+            "GEMINI_API_KEY (or EXTRA_PROVIDERS is set, or ANTHROPIC_LOGIN_PASSTHROUGH is on), the path of each "
+            "request names its provider: OpenAI, Anthropic, Gemini or a named one. Set it, also to its default value, to send everything to one address."
         ),
     )
     EXTRA_PROVIDERS: str = Field(

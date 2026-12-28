@@ -18,10 +18,13 @@ from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from llm_shield_proxy.coding_agent import _kept_from_agent
 from llm_shield_proxy.core import extra_providers
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
+from llm_shield_proxy.core.policy_file import PolicyFileError, read_policies
 from llm_shield_proxy.core.startup_checks import (
+    StartupRefusal,
     _named_provider_lines,
     extra_providers_refusal,
     keys_over_plain_http,
+    refusal_before_workers,
     startup_summary,
     validation_error_lines,
 )
@@ -126,6 +129,7 @@ def test_a_named_provider_gets_its_own_key_or_none(name, caller, address, provid
     monkeypatch.setattr(settings, "BEDROCK_AUTH", "sigv4")  # a named provider is never signed for
     monkeypatch.setattr(settings, "DEFAULT_UPSTREAM_PROVIDER", "anthropic")  # that is about UPSTREAM_BASE_URL
     headers = {"x-api-key": "callers-1", "x-goog-api-key": "callers-2", "api-key": "callers-3"}
+    headers.update({"Cookie": "a=callers-4", "X-Auth-Token": "callers-5", "X-Team-Secret": "callers-6", "X-Team": "blue"})
     key = CLIENT
     if caller == "shield header":
         monkeypatch.setattr(settings, "ANTHROPIC_LOGIN_PASSTHROUGH", True)
@@ -137,6 +141,8 @@ def test_a_named_provider_gets_its_own_key_or_none(name, caller, address, provid
     response = _send(method, path, CHAT if method == "POST" else None, key=key, **headers)
     assert response.status_code == 200, response.text
     assert _sent(provider) == [(expected, credentials)]
+    (request,) = provider.get_requests()
+    assert "callers-" not in str(request.headers.raw) and request.headers["x-team"] == "blue"
 
 
 def test_a_named_provider_on_the_operators_own_bedrock_host_is_not_signed_for(provider, monkeypatch):
@@ -308,6 +314,32 @@ def test_the_start_is_refused_for_an_empty_key_and_for_air_gapped_mode(monkeypat
     monkeypatch.setattr(settings, "EXTRA_PROVIDERS", "ollama=http://h")
     monkeypatch.setattr(settings, "AIR_GAPPED_MODE", True)
     assert "cannot be used with AIR_GAPPED_MODE" in extra_providers_refusal(settings)
+
+
+def test_a_start_with_several_workers_or_with_vault_checks_the_keys_too(monkeypatch):
+    monkeypatch.setenv("AZURE_KEY", "")
+    assert "entry 'azure'" in refusal_before_workers(settings)
+
+    async def nothing_there():
+        return None
+
+    monkeypatch.setattr(settings, "ENABLE_VAULT_SECRETS", True)
+    monkeypatch.setattr(vault_provider, "fetch_secrets", nothing_there)
+    monkeypatch.setattr(vault_provider, "start_background_refresh", lambda: None)
+    with pytest.raises(StartupRefusal, match="entry 'azure'"), TestClient(main.app):
+        pass
+
+
+def test_a_role_cannot_hold_the_setting(tmp_path):
+    path = tmp_path / "policies.yaml"
+    path.write_text("roles:\n  team:\n    EXTRA_PROVIDERS: a=http://h\n", encoding="utf-8")
+    with pytest.raises(PolicyFileError, match="not a setting or a key that a role can hold"):
+        read_policies(str(path), fail_closed=True)
+
+
+def test_a_raw_path_with_another_prefix_is_not_used():
+    assert provider_routes.without_prefix("ollama/a/b", b"/ollama%2Fa/b", "ollama") == ("a/b", None)
+    assert provider_routes.without_prefix("ollama/a/b", b"/ollama/a%2Fb", "ollama") == ("a/b", b"/a%2Fb")
 
 
 def test_every_page_of_the_proxy_and_first_word_of_a_cloud_path_is_reserved():

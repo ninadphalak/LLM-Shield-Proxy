@@ -72,6 +72,7 @@ from llm_shield_proxy.core.startup_checks import (
     startup_summary,
 )
 from llm_shield_proxy.engines import query_scan, request_scan, url_scan
+from llm_shield_proxy.engines.header_scan import is_credential_header
 from llm_shield_proxy.engines.pii_engine import (
     pii_engine,
     request_scan_budget,
@@ -1291,6 +1292,12 @@ def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
     return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
 
 
+def _remove_credentials(headers: Dict[str, Any]) -> None:
+    """Every header that holds a credential, by its name: the key headers, cookies, X-Auth-Token and the like."""
+    for name in [name for name in headers if name in KEY_HEADERS or is_credential_header(name)]:
+        del headers[name]
+
+
 def _move_bearer_to_x_api_key(headers: Dict[str, Any]) -> None:
     """Moves a bearer credential into `x-api-key`. A caller's own `x-api-key` stays when there is none."""
     bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
@@ -2202,8 +2209,7 @@ async def _proxy_catch_all_internal(
     aws_sign = (is_virtual_key or settings.OVERRIDE_CLIENT_AUTH) and bedrock_sigv4.enabled() and not route.named
     if route.named:
         # Its own key or none. Not the caller's, not one of the proxy's settings, not a role's.
-        for credential_header in KEY_HEADERS:
-            headers.pop(credential_header, None)
+        _remove_credentials(headers)
         if routed_key:
             put_provider_key(headers, routed_key, key_header)
         elif route.named.key_name:

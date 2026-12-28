@@ -168,7 +168,7 @@ At start-up the proxy checks the names in the `.env` files and `config.yaml` it 
 | `PORT` | `8000` | Port to bind the server. |
 | `WORKERS` | `1` | Number of Uvicorn worker processes. Above 1, set `REDIS_URL` so the workers share stored values; without it a reply restored by another worker keeps the stand-ins, and the proxy prints a WARNING at start-up. |
 | `LOG_LEVEL` | `INFO` | Log verbosity (`TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, in any case). The `llm-shield-proxy` command does not start with any other word. |
-| `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. When it is set, to any value, every request goes there. When it is not set and the proxy also has a key for Anthropic or Gemini, the path of each request decides (needs 1.16.0 or later): see [Several providers on one proxy](#several-providers-on-one-proxy). |
+| `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. When it is set, to any value, every request goes there. When it is not set and the proxy also has a key for Anthropic or Gemini, or `EXTRA_PROVIDERS` is set, the path of each request decides (needs 1.16.0 or later): see [Several providers on one proxy](#several-providers-on-one-proxy). |
 | `EXTRA_PROVIDERS` | empty | Other providers this proxy serves at the same time, such as a local model server: `name=address`, then optionally a space and the name of the environment variable that holds the key. Separate entries with commas. Clients use `http://<proxy>/<name>/v1`. Needs 1.16.0 or later: see [A local model or another provider next to the cloud ones](#a-local-model-or-another-provider-next-to-the-cloud-ones). |
 | `DEFAULT_UPSTREAM_PROVIDER` | `openai` | The provider type (`openai`, `azure`, `anthropic` or `bedrock`) used when the request has no `X-Shield-Provider` header and is not sent to an Anthropic host with a model name that contains `claude`. |
 | `AWS_REGION` | `us-east-1` | Under `BEDROCK_AUTH=sigv4`, the AWS region a Bedrock request is signed for when its host name does not name one. `bedrock-runtime.<region>.amazonaws.com` names its region, so with that host this setting is not read. |
@@ -203,7 +203,7 @@ Point every client at this proxy, as you would with one provider. The path that 
 | `/v1beta/...`, `/v1/models/<model>:generateContent` and the other paths that only Gemini has | Gemini |
 | A path that more than one of them has, such as `/v1/models` or `/v1/files` | Anthropic when the request has an `anthropic-version` header, Gemini when it has an `x-goog-api-key` header, otherwise OpenAI. The Anthropic and Gemini SDKs send these headers. |
 
-- This is on when `UPSTREAM_BASE_URL` is not set and the proxy has `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, or `ANTHROPIC_LOGIN_PASSTHROUGH` is on. The start-up summary then has the line `Providers by route:`.
+- This is on when `UPSTREAM_BASE_URL` is not set and one of these is: `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `EXTRA_PROVIDERS`, or `ANTHROPIC_LOGIN_PASSTHROUGH=true`. So with only an OpenAI key and `EXTRA_PROVIDERS`, a request to `/v1/messages` is refused and does not go to OpenAI. The start-up summary then has the line `Providers by route:`.
 - To turn it off, set `UPSTREAM_BASE_URL`, also to `https://api.openai.com`. The compose file, `.env.example` and the Terraform module of this repository set it. `AIR_GAPPED_MODE` turns it off too.
 - Each provider gets its own key only. `UPSTREAM_API_KEY` is a key for OpenAI here. `FALLBACK_BASE_URL` is used for OpenAI requests only.
 - With `ENABLE_OPEN_BYOK_PASSTHROUGH`, a caller that sends its own provider key reaches the provider of its path with that key, also when the proxy has no key for that provider.
@@ -240,7 +240,8 @@ local = OpenAI(base_url="http://localhost:8000/ollama/v1", api_key="<proxy key>"
 ```
 
 Ollama's own API works too, for example `http://localhost:8000/ollama/api/chat`. Give Ollama's address without `/v1` for that.
-vLLM, LM Studio and llama.cpp work the same way.
+Other servers with an OpenAI-compatible API, such as vLLM, LM Studio or llama.cpp, are set up the same way; we tested with a
+stand-in, not with each server.
 
 A provider that needs a key gets the name of the environment variable that holds it, after a space:
 
@@ -253,7 +254,7 @@ EXTRA_PROVIDERS="ollama=http://localhost:11434,openrouter=https://openrouter.ai/
 The Azure client then uses `azure_endpoint="http://localhost:8000/azure"`.
 
 - **Names** have lower-case letters, digits and `-`. The first words of the proxy's own paths and of the cloud providers' paths are reserved (such as `v1`, `api`, `openai`, `model`, `metrics`).
-- **Keys.** An entry without a variable name needs no key: the proxy removes every key from the request and sends none. An entry with one gets that key and no other. The variable must be in the process environment (`docker run -e`, Compose `environment`) or in Vault. It is not read from a `.env` file in the proxy's folder. It cannot be one of the proxy's own settings, such as `OPENAI_API_KEY`.
+- **Keys.** An entry without a variable name needs no key: the proxy removes every key, cookie and other credential header (such as `X-Auth-Token`) from the request and sends none. An entry with one gets that key and no other. The variable must be in the process environment (`docker run -e`, Compose `environment`) or in Vault. It is not read from a `.env` file in the proxy's folder. It cannot be one of the proxy's own settings, such as `OPENAI_API_KEY`.
 - **Who can use it.** Every proxy key can use every entry. With `OVERRIDE_CLIENT_AUTH` every caller can. A caller that shows only its own provider key (`ENABLE_OPEN_BYOK_PASSTHROUGH`), and a proxy key whose [role](policies.md) has its own `upstream_api_key`, get HTTP 403.
 - **No failover.** A request to a named provider goes to that provider only. `FALLBACK_BASE_URL` is not used for it. With `ALLOW_CLIENT_UPSTREAM_OVERRIDE`, a request that also has `X-Upstream-Base-Url` or `X-Shield-Fallback-Url` gets HTTP 400.
 - **Next to `UPSTREAM_BASE_URL`.** Named providers work with and without it. Without it, a path that starts with an unknown name (`/olama/v1/...`) gets HTTP 400 with the names there are. With it, such a path goes to that address, as before.
@@ -263,7 +264,7 @@ The Azure client then uses `azure_endpoint="http://localhost:8000/azure"`.
 **The proxy in Docker, the model on the same computer.** Inside the container `localhost` is the container. Write
 `EXTRA_PROVIDERS="ollama=http://host.docker.internal:11434"`. On Linux, also add
 `--add-host host.docker.internal:host-gateway` to `docker run`. Ollama on Linux listens on `127.0.0.1` only, which a container
-cannot reach: set `OLLAMA_HOST` for Ollama to the address of the Docker bridge (often `172.17.0.1`). `OLLAMA_HOST=0.0.0.0` works too, but
+cannot reach: change `OLLAMA_HOST` for Ollama to an address the container can reach. `OLLAMA_HOST=0.0.0.0`
 opens Ollama to your whole network.
 
 **Slow local models.** A reply that is not streamed has 120 seconds. Raise `HTTP_TIMEOUT_SECONDS` for a slower model.

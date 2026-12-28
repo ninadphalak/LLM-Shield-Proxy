@@ -15,7 +15,7 @@ import pytest
 
 from llm_shield_proxy.core.startup_checks import url_for_log
 from tests.fault_harness import StubConnection, StubProvider, chat_reply, free_port
-from tests.test_first_hour_startup import _chat, _lines_naming, _serving, _start, _stop
+from tests.test_first_hour_startup import _chat, _lines_naming, _refused, _serving, _start, _stop
 
 CLIENT_KEYS = "summary-" + "key-one," + "summary-" + "key-two"
 # Built at run time: a credential-shaped value is never one literal here.
@@ -238,3 +238,14 @@ def test_a_guard_only_shield_says_a_provider_key_is_not_needed_for_the_guard(tmp
     assert _value(output, "Provider key set:") == [NO_KEY]
     assert _value(output, "Forwarding to:") == ["https://api.openai.com"]
     assert key not in output
+
+
+def test_a_named_provider_whose_key_is_not_set_stops_the_start(tmp_path):
+    code, output = _refused(tmp_path, EXTRA_PROVIDERS="lite=http://litellm:4000 LITE_KEY")
+    assert code == 2 and "entry 'lite' of EXTRA_PROVIDERS" in output and "Traceback" not in output
+
+
+def test_a_named_key_over_plain_http_is_warned_about_at_start(tmp_path):
+    output = _start_up_output(tmp_path, EXTRA_PROVIDERS="lite=http://litellm:4000 LITE_KEY", LITE_KEY=MARKER)
+    assert len(_lines_naming(output, "the key of lite goes over plain http to another computer")) == 1
+    assert _value(output, "Named provider lite:") == ["http://litellm:4000, key from LITE_KEY"] and MARKER not in output
