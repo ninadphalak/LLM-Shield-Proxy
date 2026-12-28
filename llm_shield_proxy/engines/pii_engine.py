@@ -2900,12 +2900,10 @@ _VERSION_BEFORE_CHARS = max(map(len, _WORDS_BEFORE_A_VERSION)) + 3
 _PARTS_AFTER = re.compile(r"\.[0-9](?![0-9]{1,4}(?![0-9]|\.[0-9]))")
 _PART_BEFORE = re.compile(r"[0-9]\.\Z")
 
-# A date and time from year to second, and an order number in groups of 3, 7 and 7 digits. No card is
-# written in these groups, and none of 14 digits starts with 19 or 20.
-_TIME_OR_ORDER = re.compile(
+# A date and time from year to second. No card of 14 digits starts with 19 or 20.
+_DATE_AND_TIME = re.compile(
     _ASCII_LEFT_BOUNDARY
-    + r"(?:(?:19|20)[0-9]{2}(-?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12][0-9]|3[01])[ -]?(?:[01][0-9]|2[0-3])(-?)[0-5][0-9]\2[0-5][0-9]"
-    r"|[0-9]{3}([ -])[0-9]{7}\3[0-9]{7})"
+    + r"(?:(?:19|20)[0-9]{2}(-?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12][0-9]|3[01])[ -]?(?:[01][0-9]|2[0-3])(-?)[0-5][0-9]\2[0-5][0-9])"
     + _ASCII_RIGHT_BOUNDARY
 )
 
@@ -2923,39 +2921,40 @@ def _part_of_a_version(text: str, span: _Span) -> bool:
     )
 
 
-def _without_versions_times_and_orders(text: str, raw_spans: List[_Span], zones: List[Tuple[int, int]]) -> List[_Span]:
-    """`raw_spans` without version numbers read as an IPv4 address, and without times and order
-    numbers read as a card, or in part as a phone ("114-3941689"). `zones` gets their places."""
+def _without_versions_and_times(text: str, raw_spans: List[_Span], zones: List[Tuple[int, int]]) -> List[_Span]:
+    """`raw_spans` without version numbers read as an IPv4 address, and without dates and times
+    read as a card or a phone. `zones` gets their places."""
     spans = []
     for span in raw_spans:
         if _part_of_a_version(text, span):
             zones.append(span[:2])
         else:
             spans.append(span)
-    numbers = [match.span() for match in _TIME_OR_ORDER.finditer(text)]
-    if numbers:
-        zones += numbers
-        ends = [end for _start, end in numbers]
-        spans = [cut for span in spans if (cut := _outside(text, span, numbers, ends)) is not None]
+    times = [match.span() for match in _DATE_AND_TIME.finditer(text)]
+    if times:
+        zones += times
+        ends = [end for _start, end in times]
+        spans = [cut for span in spans if (cut := _outside(text, span, times, ends)) is not None]
     zones.sort()
     return spans
 
 
-def _outside(text: str, span: _Span, numbers: List[Tuple[int, int]], ends: List[int]) -> Optional[_Span]:
-    """`span`, or None for a card or phone shape that takes in one of the `numbers` (a time, an order
-    number) and besides it only digits too few for a card or a phone. A card before it is cut there."""
+def _outside(text: str, span: _Span, times: List[Tuple[int, int]], ends: List[int]) -> Optional[_Span]:
+    """`span`, or None for a card or phone shape that takes in one of the `times` and besides it only
+    digits too few for a card or a phone. A card before it is cut there."""
     start, end, entity_type, _matched = span
     at = bisect.bisect_right(ends, start)
-    if entity_type not in ("CREDIT_CARD", "PHONE") or at == len(numbers) or numbers[at][0] >= end:
+    if entity_type not in ("CREDIT_CARD", "PHONE") or at == len(times) or times[at][0] >= end:
         return span
-    first, last = numbers[at]
+    first, last = times[at]
     before, after = len(_digits(text[start:first])), len(_digits(text[last:end]))
     if entity_type == "PHONE":
         return None if before <= 3 and after <= 4 else span
     if before >= _CARD_MIN_DIGITS:
         return start, first, entity_type, text[start:first]
-    # Four digits after it can be the first group of a card, which _card_inside reads.
-    return None if after <= 3 else span
+    # Digits after it can be the first group of a card ("20261103140509 620 0000000 0000018").
+    goes_on = after > 3 or (after > 0 and _DIGITS_AFTER.match(text, end) is not None)
+    return span if goes_on else None
 
 
 def _without_lookalikes(
@@ -2965,12 +2964,12 @@ def _without_lookalikes(
     private host of a URL with a port. A build number that looks like a phone is not covered, since
     text that looks like one ("2024.212555.1234") may hold a real one.
     REDACT_LOOKALIKES=true keeps them, as earlier versions did. `zones` gets the places of the
-    versions, times and order numbers: a value next to one does not grow over it."""
+    versions and times: a value next to one does not grow over it."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
 
     raw_spans = _phones_in_a_cell(text, raw_spans)
-    raw_spans = _without_versions_times_and_orders(text, raw_spans, [] if zones is None else zones)
+    raw_spans = _without_versions_and_times(text, raw_spans, [] if zones is None else zones)
     about = _WordsAbout(text)
     lookalikes = [_lookalike(text, span, about) for span in raw_spans]
     if not any(lookalikes):

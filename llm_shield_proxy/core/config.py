@@ -1069,7 +1069,7 @@ class Settings(BaseSettings):
             "no trunk 0 ('1204500'), two groups of four digits, and a card-shaped number with "
             "no issuer prefix that fails Luhn, each with no phone, SSN, tax or card word near it; and a "
             "version or section number in four parts after a word such as 'version', a longer dotted "
-            "number, a date and time in digits, and an order number in groups of 3, 7 and 7 digits. False "
+            "number, and a date and time in digits. False "
             "(default) sends them unchanged in request text. True replaces them, as 1.12.0 "
             "did; set it where 'dddd dddd' is a local phone number (Hong Kong, Singapore)."
         ),
