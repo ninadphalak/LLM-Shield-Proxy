@@ -52,7 +52,9 @@ from llm_shield_proxy.engines.pii_engine import (
     _is_blob,
     _is_media_field,
     _known_values,
+    _ReadText,
     _reference_memo,
+    _scan_budget,
     _token_minter,
     answers_in,
     field_label,
@@ -1851,18 +1853,23 @@ class RequestWalk:
         word in front, or in which no detector but the one for long random strings finds anything. The
         reply side has the same rule (streaming/provider_values.py).
 
-        Nor may it hold a value that the session found by its context, such as a password after its
-        label. A long random string that is the whole id is no such value: a text that quotes the id
-        has it found there.
+        Nor may it hold a value that the session knows from another text, such as a key after its label.
+        It goes on the list of the texts read, so such a value found later in the request is replaced
+        here too (replace_values_found_later). An id that a text quotes can be such a value.
         """
         if len(value) > _MAX_ID or not value.isascii() or not value.isprintable() or " " in value:
             return False
         if not _is_uuid_id(value) and self.engine.detect_spans(value, profile, entropy_tier=False):
             return False
-        return all(
-            entity_type == "SECRET_KEY" and found == value
-            for _start, _end, entity_type, found in _known_values(vault).find(value)
-        )
+        known = _known_values(vault)
+        if known.find(value):
+            return False
+        budget = _scan_budget.get()
+        if budget is not None:
+            if not budget.texts:
+                budget.known_before = known.added
+            budget.texts.append(_ReadText(value, value, [], [], True))
+        return True
 
     def _converse_bytes(
         self,

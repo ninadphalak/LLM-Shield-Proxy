@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import string
 import uuid
 from typing import Any, Callable, Dict
@@ -83,19 +84,73 @@ def test_any_other_value_in_the_field_is_still_replaced(name, value):
     assert value not in json.dumps(_walked(route, build(value)))
 
 
-def test_a_password_the_request_names_elsewhere_is_replaced_in_the_field_too():
-    body = {"input": "password: hunter2-Blue!", "previous_response_id": "hunter2-Blue!"}
-    assert "hunter2" not in json.dumps(_walked(RESPONSES, body))
+# Where a request can say what the value in the field is. Each takes the text that says it.
+LABELLED: Dict[str, Any] = {
+    "input": (RESPONSES, lambda text: {"input": text}),
+    "text part": (RESPONSES, lambda text: {"input": [{"role": "user", "content": [{"type": "input_text", "text": text}]}]}),
+    "tool arguments": (
+        RESPONSES, lambda text: {"input": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": text}]}),
+    "tool output": (RESPONSES, lambda text: {"input": [{"type": "function_call_output", "call_id": "c", "output": text}]}),
+    "instructions": (RESPONSES, lambda text: {"input": "hi", "instructions": text}),
+    "metadata": (RESPONSES, lambda text: {"input": "hi", "metadata": {"note": text}}),
+    "message": (MESSAGES, lambda text: {"messages": [{"role": "user", "content": text}]}),
+    "system": (MESSAGES, lambda text: {"messages": [], "system": text}),
+    "tool input": (
+        MESSAGES,
+        lambda text: {"messages": [{"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": {"q": text}}]}]},
+    ),
+}  # fmt: skip
+SAID = {
+    "key": (LONG[5:], "my api key is {}"),
+    "key, equals": (LONG[5:], "api_key={}"),
+    "short key": ("hunter2-Blue!", "api_key={}"),
+    "password": ("hunter2-Blue!", "password: {}"),
+    "uuid": (_uuid(random.Random(3)), "api_key={}"),
+}
+every_label = pytest.mark.parametrize("said", SAID)
+FIELD_AND_LABEL = [
+    (name, where) for name, (route, _) in FIELDS.items() for where, (own, _) in LABELLED.items() if own == route
+]
+
+
+@every_label
+@pytest.mark.parametrize(("name", "where"), FIELD_AND_LABEL)
+def test_a_value_the_request_labels_is_replaced_in_the_field_too(name, where, said):
+    value, label = SAID[said]
+    route, build = FIELDS[name]
+    field = {key: part for key, part in build(value).items() if key not in ("input", "messages")}
+    text = LABELLED[where][1](label.format(value))
+    for body in ({**text, **field}, {**field, **text}):  # the label before the field, and after it
+        sent = json.dumps(
+            pii_engine.redact_payload(body, Vault(synthetic=False), request_format=request_format(route)))
+        stand_ins = re.findall(r"\[[A-Z_]+_\d+\]", sent)
+        # The application's own instructions are one-way: a value there has a stand-in of its own.
+        kinds = 2 if where in ("instructions", "system") else 1
+        assert value not in sent and (len(stand_ins), len(set(stand_ins))) == (2, kinds), sent
+
+
+@every_label
+@every_field
+def test_a_value_labelled_in_an_earlier_turn_is_replaced_in_the_field_too(name, said):
+    (value, label), (route, build), vault = SAID[said], FIELDS[name], Vault(synthetic=False)
+    first = {"messages": [{"role": "user", "content": label.format(value)}]}
+    pii_engine.redact_payload(first, vault, request_format=request_format(route))
+    [stand_in] = vault.token_to_original
+    sent = pii_engine.redact_payload(build(value), vault, request_format=request_format(route))
+    assert sent == build(stand_in)
+
+
+@every_field
+def test_an_id_that_nothing_else_holds_is_kept_beside_other_values(name):
+    route, build = FIELDS[name]
+    body = {**build(LONG), "metadata": {"note": "password: hunter2-Blue!"}}
+    sent = _walked(route, body)
+    assert "hunter2" not in json.dumps(sent) and {**sent, "metadata": 0} == {**body, "metadata": 0}
 
 
 def test_a_string_too_long_for_an_id_is_read_as_text():
     body = {"input": "hi", "previous_response_id": "".join(random.Random(2).choices(LETTERS, k=2000))}
     assert _walked(RESPONSES, body) != body
-
-
-def test_a_text_that_quotes_the_id_does_not_change_the_field():
-    sent = _walked(RESPONSES, {"input": f"The last reply was {LONG} today.", "previous_response_id": LONG})
-    assert sent["previous_response_id"] == LONG and LONG not in sent["input"]
 
 
 HOLDER = {"previous_response_id": LONG, "conversation": LONG, "vector_store_ids": [LONG], "container": LONG}
