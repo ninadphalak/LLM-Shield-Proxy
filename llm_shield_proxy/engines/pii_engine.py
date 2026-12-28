@@ -2903,8 +2903,9 @@ def _without_versions(text: str, spans: List[_Span], left: Optional[List[_Span]]
     """`spans` without the numbers in exactly four parts that stand right after a word such as "version".
 
     The last step, on the findings as they would be replaced: one that took in more than the four parts
-    stays, and no other finding changes. `left` gets the numbers that are sent.
-    REDACT_LOOKALIKES=true keeps them all."""
+    stays, and no other finding changes, but for one that touches a number taken out: it starts at its
+    first digit or letter, since a stand-in right after the number could not be told from a longer one.
+    `left` gets the numbers that are sent. REDACT_LOOKALIKES=true keeps them all."""
     if settings.REDACT_LOOKALIKES:
         return spans
     versions = [
@@ -2920,7 +2921,16 @@ def _without_versions(text: str, spans: List[_Span], left: Optional[List[_Span]]
     if left is not None:
         left += versions
     places = {span[0] for span in versions}  # no two findings start at one place
-    return [span for span in spans if span[0] not in places]
+    ends = {span[1] for span in versions}
+    kept: List[_Span] = []
+    for start, end, entity_type, matched in spans:
+        if start in places:
+            continue
+        if start in ends:
+            matched = matched.lstrip(_DIGIT_RUN_SEPARATORS)
+            start = end - len(matched)
+        kept.append((start, end, entity_type, matched))
+    return kept
 
 
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:

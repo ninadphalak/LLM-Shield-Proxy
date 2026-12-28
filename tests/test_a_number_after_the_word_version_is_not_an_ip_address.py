@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -26,10 +27,14 @@ def placeholders(monkeypatch):
 
 
 def _sent(text: str) -> str:
-    """What the provider gets. The reply always gets the text back."""
-    vault = Vault()
-    sent = pii_engine.redact_text(text, vault)
-    assert vault.rehydrate(sent) == text
+    """What the provider gets, with bracketed stand-ins. The reply gets the text back, with these and
+    with the default ones, which look like the value."""
+    for look_real in (True, False):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", look_real)
+            vault = Vault()
+            sent = pii_engine.redact_text(text, vault)
+        assert vault.rehydrate(sent) == text, (look_real, sent)
     return sent
 
 
@@ -70,6 +75,11 @@ REPLACED = [
     ("version 4.18.2.1 on 10.0.0.5", f"version 4.18.2.1 on {ADDRESS}"),
     ("version 4.18.2.1, 10.0.0.5", f"version 4.18.2.1, {ADDRESS}"),
     ("version 4.18.2.1, 4111 1111 1111 1111", "version 4.18.2.1, [CREDIT_CARD_1]"),
+    ("version 4.18.2.1 4111111111111111", "version 4.18.2.1 [CREDIT_CARD_1]"),
+    ("version 4.18.2.1 4111 1111 1111 1111", "version 4.18.2.1 [PHONE_2] [PHONE_1]"),  # as on main
+    ("version 4.18.2.1-4111-1111-1111-1111", "version 4.18.2.1-[PHONE_2]-[PHONE_1]"),
+    ("Firmware 10.2.0.7 20261103140509", "Firmware 10.2.0.7 [CREDIT_CARD_1]"),
+    ("version 4.18.2.1 415-555-0132", "version 4.18.2.1 [PHONE_1]"),
     ("version 4.18.2.1 call 415-555-0132", "version 4.18.2.1 call [PHONE_1]"),
 ]
 
@@ -77,12 +87,6 @@ REPLACED = [
 @pytest.mark.parametrize("text, sent", REPLACED)
 def test_everything_else_is_replaced_as_before(text, sent):
     assert _sent(text) == sent
-
-
-def test_a_card_or_a_phone_joined_to_a_version_by_a_space_is_replaced():
-    for value in ("4111 1111 1111 1111", "415-555-0132"):
-        sent = _sent(f"version 4.18.2.1 {value}")
-        assert not any(group in sent for group in value.replace("-", " ").split()), sent
 
 
 def test_the_setting_for_lookalikes_replaces_it(monkeypatch):
@@ -98,15 +102,23 @@ def test_a_custom_pattern_may_be_named_version_number(monkeypatch, tmp_path):
     assert sent == "ship [VERSION_NUMBER_1] as version 4.18.2.1"
 
 
-def test_over_http_the_reply_keeps_what_the_request_sent(monkeypatch, httpx_mock):
+@pytest.mark.parametrize("look_real", [True, False])
+def test_over_http_the_reply_keeps_what_the_request_sent(look_real, monkeypatch, httpx_mock):
+    monkeypatch.setattr(settings, "ENABLE_SYNTHETIC_SWAPPING", look_real)
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
     text = "Firmware 10.2.0.9, version 4.18.2.1."
-    httpx_mock.add_response(json={"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]})
+
+    def echo(request):
+        content = json.loads(request.content)["messages"][0]["content"]
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]})
+
+    httpx_mock.add_callback(echo)
+    asked = f"{text} Server 10.0.0.5. Version 4.18.2.1 4111111111111111."
     reply = client.post(
         "/v1/chat/completions",
         headers={"Authorization": "Bearer sk-proj-abc123"},
-        json={"model": "m", "messages": [{"role": "user", "content": f"{text} Server 10.0.0.5."}]},
+        json={"model": "m", "messages": [{"role": "user", "content": asked}]},
     )
     forwarded = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
-    assert forwarded == f"{text} Server {ADDRESS}."
-    assert reply.json()["choices"][0]["message"]["content"] == text
+    assert forwarded.startswith(text) and "10.0.0.5" not in forwarded and "4111" not in forwarded
+    assert reply.json()["choices"][0]["message"]["content"] == asked
