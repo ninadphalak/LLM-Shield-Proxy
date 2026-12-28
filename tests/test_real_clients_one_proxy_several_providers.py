@@ -2,7 +2,8 @@
 
 UPSTREAM_BASE_URL is not set, so the path of each request decides where it goes. Each provider has its
 own stand-in, which records every path and header it gets. No stand-in may see a request of another
-SDK, the key of another provider, the client's key or a real value.
+SDK, the key of another provider, the client's key or a real value. The last part adds providers of
+EXTRA_PROVIDERS to the same proxy: a local model server without a key, and a gateway with its own.
 
 The helpers, the seed and SHIELD_REQUIRE_SDKS are those of test_real_clients_under_each_profile.py.
 """
@@ -18,8 +19,9 @@ from typing import Any, Iterator
 
 import pytest
 
+from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from tests import test_real_clients_under_each_profile as real
-from tests.recipe_harness import CLIENT_KEY, MODEL, Stub, _cut, running_proxy, running_stub
+from tests.recipe_harness import CLIENT_KEY, MODEL, Stub, _cut, free_port, running_proxy, running_stub
 
 openai, anthropic, genai = real.openai, real.anthropic, real._sdk("google.genai")
 if anthropic is None:
@@ -192,3 +194,76 @@ def test_a_missing_key_is_named_and_nothing_leaves(missing, stand_ins, made, tmp
         for name in APPS.keys() - {missing}:  # the others still work on the same proxy
             assert _list_models(name, url)
     _check_stand_ins(stand_ins, [])
+
+
+# ---- Providers with a name --------------------------------------------------------------------
+
+ROUTER_KEY = f"held-router-{secrets.token_hex(12)}"
+NAMED_SENT_AS = {**SENT_AS, "ollama": {}, "router": {"authorization": f"Bearer {ROUTER_KEY}"}}
+# The OpenAI SDK three times: the cloud, a local server without a key, a gateway with a key of its own.
+NAMED_APPS: dict[str, tuple[Any, str]] = {
+    "openai": (real.Chat, ""), "ollama": (real.Chat, "/ollama"), "anthropic": (real.Messages, ""), "router": (real.Chat, "/router"),
+}  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def named_stand_ins() -> Iterator[dict[str, Stub]]:
+    with running_stub(Recorder) as one, running_stub(Recorder) as two, running_stub(Recorder) as three, running_stub(Recorder) as four:
+        yield {"openai": one, "anthropic": two, "ollama": three, "router": four}
+
+
+@contextmanager
+def named_proxy(stand_ins: dict[str, Stub], folder: Path, ollama: str = "", **settings: str) -> Iterator[str]:
+    for stand_in in stand_ins.values():
+        stand_in.requests.clear()
+        stand_in.headers.clear()
+    named = f"ollama={ollama or stand_ins['ollama'].url},router={stand_ins['router'].url}/v1 ROUTER_KEY"
+    cloud = {name: stand_ins[name] for name in ("openai", "anthropic")}
+    with one_proxy(cloud, folder, *cloud, EXTRA_PROVIDERS=named, ROUTER_KEY=ROUTER_KEY, **settings) as url:
+        yield url
+
+
+def _check_named(stand_ins: dict[str, Stub], people: list[tuple[str, str]], rounds: int) -> None:
+    for name, stand_in in stand_ins.items():
+        assert [path for path, _ in stand_in.requests] == ["/v1/messages" if name == "anthropic" else "/v1/chat/completions"] * rounds
+        for headers in stand_in.headers:
+            assert {key: value for key, value in headers.items() if key in KEY_HEADERS} == NAMED_SENT_AS[name], name
+            assert not [key for key in (CLIENT_KEY, *KEYS.values(), ROUTER_KEY) if key in json.dumps(headers) and key not in str(NAMED_SENT_AS[name])]
+        everything = json.dumps([stand_in.requests, stand_in.headers])
+        assert not [value for person in people for value in person if value in everything], f"a real value reached {name}"
+
+
+@pytest.mark.parametrize("profile", real.PROFILES)
+def test_a_local_model_and_a_gateway_next_to_the_cloud(profile, named_stand_ins, made, tmp_path):
+    people = []
+    with named_proxy(named_stand_ins, tmp_path, SHIELD_PROFILE=profile) as url:
+        for number in range(2 * real.ROUNDS):
+            talks = {name: app(url + prefix, number % 2 == 1, number // 2) for name, (app, prefix) in NAMED_APPS.items()}
+            asked, found = ({name: real._person(made) for name in talks} for _ in range(2))
+            people += [*asked.values(), *found.values()]
+            calls = {}
+            for name, talk in talks.items():
+                talk.say(real._about(asked[name]))
+                _, [(calls[name], arguments)] = talk.send(tools=True)
+                assert json.loads(arguments) == {"to": asked[name][0]}
+            for name, talk in talks.items():
+                talk.answer(calls[name], real._about(found[name]))
+                text, _ = talk.send(tools=True)
+                real._check_text(text, found[name], profile, made.own_address)
+    _check_named(named_stand_ins, people, 4 * real.ROUNDS)
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["no fallback", "FALLBACK_BASE_URL set"])
+def test_a_local_server_that_is_down_is_an_error_and_no_other_is_asked(fallback, named_stand_ins, made, tmp_path):
+    settings = {"FALLBACK_BASE_URL": named_stand_ins["openai"].url, "FALLBACK_API_KEY": KEYS["openai"]} if fallback else {}
+    with named_proxy(named_stand_ins, tmp_path, ollama=f"http://127.0.0.1:{free_port()}", MAX_RETRIES="0", **settings) as url:
+        for stream in (False, True):
+            talk = real.Chat(url + "/ollama", stream, 0)
+            talk.say(real._about(real._person(made)))
+            with pytest.raises(openai.APIError):
+                talk.send()
+        typo = real.Chat(url + "/olama", False, 0)
+        typo.say(real._about(real._person(made)))
+        with pytest.raises(openai.BadRequestError, match="/ollama/, /router/"):
+            typo.send()
+        assert not any(stand_in.requests for stand_in in named_stand_ins.values())

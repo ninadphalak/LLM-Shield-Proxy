@@ -7,15 +7,27 @@ that can hold a key.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from llm_shield_proxy.api import main, provider_routes
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
+from llm_shield_proxy.coding_agent import _kept_from_agent
 from llm_shield_proxy.core import extra_providers
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
-from llm_shield_proxy.core.startup_checks import extra_providers_refusal, validation_error_lines
+from llm_shield_proxy.core.startup_checks import (
+    _named_provider_lines,
+    extra_providers_refusal,
+    keys_over_plain_http,
+    startup_summary,
+    validation_error_lines,
+)
+from llm_shield_proxy.engines import url_scan
+from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.security.vault_client import vault_provider
 
 CLIENT = "sk-named-client-one"
@@ -298,3 +310,74 @@ def test_nothing_changes_without_the_setting(provider, monkeypatch):
     assert not provider_routes.path_decides()
     assert _send("POST", "/ollama/v1/chat/completions", CHAT).status_code == 200
     assert _sent(provider)[0][0] == "https://api.openai.com/ollama/v1/chat/completions"
+
+
+# ---- What a person can see ----------------------------------------------------------------
+
+
+def test_the_audit_record_and_the_access_line_name_the_provider(provider, monkeypatch):
+    records = []
+    monkeypatch.setattr(AuditLogger, "_enqueue_log", lambda level, entry: records.append(entry))
+    lines = []
+
+    class Lines(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    access = logging.getLogger("uvicorn.access")
+    handler = Lines()
+    access.addHandler(handler)
+    monkeypatch.setattr(access, "level", logging.INFO)
+
+    async def with_access_line(scope, receive, send):
+        async def noted(message):
+            if message["type"] == "http.response.start":
+                access.info('%s - "%s %s HTTP/%s" %d', "c", scope["method"], scope["path"], "1.1", message["status"])
+            await send(message)
+
+        await app_stack(scope, receive, noted)
+
+    # The server writes its line inside the outermost layer's task, as uvicorn does.
+    state_layer = url_scan.LogStateMiddleware(with_access_line)
+    app_stack = main.app
+    outer = TestClient(state_layer)
+    try:
+        for method, path in (("POST", "/ollama/v1/chat/completions"), ("GET", "/ollama/v1/models"), ("GET", "/v1/models")):
+            outer.request(method, path, json=CHAT if method == "POST" else None, headers={"Authorization": f"Bearer {CLIENT}"})
+    finally:
+        access.removeHandler(handler)
+    seen = [(r["event"], r["path"], r["route_rule"], r.get("upstream_provider")) for r in records]
+    assert [entry[2:] for entry in seen] == [
+        ("named provider ollama", "ollama"), ("named provider ollama", "ollama"), ("shared path without another provider's header", None),
+    ]  # fmt: skip
+    assert "upstream_provider" not in records[2]
+    assert [line.split()[3] for line in lines] == ["/ollama/v1/chat/completions", "/ollama/v1/models", "/v1/models"]
+
+
+def test_the_start_up_lines_name_each_provider_and_no_key():
+    lines = _named_provider_lines(settings)
+    assert lines[:3] == [
+        "  Named provider ollama: http://host.docker.internal:11434, no key",
+        "  Named provider openrouter: https://openrouter.ai/api/v1, key from ROUTER_KEY",
+        "  Named provider azure: https://acme.openai.azure.com, key from AZURE_KEY",
+    ]
+    assert set(lines) <= set(startup_summary(settings, pii_engine).splitlines())
+    assert not any(value in "".join(lines) for value in EXTRA_KEYS.values())
+
+
+@pytest.mark.parametrize(
+    "entry, warned",
+    [
+        ("a=http://litellm:4000 A_KEY", True), ("a=http://10.0.0.5 A_KEY", True), ("a=http://localhost.example A_KEY", True),
+        ("a=https://litellm A_KEY", False), ("a=http://litellm:4000", False), ("a=http://localhost:1 A_KEY", False),
+        ("a=http://127.0.0.1:1 A_KEY", False), ("a=http://[::1]:1 A_KEY", False), ("a=http://host.docker.internal:1 A_KEY", False),
+    ],
+)  # fmt: skip
+def test_a_key_over_plain_http_to_another_computer_gets_one_warning(entry, warned, monkeypatch):
+    monkeypatch.setattr(settings, "EXTRA_PROVIDERS", entry)
+    assert ("the key of a goes over plain http" in keys_over_plain_http(settings)) is warned
+
+
+def test_the_command_that_starts_a_coding_agent_keeps_the_named_keys_from_it():
+    environ = {"extra_providers": "a=http://h ROUTER_KEY, b=http://i azure_key,c=http://j", "Router_Key": "1", "AZURE_KEY": "2", "MINE": "3"}
+    assert _kept_from_agent(environ) == ["AZURE_KEY", "Router_Key", "extra_providers"]

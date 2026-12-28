@@ -47,6 +47,8 @@ from llm_shield_proxy.observability.audit import AuditLogger
 PATH_NOT_RECORDED = "[path not recorded]"
 # A stored result meaning "write the target as the line would without the scan" (`pass`).
 LOGGED_AS_SENT = "[as sent]"
+# State key: the name of an EXTRA_PROVIDERS entry, which was taken off the path before the scan.
+LOG_PREFIX_KEY = "url_log_prefix"
 MAX_URL_PIECES = 128
 MAX_URL_CHARS = 8192
 MAX_RECORDED_INDEXES = 20
@@ -346,7 +348,10 @@ class AccessLogPathFilter(logging.Filter):
         args = record.args
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
             try:
-                target = logged_target(_REQUEST_STATE.get(), args[2], self._fixed_paths())
+                state = _REQUEST_STATE.get() or {}
+                target = logged_target(state, args[2], self._fixed_paths())
+                if state.get(LOG_PREFIX_KEY) and target.startswith("/") and state.get(LOG_TARGET_KEY) == target:
+                    target = f"/{state[LOG_PREFIX_KEY]}{target}"  # the scanned path, with the name it was called by
             except Exception:  # noqa: BLE001 - a log line never fails the request
                 target = PATH_NOT_RECORDED
             record.args = (*args[:2], target, *args[3:])

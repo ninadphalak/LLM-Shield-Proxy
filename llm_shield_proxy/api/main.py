@@ -78,7 +78,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
-from llm_shield_proxy.observability.audit import AuditLogger, audit_router, route_rule_ctx
+from llm_shield_proxy.observability.audit import AuditLogger, audit_router, route_rule_ctx, upstream_provider_ctx
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
 from llm_shield_proxy.observability.log_safety import (
     error_frames,
@@ -1903,6 +1903,8 @@ async def proxy_catch_all(
             route = provider_routes.choose_route(path, request.headers)
             logger.debug("Route rule: %s", route.rule)
             route_rule_ctx.set(route.rule if route.recorded else None)
+            upstream_provider_ctx.set(route.name or None)
+            setattr(request.state, url_scan.LOG_PREFIX_KEY, route.name)
             # Here and nowhere else the name of an EXTRA_PROVIDERS entry is taken off the path.
             path, raw_path = provider_routes.without_prefix(path, request.scope.get("raw_path"), route.name)
             response = await _proxy_catch_all_internal(

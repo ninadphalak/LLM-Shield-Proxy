@@ -127,6 +127,38 @@ def extra_providers_refusal(settings: Any, vault_was_read: bool = False) -> str:
     return ""
 
 
+_THIS_COMPUTER = re.compile(r"(.+\.)?localhost|127\.[0-9.]+|::1|host\.docker\.internal")
+
+
+def _named_provider_lines(settings: Any) -> List[str]:
+    from llm_shield_proxy.core import extra_providers
+
+    return [
+        f"  Named provider {entry.name}: {url_for_log(entry.address)}, "
+        + (f"key from {entry.key_name}" if entry.key_name else "no key")
+        for entry in extra_providers.configured(settings).values()
+    ]
+
+
+def keys_over_plain_http(settings: Any) -> str:
+    """The warning for named providers whose key leaves this computer unencrypted, or ""."""
+    from llm_shield_proxy.core import extra_providers
+
+    names = [
+        entry.name
+        for entry in extra_providers.configured(settings).values()
+        if entry.key_name
+        and entry.address.startswith("http://")
+        and not _THIS_COMPUTER.fullmatch(urlparse(entry.address).hostname or "")
+    ]
+    if not names:
+        return ""
+    return (
+        f"EXTRA_PROVIDERS: the key of {', '.join(names)} goes over plain http to another computer. "
+        "Use an https:// address, unless the network between them is trusted."
+    )
+
+
 # Ends a refusal for processes without a shared store: the setting that starts anyway.
 SHARED_STATE_WARN_HINT = "Or set SHARED_STATE_CHECK=warn to start anyway."
 
@@ -431,6 +463,9 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(refusal)
     if warning_sigv4:
         server_log.warning("%s", warning_sigv4)
+    if warning:
+        server_log.warning("%s", warning)
+    warning = keys_over_plain_http(settings)
     if warning:
         server_log.warning("%s", warning)
     if settings.CUSTOM_REGEX_PATH:
@@ -865,7 +900,7 @@ def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
         lines.append(f"  Listen address: {LISTEN_ADDRESS}")
-    lines += _forwarding_lines(settings)
+    lines += _forwarding_lines(settings) + _named_provider_lines(settings)
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
         if settings.FALLBACK_BASE_URL and not on_egress_gateway(settings.FALLBACK_BASE_URL, settings.EGRESS_GATEWAY_URL):

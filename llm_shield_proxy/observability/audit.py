@@ -46,11 +46,13 @@ logger = logging.getLogger(__name__)
 # The rule that chose the provider of this request (api/provider_routes.py), when its path did. The
 # request's own records then carry it as `route_rule`. None: no such field.
 route_rule_ctx: ContextVar[Optional[str]] = ContextVar("route_rule", default=None)
+# The entry of EXTRA_PROVIDERS the request is for (`upstream_provider`). Its name is not in `path`.
+upstream_provider_ctx: ContextVar[Optional[str]] = ContextVar("upstream_provider", default=None)
 
 
-def _route_rule_field() -> Dict[str, str]:
-    rule = route_rule_ctx.get()
-    return {"route_rule": rule} if rule else {}
+def _route_fields() -> Dict[str, str]:
+    fields = {"route_rule": route_rule_ctx.get(), "upstream_provider": upstream_provider_ctx.get()}
+    return {name: value for name, value in fields.items() if value}
 
 
 def _error_names(exc: BaseException) -> str:
@@ -507,7 +509,7 @@ class AuditLogger:
             "applied_role_name": applied_role_name,
             "total_entities_redacted": sum(entity_counts.values()),
             "entity_breakdown": entity_counts,
-            **_route_rule_field(),
+            **_route_fields(),
         }
         # Detections REDACTION_ALLOW_VALUES kept in the request, per type: numbers, never values.
         from llm_shield_proxy.engines.pii_engine import allowed_counts
@@ -553,7 +555,7 @@ class AuditLogger:
             "method": method,
             "status_code": status_code,
             "applied_role_name": applied_role_name,
-            **_route_rule_field(),
+            **_route_fields(),
         }
         AuditLogger._enqueue_log("INFO", log_entry)
 
