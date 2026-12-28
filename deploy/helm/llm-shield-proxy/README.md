@@ -117,6 +117,31 @@ Applications in the cluster use this base URL, with the client key as the API ke
 http://llm-shield-llm-shield-proxy.<namespace>.svc:8000/v1
 ```
 
+## A profile of your own
+
+A profile file starts from a built-in profile and changes some settings. The
+[deployment guide](https://llmshieldproxy.com/docs/deployment#a-profile-of-your-own) lists what it can hold. It
+needs proxy 1.16.0 or later. This `team.env` also reads PDF and Word files. The image has the PDF reader.
+
+```bash
+printf 'SHIELD_PROFILE=strict\nDOCUMENT_SCAN=redact\n' > team.env
+kubectl create configmap llm-shield-profile --from-file=team.env
+```
+
+```yaml
+config:
+  profile: /etc/llm-shield-profile/team.env
+extraVolumes:
+  - name: profile
+    configMap: {name: llm-shield-profile}
+extraVolumeMounts:
+  - name: profile
+    mountPath: /etc/llm-shield-profile
+    readOnly: true
+```
+
+Restart the pods after you change the ConfigMap.
+
 ## Main values
 
 [`values.yaml`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/deploy/helm/llm-shield-proxy/values.yaml)
@@ -140,7 +165,7 @@ lists every value with comments.
 | `config.redisUrlSecret.name` | `""` | Secret that holds `REDIS_URL`. Use it for a URL with a password. |
 | `config.redisUrlSecret.key` | `REDIS_URL` | Key in that Secret. |
 | `config.sharedStateCheck` | `warn` | With more than one expected replica and no Redis, `warn` logs a warning and `refuse` stops the pod. Needs proxy 1.13.0 or later. |
-| `config.profile` | `""` | `SHIELD_PROFILE`: `strict`, `balanced` or `permissive`. Empty means `balanced`, the defaults. Needs proxy 1.16.0 or later. An older version ignores it. |
+| `config.profile` | `""` | `SHIELD_PROFILE`: `strict`, `balanced`, `permissive` or the path of a mounted [profile file](#a-profile-of-your-own). Empty means `balanced`, the defaults. Needs proxy 1.16.0 or later. An older version ignores it. |
 | `config.expectedReplicas` | `""` | Most pods that can run. Empty means `replicaCount`, or `autoscaling.maxReplicas` with the autoscaler. Needs proxy 1.13.0 or later. |
 | `config.auditLogFormat` | `RFC6902_DIFF` | `AUDIT_LOG_FORMAT`: `RFC6902_DIFF` or `STANDARD`. |
 | `config.fipsStrictMode` | `"true"` | `FIPS_STRICT_MODE`: stop the start if the cryptographic self-test fails. This is not a FIPS validation. |

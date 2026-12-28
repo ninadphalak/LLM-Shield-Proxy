@@ -36,6 +36,7 @@ _FIXED_TEXT_ERRORS = frozenset(
         "bool_type",
         "bool_parsing",
         "literal_error",
+        "profile_file",  # core/profile_file.py: the file, the line and the setting, never a value
     }
 )
 NOT_VALID = "the value is not valid"
@@ -64,10 +65,10 @@ def validation_error_lines(error: Any) -> List[str]:
             lines.append(f"Settings are not valid: {message}.")
             continue
         name = str(location[0])
-        lines.append(
-            f"Setting {name} is not valid: {message}. "
-            f"Fix {name} in the environment or the .env file, or unset it to use the default."
-        )
+        fix = f"Fix {name} in the environment or the .env file, or unset it to use the default."
+        if item.get("type") == "profile_file":
+            fix = "Fix the file, or the path in SHIELD_PROFILE."
+        lines.append(f"Setting {name} is not valid: {message}. {fix}")
     return lines
 
 
@@ -557,6 +558,10 @@ def redaction_choices_check(settings: Any, engine: Any) -> Tuple[str, str]:
 
     _allow, problems = choices.allow_list(settings.REDACTION_ALLOW_VALUES)
     disabled, more = choices.disabled_types(settings.REDACTION_DISABLED_TYPES, engine.entity_types)
+    profile = getattr(settings, "SHIELD_PROFILE", "")
+    line = getattr(profile, "lines", {}).get("REDACTION_DISABLED_TYPES")
+    if line and "REDACTION_DISABLED_TYPES" not in settings.model_fields_set:
+        more = [f"The profile file {profile}, line {line}: {problem}" for problem in more]
     problems += more
     for number, entry in enumerate(choices.setting_items(settings.REDACTION_ALLOW_VALUES) or [], start=1):
         if problems:
@@ -683,21 +688,24 @@ def _session_store_state(settings: Any) -> str:
 def profile_state(settings: Any) -> str:
     """The profile, what it changes from the defaults, and the settings of its group that differ from it.
 
-    The settings of a profile take fixed words only, so no secret can show here.
+    The settings of a profile take fixed words only, or type names, so no secret can show here.
     """
-    from llm_shield_proxy.core.config import PROFILES, Settings
+    from llm_shield_proxy.core.config import PROFILES, Settings, profile_values
 
-    group = PROFILES[settings.SHIELD_PROFILE]
+    profile = settings.SHIELD_PROFILE
+    base, group = getattr(profile, "base", profile), profile_values(profile)
     applied, own = [], []
-    for name in dict.fromkeys(name for values in PROFILES.values() for name in values):
+    for name in dict.fromkeys(name for values in (*PROFILES.values(), group) for name in values):
         value = getattr(settings, name)
+        value = ",".join(map(str, value)) if isinstance(value, list) else value
         shown = f"{name}={str(value).lower() if isinstance(value, bool) else value}"
         if value != group.get(name, Settings.model_fields[name].default):
             own.append(shown)
         elif name in group:
             applied.append(shown)
     changes = ", ".join(applied) or ("no setting changed" if group else "the defaults")
-    return f"{settings.SHIELD_PROFILE} ({changes})" + (f"; set by you: {', '.join(own)}" if own else "")
+    shown_name = f"{profile}, from {base}" if base != profile else base
+    return f"{shown_name} ({changes})" + (f"; set by you: {', '.join(own)}" if own else "")
 
 
 def _document_scan_state(settings: Any) -> str:

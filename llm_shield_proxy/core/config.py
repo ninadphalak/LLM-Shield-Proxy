@@ -22,6 +22,8 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from llm_shield_proxy.core.profile_file import ProfileFile
+
 logger = logging.getLogger(__name__)
 _config_reload_lock: threading.Lock = threading.Lock()
 _REPO_ROOT: Path = Path(__file__).resolve().parent.parent
@@ -194,6 +196,11 @@ PROFILES: dict[str, dict[str, Any]] = {
     "balanced": {},
     "permissive": {"SHIELD_FAILURE_MODE": "FAIL_OPEN", "NER_PLUGIN_ON_ERROR": "warn"},
 }
+
+
+def profile_values(profile: str) -> dict[str, Any]:
+    """The settings of a SHIELD_PROFILE: of a built-in name, or of a profile file that was read."""
+    return profile.values if isinstance(profile, ProfileFile) else PROFILES[profile]
 
 
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
@@ -390,9 +397,9 @@ def _rejected_file_line(
     more = f" ({len(errors) - 1} more problem(s) after this one)" if len(errors) > 1 else ""
     if location:
         name = str(location[0])
+        fix = "Fix the file, or the path in SHIELD_PROFILE." if first.get("type") == "profile_file" else f"Fix {name} in that file or remove it from the file."
         return (
-            f"{_not_applied(source(name))}: setting {name} is not valid: {message}{more}. "
-            f"Fix {name} in that file or remove it from the file."
+            f"{_not_applied(source(name))}: setting {name} is not valid: {message}{more}. {fix}"
         )
     # A rule across several settings: name the files this load added to the first one.
     added = [f for f in _existing_files(env_files + ([config_path] if has_yaml else [])) if f not in base_files]
@@ -834,12 +841,13 @@ class Settings(BaseSettings):
     )
 
     # Resilience & Failure Modes
-    SHIELD_PROFILE: Literal["strict", "balanced", "permissive"] = Field(
+    SHIELD_PROFILE: str = Field(
         default="balanced",
         description=(
             "Sets a group of settings at once (see PROFILES). 'strict' refuses the request or removes the "
             "value when in doubt. 'balanced' is the defaults. 'permissive' keeps the traffic flowing when a "
-            "scan fails, so personal data can then reach the provider. A setting the operator sets wins."
+            "scan fails, so personal data can then reach the provider. The path of a profile file "
+            "(core/profile_file.py) starts from one of the three and changes it. A setting the operator sets wins."
         ),
     )
     SHIELD_FAILURE_MODE: Literal["FAIL_CLOSED", "FAIL_OPEN"] = Field(
@@ -1516,10 +1524,23 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @field_validator("SHIELD_PROFILE", mode="before")
+    @field_validator("SHIELD_PROFILE")
     @classmethod
-    def profile_in_any_case(cls, value: Any) -> Any:
-        return value.strip().lower() if isinstance(value, str) else value
+    def profile_exists(cls, value: str) -> str:
+        """A built-in name, in any case, or the ProfileFile of a path. A file is read here and not in
+        apply_profile, because the error of a model validator carries every setting as its input."""
+        from llm_shield_proxy.core.profile_file import ProfileFileError, is_path, read_profile
+
+        name = value.strip()
+        if name.lower() in PROFILES:
+            return name.lower()
+        if not is_path(name):
+            words = "'strict', 'balanced' or 'permissive', or the path of a profile file such as ./team.env"
+            raise PydanticCustomError("literal_error", f"Input should be {words}")  # type: ignore[arg-type]
+        try:
+            return read_profile(name)
+        except ProfileFileError as exc:
+            raise PydanticCustomError("profile_file", "{problem}", {"problem": str(exc)}) from None
 
     @field_validator("SHIELD_DEFAULT_MASKING_MODE")
     @classmethod
@@ -1532,7 +1553,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def apply_profile(self) -> "Settings":
-        for name, value in PROFILES[self.SHIELD_PROFILE].items():
+        for name, value in profile_values(self.SHIELD_PROFILE).items():
             if name not in self.model_fields_set:
                 self.__dict__[name] = value  # not setattr: that would mark it as set by the operator
         return self

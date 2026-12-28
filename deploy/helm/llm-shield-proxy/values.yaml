@@ -244,7 +244,8 @@ config:
   # SHARED_STATE_CHECK: what a pod does when EXPECTED_REPLICAS is above 1 and REDIS_URL is
   # unset. "warn" logs one warning and starts; "refuse" stops the pod with one line.
   sharedStateCheck: "warn"
-  # SHIELD_PROFILE: "strict", "balanced" or "permissive". Empty: not set, so the proxy uses
+  # SHIELD_PROFILE: "strict", "balanced", "permissive", or the path of a profile file that
+  # extraVolumes mounts (the README has an example). Empty: not set, so the proxy uses
   # "balanced", its defaults. Needs proxy 1.16.0 or later.
   profile: ""
   vaultAddr: ""
