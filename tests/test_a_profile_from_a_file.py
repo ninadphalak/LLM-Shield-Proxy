@@ -127,6 +127,14 @@ def test_a_wrong_file_stops_the_start_and_prints_no_value(app_dir, server):  # n
         assert code == 2 and output.strip().splitlines() == [full]
 
 
+def test_a_wrong_file_named_in_config_yaml_says_what_to_fix(app_dir):  # noqa: F811
+    (app_dir / "config.yaml").write_text("shield_profile: ./team.env\n", encoding="utf-8")
+    code, output = _refused(app_dir)
+    (line,) = output.strip().splitlines()
+    assert code == 2 and str(app_dir / "config.yaml") in line
+    assert "the profile file ./team.env cannot be read (FileNotFoundError). Fix the file, or the path in SHIELD_PROFILE." in line
+
+
 def test_a_type_that_does_not_exist_names_the_file_and_the_line(app_dir):  # noqa: F811
     (app_dir / "team.env").write_text(f"SHIELD_PROFILE=strict\nREDACTION_DISABLED_TYPES={MARKER}\n", encoding="utf-8")
     code, output = _refused(app_dir, SHIELD_PROFILE="team.env")

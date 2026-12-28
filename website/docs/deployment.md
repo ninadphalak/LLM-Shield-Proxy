@@ -98,14 +98,19 @@ The file can hold only these settings:
 `SHIELD_FAILURE_MODE`, `NER_PLUGIN_ON_ERROR`, `ENABLE_RESPONSE_PII_REDACTION`, `UNMAPPED_BLOB_POLICY`,
 `DOCUMENT_SCAN`, `DOCUMENT_SCAN_UNREADABLE`, `ENABLE_DEEP_PAYLOAD_REDACTION`, `REFERENCE_FIELD_SCAN`,
 `REQUEST_HEADER_PII_POLICY`, `REQUEST_HEADER_FORWARD`, `REQUEST_PATH_PII_POLICY`, `QUERY_FORWARD`,
-`MCP_KEY_PII_POLICY`, `MCP_EMPTY_ALLOWLIST_MODE`, `AUDIT_SESSION_ID`, `RELAY_UPSTREAM_ERROR_MESSAGES`,
+`MCP_KEY_PII_POLICY`, `AUDIT_SESSION_ID`, `RELAY_UPSTREAM_ERROR_MESSAGES`,
 `ENABLE_TIER2_ENTROPY`, `SYNTAX_HASHES`, `REDACT_LOOKALIKES`, `DETECT_IPV6_ADDRESSES`, `DETECT_PASSWORDS`,
 `DETECT_LABELED_SECRETS`, `DETECT_DATES_OF_BIRTH`, `DETECT_POSTAL_ADDRESSES`, `REDACTION_DISABLED_TYPES`,
 `SYSTEM_PROMPT_VALUES`, `TOOL_DESCRIPTION_VALUES`.
 
 A file that cannot be read, or that has no `SHIELD_PROFILE` line, another setting, a setting twice or a value
-that is not valid, stops the start with a message that names the file, and the line if there is one. The proxy
-reads the file at start-up. Restart it after a change.
+that is not valid, stops the start with a message that names the file, and the line if there is one. With
+`STARTUP_SETTINGS_FILE_CHECK=warn`, a `config.yaml` or parent `.env` that names a bad profile file is left out
+with a warning, and the `Profile:` line shows what runs. A bad file named in the environment or in `./.env`
+still stops the start.
+
+The proxy reads the file at start-up, and again when a `.env` file or `config.yaml` it read changes. A change to
+the profile file alone takes effect at a restart.
 
 The start-up log names the file, its base and what it sets:
 
