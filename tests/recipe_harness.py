@@ -346,6 +346,7 @@ def running_anthropic_stub(folder: Path) -> Iterator[tuple[Stub, dict[str, str]]
     authority.write_bytes(certificate)
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(pem)
     stub = Stub()
     # The handshake runs in the thread of the connection, so a refused one does not stop the stub.
