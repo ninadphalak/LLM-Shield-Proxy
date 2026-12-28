@@ -57,6 +57,9 @@ MCP_URL = "http://93.184.216.34/mcp"
 EMAIL = "jane.roe" + "@acme-corp.com"
 MARKER = "team-alpha-" + "7f3k9q2m"
 
+# It sets other settings when the proxy starts, so a role cannot hold it (test_settings_profiles.py).
+NOT_IN_A_ROLE = {"SHIELD_PROFILE"}
+
 client = TestClient(app)
 
 
@@ -99,7 +102,7 @@ def test_a_setting_in_a_role_applies_under_its_exact_name(policies, monkeypatch,
     assert EMAIL not in _sent_to_provider(httpx_mock, monkeypatch)
 
 
-@pytest.mark.parametrize("name", sorted(Settings.model_fields))
+@pytest.mark.parametrize("name", sorted(Settings.model_fields.keys() - NOT_IN_A_ROLE))
 def test_a_setting_name_in_another_case_stops_the_start_and_names_the_exact_one(tmp_path, name):
     path = tmp_path / "policies.yaml"
     path.write_text(yaml.safe_dump({"roles": {"r": {name.title(): "x"}}}), encoding="utf-8")
@@ -151,6 +154,7 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
 def test_every_setting_name_is_accepted_and_its_value_kept(policies):  # noqa: F811
     defaults = {k: v for k, v in Settings(_env_file=None).model_dump().items() if v is not None}
     del defaults["ALLOWED_ISSUERS"]  # refused in a role, above
+    del defaults["SHIELD_PROFILE"]  # the same
     assert _load(policies, yaml.safe_dump(defaults)) == defaults
 
 
@@ -263,7 +267,7 @@ def _loads(path: Path, name: str, value: object) -> bool:
 
 
 # _names() holds every name a role can hold, so one that is added there only cannot be missed.
-@pytest.mark.parametrize("name", sorted({*Settings.model_fields, *ROLE_KEYS, *_names()}))
+@pytest.mark.parametrize("name", sorted({*Settings.model_fields, *ROLE_KEYS, *_names()} - NOT_IN_A_ROLE))
 def test_every_name_is_checked_for_its_words_or_listed_as_not_checked(tmp_path, name):
     path = tmp_path / "policies.yaml"
     path.write_text(yaml.safe_dump({"roles": {"r": {name: "no-word-of-any-setting"}}}), encoding="utf-8")
@@ -276,7 +280,7 @@ def test_every_name_is_checked_for_its_words_or_listed_as_not_checked(tmp_path, 
 
 
 # The type of the global setting says what the setting takes, without converting anything.
-WORD_VALUED = {n: f.annotation for n, f in Settings.model_fields.items() if n not in {*NOT_CHECKED, *MASKING_NAMES}}
+WORD_VALUED = {n: f.annotation for n, f in Settings.model_fields.items() if n not in {*NOT_CHECKED, *MASKING_NAMES, *NOT_IN_A_ROLE}}
 WORD_VALUED["agent_identity_enforcer"] = WORD_VALUED["AGENT_IDENTITY_ENFORCER"]
 
 

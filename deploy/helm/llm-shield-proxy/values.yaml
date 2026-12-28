@@ -244,6 +244,9 @@ config:
   # SHARED_STATE_CHECK: what a pod does when EXPECTED_REPLICAS is above 1 and REDIS_URL is
   # unset. "warn" logs one warning and starts; "refuse" stops the pod with one line.
   sharedStateCheck: "warn"
+  # SHIELD_PROFILE: "strict", "balanced" or "permissive". Empty: not set, so the proxy uses
+  # "balanced", its defaults. Needs proxy 1.16.0 or later.
+  profile: ""
   vaultAddr: ""
   auditLogFormat: "RFC6902_DIFF"
   fipsStrictMode: "true"

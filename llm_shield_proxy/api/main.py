@@ -547,12 +547,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
+        source = "SHIELD_PROFILE=permissive" if settings.SHIELD_PROFILE == "permissive" else "SHIELD_FAILURE_MODE"
         logger.warning(
-            "\n" + "=" * 50 + "\n"
-            "🚨 WARNING: SHIELD_FAILURE_MODE IS SET TO 'FAIL_OPEN' 🚨\n"
-            "If the proxy engine crashes or fails to reach Redis, PII WILL LEAK to the LLM.\n"
-            "DO NOT USE THIS MODE IN PRODUCTION!\n"
-            + "=" * 50
+            "WARNING: FAIL_OPEN is on (%s). When the scan of a request fails, the request gets one simpler scan "
+            "and is forwarded. If that scan fails too, the request is refused with HTTP 503. When the scan of a "
+            "reply fails, the reply is sent on unscanned. Personal data can reach the provider or the client.",
+            source,
         )
 
     if settings.ENABLE_VAULT_SECRETS:

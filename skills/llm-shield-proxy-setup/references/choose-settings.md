@@ -43,19 +43,26 @@ For Amazon Bedrock with an AWS role, read
 | :--- | :--- | :--- | :--- |
 | Only this machine calls the proxy | `HOST` set to `127.0.0.1` | `0.0.0.0` | In a container. There, limit the published port instead. |
 | Another port | `PORT` | `8000` | In Kubernetes. The chart expects 8000 in the pod. |
-| Personal data the model writes itself must be removed | `ENABLE_RESPONSE_PII_REDACTION` set to `true` | `false` | The application needs every reply exactly as the model wrote it. |
+| Personal data the model writes itself is removed, and some files that are not scanned are refused | `SHIELD_PROFILE` set to `strict` (1.16.0 or later; for an older version see the note) | `balanced` | The application needs every reply exactly as the model wrote it, or needs those files. |
 | The system prompt holds the company's own contact details | `REDACTION_ALLOW_VALUES` set to those values, separated by commas | empty | The values belong to other people. The provider sees each value listed here. |
 | Conversations survive a restart, or more than one copy or worker runs | `REDIS_URL` | not set | One copy, and a restart may end open conversations. |
 | The same value gets the same stand-in in each copy and after a restart | `SHIELD_ENCRYPTION_KEY` | not set | One copy with no long conversations. |
 | More than one copy runs | `EXPECTED_REPLICAS` set to the number of copies | `1` | In Kubernetes. The chart sets it. |
 | A copy without Redis must not start | `SHARED_STATE_CHECK` set to `refuse` | `warn` | One copy runs. |
 | Read PDF and Word files in requests | `DOCUMENT_SCAN` set to `redact` or `block` | `off` | The project sends no such files. |
-| Refuse binary attachments that are not scanned | `UNMAPPED_BLOB_POLICY` set to `block` | `warn` | The application needs those attachments. |
 | Long conversations of a coding agent | `SCAN_CACHE_ENABLED` set to `true`, and an `X-Session-ID` header from the client | `false` | Short requests. |
 | Names of people | `NER_PLUGIN_URL`, a name service the person runs | not set | The person accepts that names reach the provider. |
 
 Notes:
 
+- `SHIELD_PROFILE`: 1.16.0 or later only. An older version ignores it without a message. There, set
+  `ENABLE_RESPONSE_PII_REDACTION` to `true` and `UNMAPPED_BLOB_POLICY` to `block` in place of `strict`. On
+  1.16.0 or later, check that the start-up log has a `Profile:` line with the profile you chose. A setting the person sets wins over the profile. `strict` refuses ordinary
+  pictures sent as Ollama `images` or as Bedrock Converse images. If the project sends those, also set
+  `UNMAPPED_BLOB_POLICY` to `warn`. `strict` does not read PDF or Word files. Most of
+  them, and most pictures, are still sent to the provider unread. To have PDF and Word files read, set
+  `DOCUMENT_SCAN`. The
+  [deployment guide](https://llmshieldproxy.com/docs/deployment#how-strict-profiles) has the table.
 - `SHIELD_ENCRYPTION_KEY`: the person makes it with
   `python -c "import secrets; print(secrets.token_hex(32))"`. It is a secret. All copies need the same
   one.
