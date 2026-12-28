@@ -102,6 +102,7 @@ def test_names_of_other_programs_in_the_environment_are_left_alone(monkeypatch):
     for name in others:
         monkeypatch.setenv(name, "x")
     ours = {"REDIS_ULR": "REDIS_URL", "REDIS_URI": "REDIS_URL", "VAULT_ADRR": "VAULT_ADDR", "TELEMETRY_ENABLE": "TELEMETRY_ENABLED"}
+    ours["UPSTREAM_MCP_BASEURL"] = "UPSTREAM_MCP_BASE_URL"
     for name in ours:
         monkeypatch.setenv(name, "x")
     monkeypatch.setenv("VALID_VIRTUAL_KEY", "")  # no value: nothing was asked for

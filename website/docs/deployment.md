@@ -146,7 +146,7 @@ Restart the pods after you change the ConfigMap. Do not mount it over `/app`.
 
 ## Complete Configuration Reference
 
-At start-up the proxy checks the names in the `.env` files and `config.yaml` it read. A name that is likely a misspelling of a setting gets one warning, with the file, the name and "Did you mean ...?"; the line is ignored. Other names that are not settings of this version (names for other programs, or settings only a newer version has) are ignored and listed in one INFO line per file, at most 8 names. An environment variable whose name is likely a misspelling of a setting gets the same warning, and no other environment variable is mentioned. A name that starts as those of a provider's SDK or of the platform do (such as `ANTHROPIC_`, `OPENAI_`, `AWS_` or `OTEL_`) is left alone. The value is never logged.
+At start-up the proxy checks the names in the `.env` files and `config.yaml` it read. A name that is likely a misspelling of a setting gets one warning, with the file, the name and "Did you mean ...?"; the line is ignored. `UPSTREAM_MCP_BASE_URL` has a warning of its own there: the proxy reads it from the process environment only. Other names that are not settings of this version (names for other programs, or settings only a newer version has) are ignored and listed in one INFO line per file, at most 8 names. An environment variable whose name is likely a misspelling of a setting gets the same warning, and no other environment variable is mentioned. A name that starts as those of a provider's SDK or of the platform do (such as `ANTHROPIC_`, `OPENAI_`, `AWS_` or `OTEL_`) is left alone. The value is never logged.
 
 ### Core Proxy Settings
 | Environment Variable | Default | Description |
@@ -200,6 +200,9 @@ Started with plain `uvicorn`, the proxy exits with uvicorn's own status, and the
 audit signing key refusals and the audit-log one still print a traceback, because they
 happen while the app is loaded.
 
+With any number of workers, the command also prints one line and exits with status 2 when only a part
+of the inbound TLS files is set (see [TLS](#tlshttps-deployment)), or when one of them is missing or cannot be read.
+
 With more than one worker (`--workers` or `WORKERS`), the command first checks what it can without
 loading the app. It prints one line, exits with status 2 and starts no worker for:
 
@@ -211,7 +214,8 @@ loading the app. It prints one line, exits with status 2 and starts no worker fo
   or `{pid}` in the path, only the folder before the placeholder is checked
 - a file that is missing or cannot be read: `CUSTOM_REGEX_PATH`, `ONNX_MODEL_PATH`, `CA_BUNDLE_FILE`
   or an outbound client certificate or key
-- an inbound TLS certificate, key or client CA file that cannot be used, unless the key has a password
+- an inbound TLS certificate, key or client CA file that is missing or cannot be read, or whose content
+  cannot be used. With a key that has a password, the content is not checked
 - `DOCUMENT_SCAN` without pypdf, or `BEDROCK_AUTH=sigv4` without botocore
 - a weak `SHIELD_ENCRYPTION_KEY`, when `ENABLE_VAULT_SECRETS` is off
 
@@ -222,7 +226,7 @@ but the command can then exit with status 0 or start the worker again. These cas
 again without end: an audit file named with `{instance_id}` that cannot be continued, an audit folder
 named with a placeholder that cannot be made (`logs/{instance_id}/audit.jsonl`), a placeholder the
 proxy does not know or that is not closed (`{pid`), a last audit record whose `sequence` is not a
-number, and an inbound TLS key with a password whose certificate is missing. A damaged audit file
+number, and an inbound TLS key with a password whose certificate file holds no certificate. A damaged audit file
 without a placeholder in its path, whose last line is JSON but not an object, stops the command with
 a traceback and exit status 1. Plain
 `uvicorn llm_shield_proxy.api.main:app --workers 2` can exit with status 0 or restart its workers
@@ -324,7 +328,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `ALLOW_CLIENT_UPSTREAM_OVERRIDE` | `False` | Let a client choose the upstream with the `X-Upstream-Base-Url` header, and the failover target with `X-Shield-Fallback-Url` (that one also needs `ENABLE_RETRY_FAILOVER`). A host chosen this way gets a proxy-held key only if it is a known provider's API host (that provider's key) or the configured upstream host. Any other host is refused for virtual keys, and a caller's own key is forwarded as sent. A value with a user name or password (`user:password@host`) is refused with `400`. With `AIR_GAPPED_MODE` on, a request with `X-Upstream-Base-Url` is refused with `403`, and so is a `POST` with a JSON object body and `X-Shield-Fallback-Url` while `ENABLE_RETRY_FAILOVER` is on; other requests ignore that header. |
 | `CA_BUNDLE_FILE` | `None` | Path to a CA bundle, a PEM file or a folder, used to verify the certificates of the provider and of HashiCorp Vault. For the provider the bundle replaces the system's certificates, for Vault it is added to them. `INSECURE_SKIP_VERIFY` does not turn off the check of Vault. The command line option is `--ca-bundle-file`. |
 | `INSECURE_SKIP_VERIFY` | `False` | Do not verify the provider's certificate. For local tests only. The command line option is `--insecure-skip-verify`. |
-| `CLIENT_CA_FILE` | `None` | Path to a CA bundle used to verify the client certificates of inbound mTLS. It takes effect only when `--tls-cert-file` and `--tls-key-file` are also set, and then a client certificate is required. The command line option is `--client-ca-file`. |
+| `CLIENT_CA_FILE` | `None` | Path to a CA bundle used to verify the client certificates of inbound mTLS. Set `TLS_CERT_FILE` and `TLS_KEY_FILE` too, and then a client certificate is required. Without them the proxy does not start. The command line option is `--client-ca-file`. |
 | `ENABLE_MTLS` | `False` | Legacy switch for outbound mTLS. On, `SSL_CLIENT_CERT_PATH` and `SSL_CLIENT_KEY_PATH` must be set or start-up fails. They are used as the client certificate for provider calls only when `OUTBOUND_CLIENT_CERT` and `OUTBOUND_CLIENT_KEY` are not both set. |
 | `SSL_CLIENT_CERT_PATH` | `None` | Path to the client certificate used for provider calls when `ENABLE_MTLS` is on (legacy). |
 | `SSL_CLIENT_KEY_PATH` | `None` | Path to the matching private key when `ENABLE_MTLS` is on (legacy). |
@@ -578,7 +582,7 @@ In production, run the proxy behind TLS. You can terminate TLS directly at the p
 llm-shield-proxy --tls-cert-file /etc/ssl/certs/server.crt --tls-key-file /etc/ssl/private/server.key
 ```
 
-Set both. HTTPS needs the certificate and the key.
+Set both. HTTPS needs the certificate and the key. With only one of them the proxy does not start: it prints one line that names the missing one and exits with status 2.
 
 ### Docker Compose Example
 ```yaml

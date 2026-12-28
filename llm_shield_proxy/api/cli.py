@@ -124,6 +124,7 @@ def main() -> None:
         SHARED_STATE_WARN_HINT,
         URL_CHECK_WARN_HINT,
         StartupRefusal,
+        inbound_tls_refusal,
         refusal_before_workers,
         refused_at_startup,
         settings_file_refusal,
@@ -137,7 +138,10 @@ def main() -> None:
     startup_checks.LISTEN_ADDRESS = f"{scheme}://{bind_host}:{args.port}"
 
     # A config.yaml or parent-folder .env the load at import rejected (see Settings.reload).
-    refusal = settings_file_refusal(settings)
+    one_process = args.workers <= 1 and not args.reload
+    refusal = settings_file_refusal(settings) or inbound_tls_refusal(
+        args.tls_cert_file, args.tls_key_file, args.client_ca_file, one_process
+    )
     if refusal:
         print(refusal, file=sys.stderr)
         sys.exit(EXIT_BAD_SETTING)
@@ -171,8 +175,7 @@ def main() -> None:
         )
 
     if args.workers > 1 or args.reload:
-        inbound_tls = (args.tls_cert_file, args.tls_key_file, args.client_ca_file) if "ssl_certfile" in kwargs else ()
-        refusal = refusal_before_workers(settings, inbound_tls)
+        refusal = refusal_before_workers(settings)
         if refusal:
             print(refusal, file=sys.stderr)
             sys.exit(EXIT_BAD_SETTING)

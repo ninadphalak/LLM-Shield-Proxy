@@ -204,20 +204,19 @@ def configured_audit_key(settings: Any) -> Any:
         ) from None
 
 
-def refusal_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...] = ()) -> str:
+def refusal_before_workers(settings: Any) -> str:
     """The refusal line for what can be decided without the app, or "".
 
     uvicorn runs several workers in processes of their own. When one refuses to start, the
     parent ends with exit status 0 or starts the worker again, so the command looks before it
     starts them. It must stay cheap: it does not import the detection engine or api.main, load
-    a model or contact a service. What only those can tell is left to the workers.
-    ``inbound_tls`` is the certificate, key and client CA file of a server that serves https."""
+    a model or contact a service. What only those can tell is left to the workers."""
     import logging
 
     before = logging.root.manager.disable
     logging.disable(logging.WARNING)  # each worker logs its warnings itself
     try:
-        _check_before_workers(settings, inbound_tls)
+        _check_before_workers(settings)
     except StartupRefusal as refused:
         return str(refused)
     finally:
@@ -225,15 +224,13 @@ def refusal_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...]
     return ""
 
 
-def _check_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...]) -> None:
+def _check_before_workers(settings: Any) -> None:
     """Only rules a worker's own function decides, called here, and "the file can be read"."""
     from importlib.util import find_spec
 
     from llm_shield_proxy.engines.document_scan import reader_problem
     from llm_shield_proxy.security.key_strength import weak_key_refusal
 
-    if inbound_tls:
-        _check_inbound_tls(*inbound_tls)
     configured_audit_key(settings)
     _check_audit_log(settings)
     _check_files_are_readable(settings)
@@ -256,23 +253,65 @@ def _check_before_workers(settings: Any, inbound_tls: Tuple[Optional[str], ...])
         raise StartupRefusal(refusal)
 
 
-def _check_inbound_tls(cert: str, key: str, client_ca: Optional[str]) -> None:
-    """Load the files with the function uvicorn's workers use."""
-    import ssl
+def inbound_tls_refusal(
+    cert: Optional[str], key: Optional[str], client_ca: Optional[str], one_process: bool = False
+) -> str:
+    """The refusal line for the files of inbound TLS, or "". With none of the three the proxy serves http.
 
+    A part of them used to start plain http without a word. The files are loaded with the function
+    uvicorn uses. No path is shown: a key pasted in place of its path would be printed.
+    A pipe can be read once, so with ``one_process`` it is left to the server.
+    """
+    if not cert and not key:
+        if not client_ca:
+            return ""
+        return (
+            "CLIENT_CA_FILE is set but TLS_CERT_FILE and TLS_KEY_FILE are not, so the proxy cannot ask clients for a "
+            "certificate. Set TLS_CERT_FILE and TLS_KEY_FILE too (--tls-cert-file, --tls-key-file), or unset CLIENT_CA_FILE."
+        )
+    if not cert or not key:
+        given, absent = ("TLS_CERT_FILE", "TLS_KEY_FILE") if cert else ("TLS_KEY_FILE", "TLS_CERT_FILE")
+        return (
+            f"{given} is set but {absent} is not, so the proxy cannot serve https. Set both "
+            "(--tls-cert-file, --tls-key-file), or unset both to serve plain http."
+        )
+    import os
+    import ssl
+    import stat
+
+    given_paths = [path for path in (cert, key, client_ca) if path and os.path.exists(path)]
+    pipes = {path for path in given_paths if one_process and stat.S_ISFIFO(os.stat(path).st_mode)}
     try:
+        for name, path in (("TLS_CERT_FILE", cert), ("TLS_KEY_FILE", key), ("CLIENT_CA_FILE", client_ca)):
+            if path and path not in pipes:
+                _require_readable(name, path)
+        if pipes:
+            return ""
         with open(key, "rb") as stream:
             if b"ENCRYPTED" in stream.read():
-                return  # the server asks for the password; asking here too would be one time more
+                return ""  # the server asks for the password; asking here too would be one time more
         from uvicorn.config import create_ssl_context
 
         create_ssl_context(cert, key, None, ssl.PROTOCOL_TLS_SERVER, ssl.CERT_NONE, client_ca, None)
+    except StartupRefusal as refused:
+        return str(refused)
     except (ImportError, TypeError):
-        return  # another uvicorn: its workers decide
+        return ""  # another uvicorn: the server decides
     except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError
-        raise StartupRefusal(
+        return (
             f"The files for inbound TLS cannot be used ({type(exc).__name__}). "
             "Fix TLS_CERT_FILE, TLS_KEY_FILE and CLIENT_CA_FILE, or the options that name them."
+        )
+    return ""
+
+
+def _require_readable(name: str, path: str) -> None:
+    try:
+        with open(path, "rb") as stream:
+            stream.read(1)
+    except OSError as exc:
+        raise StartupRefusal(
+            f"The file {name} names cannot be read ({type(exc).__name__}). Fix the path or the file's permissions."
         ) from exc
 
 
@@ -309,13 +348,7 @@ def _check_files_are_readable(settings: Any) -> None:
         path = getattr(settings, name)
         if not (used and path) or (name == "CA_BUNDLE_FILE" and os.path.isdir(path)):
             continue
-        try:
-            with open(path, "rb") as stream:
-                stream.read(1)
-        except OSError as exc:
-            raise StartupRefusal(
-                f"The file {name} names cannot be read ({type(exc).__name__}). Fix the path or the file's permissions."
-            ) from exc
+        _require_readable(name, path)
 
 
 def check_before_serving(settings: Any) -> None:
@@ -520,14 +553,28 @@ def report_unknown_setting_names(settings: Any, log: Any) -> None:
     line per file. Never stops start-up: if the scan fails, nothing is logged.
     """
     try:
-        from llm_shield_proxy.core.config import misspelt_environment_names, unknown_setting_names
+        import os
+
+        from llm_shield_proxy.core.config import (
+            ENVIRONMENT_ONLY_SETTINGS,
+            misspelt_environment_names,
+            unknown_setting_names,
+        )
 
         misspelt = "%s sets %s, which is not a setting of this version, so it is ignored. Did you mean %s?"
         for name, close in misspelt_environment_names():
             log.warning(misspelt, "The environment", name, close)
         others: dict[str, list[str]] = {}
         for path, name, close in unknown_setting_names(settings.settings_files_read):
-            if close:
+            if name.upper() in ENVIRONMENT_ONLY_SETTINGS:
+                if not os.environ.get(name.upper()):
+                    log.warning(
+                        "%s sets %s, which the proxy reads from the process environment only, so it is ignored here. "
+                        "Set it as an environment variable of the proxy, for example with export or docker run -e.",
+                        path,
+                        name,
+                    )
+            elif close:
                 log.warning(misspelt, path, name, close)
             else:
                 others.setdefault(path, []).append(name)
