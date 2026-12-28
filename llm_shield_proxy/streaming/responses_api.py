@@ -7,7 +7,7 @@ that is not streamed is restored by `reply_restore.restore_reply`, in every stri
 
 Restored: message text and refusal parts, function_call `arguments` (as JSON text, so they
 still parse), custom_tool_call `input`, reasoning summary and reasoning text, local_shell_call
-commands, and the `output_text` convenience field. Everything else passes through as sent:
+commands, the `revised_prompt` of a generated picture, and the `output_text` convenience field. Everything else passes through as sent:
 ids, status, usage, annotations, `encrypted_content`, the echoed `instructions` and `tools`.
 """
 
@@ -96,6 +96,8 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
         item["arguments"] = restore_json(item["arguments"])
     elif kind == "custom_tool_call" and isinstance(item.get("input"), str):
         item["input"] = restore(item["input"])
+    elif kind == "image_generation_call" and isinstance(item.get("revised_prompt"), str):
+        item["revised_prompt"] = restore(item["revised_prompt"])
     elif kind == "reasoning":
         # The summary and the reasoning text; `encrypted_content` is sealed and never touched.
         for key in ("summary", "content"):

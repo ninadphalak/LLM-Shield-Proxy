@@ -272,7 +272,7 @@ class Provider(StubHandler):
             choice = {"index": 0, "message": {"role": "assistant", "content": None, "audio": audio}, "finish_reason": "stop"}
             self._json({**base, "object": "chat.completion", "choices": [choice]})
             return
-        pieces = [{"id": audio_id, "transcript": text}, *({"data": sound[i : i + 2000]} for i in range(0, len(sound), 2000))]
+        pieces = [{"id": audio_id}, *({"transcript": piece} for piece in _cut(text)), *({"data": sound[i : i + 2000]} for i in range(0, len(sound), 2000))]
         deltas = [{"role": "assistant", "content": None}, *({"audio": piece} for piece in pieces), {"audio": {"expires_at": 1}}]
         choices = [{"index": 0, "delta": delta, "finish_reason": None} for delta in deltas]
         choices.append({"index": 0, "delta": {}, "finish_reason": "stop"})
@@ -813,19 +813,10 @@ def test_a_picture_or_a_sound_in_an_openai_reply(shield, provider, made, ask, st
     def one_round(_number: int):
         person = _person(made)
         text = ask(client, _about(person), stream)
-        if not stream:  # else see the next test
-            _check_text(text, person, profile, made.own_address)
+        _check_text(text, person, profile, made.own_address)
         return (person,)
 
     _repeat(provider, one_round)
-
-
-@media_reply
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the text beside streamed sound or a streamed picture is not restored")
-def test_the_text_beside_a_streamed_picture_or_sound(shield, made, ask):
-    profile, url = shield
-    person = _person(made)
-    _check_text(ask(_openai_client(url), _about(person), True), person, profile, made.own_address)
 
 
 @_needs_genai

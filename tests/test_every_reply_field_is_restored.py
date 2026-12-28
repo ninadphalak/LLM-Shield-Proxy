@@ -645,3 +645,105 @@ def test_a_chat_request_sent_to_anthropic_as_messages_gets_its_values_back(httpx
 
     assert response.status_code == 200, response.text
     assert response.json()["choices"][0]["message"]["content"] == PROMPT
+
+
+# The words beside a sound or a picture: the transcript of a spoken chat reply, and the prompt of a
+# generated picture as the model wrote it again.
+
+OWN = "robin.model@example.net"  # the model's own: replaced only with response redaction on
+CHAT_PATH, RESPONSES_PATH = "/v1/chat/completions", "/v1/responses"
+
+
+def _said(email: str, card: str) -> str:
+    return f"I wrote to {email} and charged {card}. Ask {OWN} for more."
+
+
+def _events(httpx_mock, path: str, body: Dict[str, Any], reply: Callable[[str], list]) -> list:
+    """The events the client gets for the events `reply` makes of the model's text."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        stream = "".join(f"data: {json.dumps(event)}\n\n" for event in reply(_said(*stand_ins(request))))
+        return httpx.Response(200, content=stream.encode(), headers={"content-type": "text/event-stream"})
+
+    httpx_mock.add_callback(answer, method="POST", url=UPSTREAM + path)
+    response = client.post(path, headers=AUTH, json={"model": "m", "stream": True, **body})
+    assert response.status_code == 200, response.text
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+
+
+def _check_said(text: str, redact: bool) -> None:
+    start, end = _said(EMAIL, CARD).split(OWN)
+    assert text.startswith(start) and text.endswith(end), text
+    assert (OWN in text) is not redact
+
+
+redaction = pytest.mark.parametrize("redact", [False, True], ids=["restore", "restore and redact"])
+
+
+def _chunk(delta: Dict[str, Any], finish: Any = None, index: int = 0) -> Dict[str, Any]:
+    choice = {"index": index, "delta": delta, "finish_reason": finish}
+    return {"id": "c", "object": "chat.completion.chunk", "model": "m", "choices": [choice]}
+
+
+@redaction
+@pytest.mark.parametrize("size", [1, 7, 1000])
+@pytest.mark.parametrize("end", ["finish", "finish with audio", "no finish"])
+def test_the_transcript_of_a_streamed_spoken_reply(httpx_mock, monkeypatch, redact, size, end):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+
+    def reply(text: str) -> list:
+        pieces = [text[i : i + size] for i in range(0, len(text), size)]
+        chunks = [_chunk({"role": "assistant", "audio": {"id": "audio_1"}})]
+        for piece in pieces:  # two answers, each with its own words, and the sound between the words
+            chunks += [_chunk({"audio": {"transcript": piece}}, index=index) for index in (0, 1)]
+            chunks.append(_chunk({"audio": {"data": "AAAA"}}))
+        last = {"finish": {}, "finish with audio": {"audio": {"expires_at": 1}}}
+        return chunks + ([_chunk(last[end], "stop", index) for index in (0, 1)] if end in last else [])
+
+    events = _events(httpx_mock, CHAT_PATH, {"messages": [{"role": "user", "content": PROMPT}]}, reply)
+    spoken, sound = {0: "", 1: ""}, ""
+    for choice in (choice for event in events for choice in event["choices"]):
+        audio = choice["delta"].get("audio") or {}
+        spoken[choice["index"]] += audio.get("transcript", "")
+        sound += audio.get("data", "")
+        assert set(choice["delta"]) <= {"role", "audio"}
+    for text in spoken.values():
+        _check_said(text, redact)
+    assert sound and set(sound) == {"A"}
+
+
+@redaction
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_the_prompt_of_a_picture_in_a_responses_reply(httpx_mock, monkeypatch, redact, streamed):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+
+    def response(text: str) -> Dict[str, Any]:
+        item = {"type": "image_generation_call", "id": "ig_1", "status": "completed", "revised_prompt": text, "result": "AAAA"}
+        return {"id": "resp_1", "object": "response", "status": "completed", "output": [item]}
+
+    def reply(text: str) -> list:
+        whole = response(text)
+        done = {"type": "response.output_item.done", "output_index": 0, "item": whole["output"][0]}
+        return [done, {"type": "response.completed", "response": whole}]
+
+    if streamed:
+        done, last = _events(httpx_mock, RESPONSES_PATH, {"input": PROMPT}, reply)
+        items = [done["item"], *last["response"]["output"]]
+    else:
+        got = exchange(RESPONSES_PATH, {"model": "m", "input": PROMPT}, lambda *found: response(_said(*found)), httpx_mock)
+        items = got.json()["output"]
+    for item in items:
+        _check_said(item["revised_prompt"], redact)
+        assert item["result"] == "AAAA"
+
+
+@redaction
+def test_the_transcript_of_a_whole_spoken_reply(httpx_mock, monkeypatch, redact):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", redact)
+
+    def reply(*found: str) -> Dict[str, Any]:
+        message = {"role": "assistant", "content": None, "audio": {"id": "audio_1", "data": "AAAA", "transcript": _said(*found)}}
+        return {"id": "c", "object": "chat.completion", "choices": [{"index": 0, "message": message, "finish_reason": "stop"}]}
+
+    got = exchange(CHAT_PATH, {"model": "m", "messages": [{"role": "user", "content": PROMPT}]}, reply, httpx_mock)
+    _check_said(got.json()["choices"][0]["message"]["audio"]["transcript"], redact)

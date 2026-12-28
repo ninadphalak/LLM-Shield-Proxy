@@ -172,6 +172,10 @@ _ANTHROPIC_EVENT_TYPES = frozenset(
 _WindowKey = tuple
 
 
+# The window key of `delta.audio.transcript`.
+_TRANSCRIPT = "audio.transcript"
+
+
 def _entry_index(entry: Any) -> int:
     """The `index` an SSE choice or tool-call delta is matched by across events."""
     raw = entry.get("index", 0) if isinstance(entry, dict) else 0
@@ -1203,6 +1207,17 @@ async def rehydrate_sse_stream(
             """
             flushed = None
             for key in sorted((k for k in buffers if k[0] == choice_index and not isinstance(k[1], int)), key=str):
+                if key[1] == _TRANSCRIPT:
+                    audio = delta.get("audio")
+                    said = audio.get("transcript") if isinstance(audio, dict) else None
+                    if (audio is None or isinstance(audio, dict)) and (said is None or isinstance(said, str)):
+                        remaining = _flush_window(key)
+                        if remaining:
+                            flushed = buffers[key]
+                            delta["audio"] = audio = audio or {}
+                            audio["transcript"] = (said or "") + remaining
+                            drained.append((choice_position, ("audio", "transcript")))
+                    continue
                 details = key in reasoning_detail_shapes
                 name = "reasoning_details" if details else ("content" if key[1] is None else key[1])
                 if delta.get(name) is not None and not isinstance(delta[name], list if details else str):
@@ -1260,7 +1275,8 @@ async def rehydrate_sse_stream(
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if isinstance(tool_index, str):
-                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
+                    held_delta = {"audio": {"transcript": remaining}} if tool_index == _TRANSCRIPT else {tool_index: remaining}
+                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": held_delta}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if tool_index is None and choice_index in completion_choices:
@@ -1780,6 +1796,16 @@ async def rehydrate_sse_stream(
                                                 sibling_buffer = sibling_buffer or reasoning_window
                                             else:
                                                 _sent_past_window((choice_index, reasoning_key), delta.get(reasoning_key))
+                                        # The words of a spoken answer, beside its sound.
+                                        audio = delta.get("audio")
+                                        if isinstance(audio, dict) and isinstance(audio.get("transcript"), str):
+                                            scanned_line = True
+                                            spoken_window = _buffer_for((choice_index, _TRANSCRIPT))
+                                            audio["transcript"] = spoken_window.process_delta_text(audio["transcript"])
+                                            aside.add((id(audio), "transcript"))
+                                            sibling_buffer = sibling_buffer or spoken_window
+                                        elif isinstance(audio, dict):
+                                            _sent_past_window((choice_index, _TRANSCRIPT), audio.get("transcript"))
                                         # reasoning_details entries: each entry's text is its own
                                         # ordered channel. Sealed entries are not touched.
                                         details = delta.get("reasoning_details")

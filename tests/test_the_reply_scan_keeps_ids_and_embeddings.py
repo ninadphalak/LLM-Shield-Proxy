@@ -568,7 +568,9 @@ PICTURE_EVENT = "response.image_generation_call.partial_image"
 
 
 def _sound(value: Any, holder: str = "message") -> Dict[str, Any]:
-    sound = {"id": "audio_1", "data": value, "transcript": "ok", "expires_at": 1}
+    sound = {"id": "audio_1", "data": value, "expires_at": 1}
+    if holder == "message":  # in a stream the words can leave in a later event
+        sound["transcript"] = "ok"
     return {"id": "c", "choices": [{"index": 0, holder: {"role": "assistant", "content": None, "audio": sound}}]}
 
 
