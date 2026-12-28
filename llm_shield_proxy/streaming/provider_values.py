@@ -1,8 +1,9 @@
 """Which strings of a reply the reply scan leaves alone because the provider made them: ids the
-client sends back on its next request, embeddings, and the pictures of the images endpoint.
+client sends back on its next request, embeddings, pictures and sound, and the links of a search.
 
 To the detector for long random strings all of these look like keys. Rewriting an id makes the next
-request fail; rewriting an embedding or a picture gives the client wrong numbers or a broken file.
+request fail; rewriting an embedding, a picture or a link gives the client wrong numbers, a broken file
+or a dead link.
 
 An id is known by its place: what its object is (`type`, `object`, `role`), and every key above it is
 one under which a provider puts its own structure (`place_below`). JSON that the model wrote can
@@ -13,10 +14,16 @@ replaced.
 
 An embedding or a picture is known by the route the client called. A reply of these routes holds no
 text of a chat model at that place, so the value is not read at all.
+
+A picture or a sound inside a chat, Responses or Gemini reply is known by both: the route, and every
+step from the top of the reply to its field (`_is_media`). It is not read either, so text that was
+encoded into it is passed on. A field whose own type says that it holds text is scanned: a CSV file, an
+SVG picture. The links of a Gemini search are treated as ids are.
 """
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
 
@@ -29,7 +36,9 @@ class Where(NamedTuple):
 
     kind: str = ""
     key: str = ""
-    route: str = ""  # what `reply_place` read from the path: the reply itself, or its `data`; Gemini: every step
+    # What `reply_place` read from the path: the reply itself, or its `data`; "gemini", "chat" and
+    # "responses": every step.
+    route: str = ""
 
 
 # None where the model's or a tool's JSON can be.
@@ -72,8 +81,8 @@ _UNNAMED_LISTS = frozenset({
 _UNNAMED_OBJECTS = frozenset({("", "output", "message"), ("", "content", "toolUse")})  # Bedrock Converse
 
 # Gemini native: the last segment of the path is `<model>:<method>`. Its objects do not say what they
-# are, so every step from the top is named: (key of the holder, "" at the top; key). A candidate's
-# `content`, where the model writes, is no step.
+# are, so every step from the top is named: (key of the holder, "" at the top; key). In a candidate's
+# `content`, where the model writes, only a picture or a sound has a place.
 GEMINI_METHODS = frozenset({"generateContent", "streamGenerateContent"})
 GEMINI_ROOT: Place = Where(route="gemini")
 _GEMINI_STEPS = frozenset({
@@ -84,20 +93,49 @@ _GEMINI_STEPS = frozenset({
     ("groundingChunks", "retrievedContext"),
     ("maps", "placeAnswerSources"),
     ("placeAnswerSources", "reviewSnippets"),
+    ("groundingChunks", "web"),
+    ("groundingChunks", "image"),
+    ("groundingMetadata", "searchEntryPoint"),
+    ("candidates", "content"),
+    ("content", "parts"),
+    ("parts", "inlineData"),
 })
 _GEMINI_IDS: Dict[str, FrozenSet[str]] = {
     "": frozenset({"responseId"}),
     "candidates": frozenset({"continuationToken"}),
     "groundingMetadata": frozenset({"googleMapsWidgetContextToken"}),
-    "maps": frozenset({"placeId"}),
-    "retrievedContext": frozenset({"fileSearchStore", "mediaId"}),
+    "maps": frozenset({"placeId", "uri"}),
+    "retrievedContext": frozenset({"fileSearchStore", "mediaId", "uri"}),
     "reviewSnippets": frozenset({"reviewId"}),
+    "web": frozenset({"uri"}),
+    "image": frozenset({"sourceUri", "imageUri"}),
+    "searchEntryPoint": frozenset({"sdkBlob"}),  # base64 of the search terms and links: read decoded
 }
+# Chat completions: the steps to the sound of a spoken answer.
+_CHAT_STEPS = frozenset({
+    ("", "choices"), ("choices", "message"), ("choices", "delta"), ("message", "audio"), ("delta", "audio"),
+})
+_STEPS = {"gemini": _GEMINI_STEPS, "chat": _CHAT_STEPS}
+
+# The events of a stream that hold a picture or a sound at their top, by route: (`type`, key).
+_MEDIA_EVENTS = {
+    "responses": frozenset({
+        ("response.image_generation_call.partial_image", "partial_image_b64"), ("response.audio.delta", "delta"),
+    }),
+    "images": frozenset(
+        (f"{task}.{state}", "b64_json") for task in ("image_generation", "image_edit") for state in ("partial_image", "completed")
+    ),
+}
+_MEDIA_KEYS = frozenset({"data", "result", "partial_image_b64", "delta", "b64_json"})
+_MEDIA_TYPES = ("image/", "audio/", "video/")
+_TEXT_TYPES = ("image/svg", "video/text")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 
 # The images endpoints: the last two segments of the path.
 _IMAGES = frozenset({"generations", "edits", "variations"})
 # The field of `data[]` that holds encoded data, by route. An image's `revised_prompt` is text.
 _ROUTE_FIELD = {"embeddings": "embedding", "images": "b64_json"}
+_ANY_DATA = frozenset({"embeddings", "images", "item"})  # the routes whose `data` needs no other sign
 
 _NONE: FrozenSet[str] = frozenset()
 _FILE = frozenset({"file_id"})
@@ -147,6 +185,10 @@ def reply_place(path: str, is_post: bool = True) -> Place:
         return Where(route="embeddings")
     if is_post and second == "images" and last in _IMAGES:
         return Where(route="images")
+    if second == "chat" and last == "completions":
+        return Where(route="chat")
+    if "responses" in (second, last) or (third == "conversations" and last == "items"):
+        return Where(route="responses")
     if is_post and ":" in last and last.rpartition(":")[2] in GEMINI_METHODS:
         return GEMINI_ROOT
     return ROOT
@@ -164,18 +206,18 @@ def place_below(node: Dict[str, Any], key: Any, place: Place) -> Place:
     its own structure there."""
     if place is None:
         return None
-    is_gemini = place.route == "gemini"
-    if is_gemini and (place.key, key) in _GEMINI_STEPS:
+    steps = _STEPS.get(place.route)
+    if steps is not None and (place.key, key) in steps:
         return Where("", key, place.route)
-    if is_gemini and place.key:
+    if steps is not None and place.key:
         return None
-    # The top of a reply on a Gemini path: another server there can answer in another format.
+    # The top of a reply on a Gemini or chat path: another server there can answer in another format.
     value, kind, is_top = node.get(key), _kind(node), not place.key
     if isinstance(value, list):
         known = (
             kind in _LISTS.get(key, _NONE)
             or (not kind and (place.kind, place.key, key) in _UNNAMED_LISTS)
-            or (key == "data" and is_top and (kind == "list" or (bool(place.route) and not is_gemini) or "has_more" in node))
+            or (key == "data" and is_top and (kind == "list" or place.route in _ANY_DATA or "has_more" in node))
         )
     elif isinstance(value, dict):
         known = (
@@ -187,7 +229,10 @@ def place_below(node: Dict[str, Any], key: Any, place: Place) -> Place:
         )
     else:
         known = False
-    return Where(kind, key, place.route if key == "data" and is_top and not is_gemini else "") if known else None
+    if not known:
+        return None
+    keeps_route = place.route == "responses" or (key == "data" and is_top and steps is None)
+    return Where(kind, key, place.route if keeps_route else "")
 
 
 def id_keys(node: Dict[str, Any], place: Place) -> FrozenSet[str]:
@@ -195,7 +240,7 @@ def id_keys(node: Dict[str, Any], place: Place) -> FrozenSet[str]:
     if place is None:
         return _NONE
     gemini = _GEMINI_IDS.get(place.key, _NONE) if place.route == "gemini" else _NONE
-    if place.route == "gemini" and place.key:
+    if place.route in _STEPS and place.key:
         return gemini
     kind = _kind(node)
     keys = _BY_KIND.get(kind, _NONE) | _BY_HOLDER.get(place.key, _NONE) | gemini
@@ -217,16 +262,43 @@ def id_keys(node: Dict[str, Any], place: Place) -> FrozenSet[str]:
     return keys if place.key or place.route == "item" else keys - {"call_id", "tool_use_id", "tool_call_id"}
 
 
+def _is_media(node: Dict[str, Any], key: Any, value: Any, place: Where) -> bool:
+    """True when `value`, under `key` of `node`, is a picture or a sound that the provider made: by its
+    place, and by the type the provider gives beside it where that can also be a text. What is not
+    written in base64 is scanned there too."""
+    route, kind = place.route, _kind(node)
+    if route == "gemini":
+        named = node.get("mimeType")
+        named = named.lower() if isinstance(named, str) else ""
+        known = (place.key, key) == ("inlineData", "data") and named.startswith(_MEDIA_TYPES) and not named.startswith(_TEXT_TYPES)
+    elif route == "chat":
+        known = (place.key, key) == ("audio", "data")
+    elif not place.key and (kind, key) in _MEDIA_EVENTS.get(route, _NONE):
+        known = node.get("output_format") != "svg"
+    else:
+        # As the reply itself, an item is the provider's only on the path of one item.
+        is_item = route == "item" if not place.key else route == "responses" and place.key in ("output", "item", "data")
+        known = is_item and (kind, key) == ("image_generation_call", "result") and node.get("output_format") != "svg"
+    return known and isinstance(value, str) and bool(_BASE64.fullmatch(value))
+
+
 def is_provider_value(
-    key: Any, value: Any, ids: FrozenSet[str], place: Place, vault: Any, raise_on_error: bool = False
+    node: Dict[str, Any], key: Any, value: Any, ids: FrozenSet[str], place: Place, vault: Any, raise_on_error: bool = False
 ) -> bool:
-    """True when `value`, under `key` of an object at `place` with these `ids` (`id_keys`), is left
+    """True when `value`, under `key` of `node`, an object at `place` with these `ids` (`id_keys`), is left
     alone. For an id, a string or a list of them, every detector but the one for long random strings
     must agree; else it is scanned like any text."""
     if place is not None and place.key and place.route and key == _ROUTE_FIELD.get(place.route):
         return isinstance(value, str)
+    if key in _MEDIA_KEYS and place is not None and _is_media(node, key, value, place):
+        return True
     if key not in ids:
         return False
+    if key == "sdkBlob":
+        try:
+            value = base64.b64decode(value, validate=True).decode()
+        except (TypeError, ValueError):  # no text in base64: scanned as it is
+            return False
     items: List[Any] = value if isinstance(value, list) else [value]
     return all(isinstance(item, str) and _reads_as_id(item, vault, raise_on_error) for item in items)
 

@@ -33,7 +33,7 @@ from llm_shield_proxy.security.canary import (
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
-from llm_shield_proxy.streaming.provider_values import ROOT, Place, id_keys, is_provider_value, place_below
+from llm_shield_proxy.streaming.provider_values import ROOT, Place, id_keys, is_provider_value, place_below, reply_place
 from llm_shield_proxy.streaming.reply_scan import ReplyScan, ReplyScanFailed
 
 logger = logging.getLogger(__name__)
@@ -309,7 +309,7 @@ def redact_model_originated_tree(
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
-                or is_provider_value(key, value, ids, place, vault, raise_on_error)
+                or is_provider_value(node, key, value, ids, place, vault, raise_on_error)
                 else redact_model_originated_tree(
                     value, vault, skip_keys, arguments or key in ("input", "args", "arguments"), raise_on_error,
                     place_below(node, key, place),
@@ -464,7 +464,7 @@ def _redact_sibling_strings(
                 or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
                 or (node_id, key) in aside
                 or _is_sealed(key, value, sealed)
-                or is_provider_value(key, value, ids, place, buffer.vault)
+                or is_provider_value(node, key, value, ids, place, buffer.vault)
                 # Structural keys are skipped BEFORE the path is extended, so an `id` or a
                 # `model` never becomes a tracked path. They are stable across events, so
                 # probing them would join a value to itself and match on every event.
@@ -1088,6 +1088,7 @@ async def rehydrate_sse_stream(
 
     session_id = getattr(vault, "session_id", "stateless-session")
     attestation = StreamDigestReceipt(session_id=session_id)
+    reply_at = reply_place(path) or ROOT
 
     async def _inner_stream() -> AsyncGenerator[bytes, None]:
         nonlocal watermark_text
@@ -1469,7 +1470,7 @@ async def rehydrate_sse_stream(
         canary_token = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
         canary_tail = ""
         canary_len = len(canary_token) if canary_token else 0
-        responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails)
+        responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails, reply_at)
 
         async def _restore_failed_event(exc: Exception, data: str, received: str) -> str:
             """The line to send for an event the branches below could not handle.
@@ -1858,7 +1859,8 @@ async def rehydrate_sse_stream(
                                                 holder = _container(choices[c_pos]["delta"], field_path)
                                                 aside.add((id(holder), field_path[-1]))
                                             data_obj = _redact_sibling_strings(
-                                                data_obj, sibling_buffer, skip_content=False, tails=sibling_tails, aside=aside
+                                                data_obj, sibling_buffer, skip_content=False, tails=sibling_tails, aside=aside,
+                                                place=reply_at,
                                             )
                                             scanned_line = True
                                             for c_pos, field_path, text in windowed_reasoning:
@@ -2083,7 +2085,7 @@ async def rehydrate_sse_stream(
                                         # With the per-path tails, so a value this shape carries
                                         # across events is caught at the join, not only whole.
                                         swept = _redact_sibling_strings(
-                                            data_obj, sweep_buffer, skip_content=False, tails=sibling_tails
+                                            data_obj, sweep_buffer, skip_content=False, tails=sibling_tails, place=reply_at
                                         )
                                         if swept != data_obj:
                                             line = f"data: {event_json(swept)}"
