@@ -15,8 +15,9 @@ replaced.
 An embedding or a picture is known by the route the client called. A reply of these routes holds no
 text of a chat model at that place, so the value is not read at all.
 
-A picture or a sound inside a chat, Responses or Gemini reply is known by both: the route, and every
-step from the top of the reply to its field (`_is_media`). It is not read either, so text that was
+A picture or a sound inside a chat, Responses or Gemini reply is known by both: the route, and its place
+(`_is_media`). For chat and Gemini that is every step from the top of the reply to the field. For
+Responses it is any known provider holder (`place_below`). It is not read either, so text that was
 encoded into it is passed on. A field whose own type says that it holds text is scanned: a CSV file, an
 SVG picture. The links of a Gemini search are treated as ids are.
 """
@@ -36,8 +37,8 @@ class Where(NamedTuple):
 
     kind: str = ""
     key: str = ""
-    # What `reply_place` read from the path: the reply itself, or its `data`; "gemini", "chat" and
-    # "responses": every step.
+    # What `reply_place` read from the path: the reply itself, or its `data`. "gemini" and "chat": every
+    # step from the top. "responses": any known provider holder.
     route: str = ""
 
 

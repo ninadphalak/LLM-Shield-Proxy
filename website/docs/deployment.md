@@ -59,6 +59,8 @@ Before you choose `strict`:
 - With reply scanning on, these arrive as the provider sent them: sound in a chat completion, pictures and sound
   in a Responses reply, pictures from the images endpoint, and pictures, sound and video in a Gemini reply. The
   proxy does not read their bytes, so text inside them is not found.
+- The source links of a Gemini search (`groundingChunks`) keep their long random part, so a random key without a
+  known form or label is not found there. An address, a card number and a known kind of key are still replaced.
 - With reply scanning on, these can still be changed, so the file or link can break:
     - files whose type is text, such as SVG and CSV, and PDF files, also the ones an Anthropic web fetch returns;
     - pictures at other places, such as OpenRouter's `message.images` and Bedrock replies, and speech from

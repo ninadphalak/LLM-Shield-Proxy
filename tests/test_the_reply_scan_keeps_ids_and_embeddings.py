@@ -678,6 +678,27 @@ def test_a_picture_where_the_model_writes_is_scanned(httpx_mock, vk, path):
             assert VECTOR not in json.dumps(_ask(httpx_mock, vk, path, reply))
 
 
+# The right name one step away from its place, or an id below a place that holds none.
+NEAR: Dict[str, Any] = {
+    "gemini part": (GEMINI, {"candidates": [{"content": {"parts": [{"mimeType": "image/png", "data": VECTOR}]}}]}),
+    "chat message": (CHAT, {"choices": [{"message": {"data": VECTOR}}]}),
+    "picture in a message": (RESPONSES, _response({"type": "message", "content": [_drawn(VECTOR)]})),
+    "event in a message": (
+        RESPONSES, _response({"type": "message", "content": [{"type": PICTURE_EVENT, "partial_image_b64": VECTOR}]})
+    ),
+    "call in a chat message": (
+        CHAT, {"choices": [{"message": {"type": "message", "content": [{"type": "function_call", "call_id": CALL}]}}]}
+    ),
+    "data of a chat reply": (CHAT, {"data": [{"type": "function_call", "call_id": CALL}]}),
+}
+
+
+@pytest.mark.parametrize(("path", "reply"), NEAR.values(), ids=NEAR)
+def test_a_field_one_step_away_from_its_place_is_scanned(httpx_mock, vk, path, reply):
+    out = json.dumps(_ask(httpx_mock, vk, path, reply))
+    assert VECTOR not in out and CALL not in out
+
+
 def test_a_drawn_picture_read_again_later_is_kept(httpx_mock, vk):
     item = _drawn(VECTOR)
     for path, reply, is_kept in (
