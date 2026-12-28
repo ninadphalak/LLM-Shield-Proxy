@@ -506,3 +506,55 @@ def test_the_same_field_in_text_the_model_wrote_is_scanned(httpx_mock, vk, reply
             arguments += "".join(call["function"]["arguments"] for call in message.get("tool_calls") or [])
     assert EMAIL not in answer and "EMAIL_REDACTED" in answer
     assert EMAIL not in arguments and "EMAIL_REDACTED" in arguments
+
+
+GEMINI_PATHS = {"whole": "/v1beta/models/m:generateContent", "array": "/v1beta/models/m:streamGenerateContent"}
+GEMINI_PATHS["streamed"] = GEMINI_PATHS["array"] + "?alt=sse"
+gemini = pytest.mark.parametrize("form", GEMINI_PATHS)
+
+
+def _gemini(value: str, *parts: Any) -> Dict[str, Any]:
+    """A reply of the Gemini API with `value` in every field that holds an id of Google's."""
+    maps = {"placeId": value, "placeAnswerSources": {"reviewSnippets": [{"reviewId": value}]}}
+    chunks = [{"maps": maps}, {"retrievedContext": {"fileSearchStore": value, "mediaId": value}}]
+    grounding = {"googleMapsWidgetContextToken": value, "groundingChunks": chunks}
+    content = {"role": "model", "parts": [*parts, {"text": "ok"}]}
+    candidate = {"index": 0, "content": content, "continuationToken": value, "groundingMetadata": grounding}
+    return {"responseId": value, "candidates": [{**candidate, "finishReason": "STOP"}]}
+
+
+def _ask_gemini(httpx_mock, vk, form: str, reply: Any) -> Any:
+    path, body = GEMINI_PATHS[form], {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
+    if form != "array":
+        got = _post(httpx_mock, vk, path, [reply] if form == "streamed" else reply, body)
+        return got[0] if form == "streamed" else got
+    httpx_mock.add_response(method="POST", url=f"{GATEWAY}{path}", json=[reply])
+    return client.post(path, headers=vk, json=body).json()[0]
+
+
+@gemini
+def test_the_ids_of_a_gemini_reply_come_back_as_sent(httpx_mock, vk, form):
+    reply = _gemini(CALL)
+    assert _ask_gemini(httpx_mock, vk, form, reply) == reply
+    whole = json.dumps([reply] if form == "array" else reply).encode()
+    assert json.loads(_restore_whole_reply(whole, Vault(), GEMINI_PATHS[form]) or b"") == json.loads(whole)  # Envoy
+
+
+@gemini
+@pytest.mark.parametrize("kind", ["e-mail", "key", "password", "api key"])
+def test_another_value_in_an_id_of_a_gemini_reply_is_scanned(httpx_mock, vk, form, kind):
+    value, private = VALUES[kind]
+    assert private not in json.dumps(_ask_gemini(httpx_mock, vk, form, _gemini(value)))
+
+
+@gemini
+def test_the_same_names_where_the_model_writes_are_scanned(httpx_mock, vk, form):
+    written = _gemini(CALL)
+    parts = [{"functionCall": {"name": "f", "args": written}}, {"text": json.dumps(written)}, written]
+    reply = {**_gemini("ok", *parts), "data": [written], "other": written}
+    assert CALL not in json.dumps(_ask_gemini(httpx_mock, vk, form, reply))
+
+
+def test_a_reply_in_another_format_gives_the_gemini_names_no_place():
+    for walk in WALKS.values():
+        assert CALL not in json.dumps(walk(_gemini(CALL)))

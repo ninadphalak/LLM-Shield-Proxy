@@ -29,7 +29,7 @@ class Where(NamedTuple):
 
     kind: str = ""
     key: str = ""
-    route: str = ""  # what `reply_place` read from the path: the reply itself, or its `data`
+    route: str = ""  # what `reply_place` read from the path: the reply itself, or its `data`; Gemini: every step
 
 
 # None where the model's or a tool's JSON can be.
@@ -70,6 +70,29 @@ _UNNAMED_LISTS = frozenset({
     ("text", "text", "annotations"),  # Assistants
 })
 _UNNAMED_OBJECTS = frozenset({("", "output", "message"), ("", "content", "toolUse")})  # Bedrock Converse
+
+# Gemini native: the last segment of the path is `<model>:<method>`. Its objects do not say what they
+# are, so every step from the top is named: (key of the holder, "" at the top; key). A candidate's
+# `content`, where the model writes, is no step.
+GEMINI_METHODS = frozenset({"generateContent", "streamGenerateContent"})
+GEMINI_ROOT: Place = Where(route="gemini")
+_GEMINI_STEPS = frozenset({
+    ("", "candidates"),
+    ("candidates", "groundingMetadata"),
+    ("groundingMetadata", "groundingChunks"),
+    ("groundingChunks", "maps"),
+    ("groundingChunks", "retrievedContext"),
+    ("maps", "placeAnswerSources"),
+    ("placeAnswerSources", "reviewSnippets"),
+})
+_GEMINI_IDS: Dict[str, FrozenSet[str]] = {
+    "": frozenset({"responseId"}),
+    "candidates": frozenset({"continuationToken"}),
+    "groundingMetadata": frozenset({"googleMapsWidgetContextToken"}),
+    "maps": frozenset({"placeId"}),
+    "retrievedContext": frozenset({"fileSearchStore", "mediaId"}),
+    "reviewSnippets": frozenset({"reviewId"}),
+}
 
 # The images endpoints: the last two segments of the path.
 _IMAGES = frozenset({"generations", "edits", "variations"})
@@ -124,6 +147,8 @@ def reply_place(path: str, is_post: bool = True) -> Place:
         return Where(route="embeddings")
     if is_post and second == "images" and last in _IMAGES:
         return Where(route="images")
+    if is_post and ":" in last and last.rpartition(":")[2] in GEMINI_METHODS:
+        return GEMINI_ROOT
     return ROOT
 
 
@@ -139,12 +164,18 @@ def place_below(node: Dict[str, Any], key: Any, place: Place) -> Place:
     its own structure there."""
     if place is None:
         return None
+    is_gemini = place.route == "gemini"
+    if is_gemini and (place.key, key) in _GEMINI_STEPS:
+        return Where("", key, place.route)
+    if is_gemini and place.key:
+        return None
+    # The top of a reply on a Gemini path: another server there can answer in another format.
     value, kind, is_top = node.get(key), _kind(node), not place.key
     if isinstance(value, list):
         known = (
             kind in _LISTS.get(key, _NONE)
             or (not kind and (place.kind, place.key, key) in _UNNAMED_LISTS)
-            or (key == "data" and is_top and (kind == "list" or bool(place.route) or "has_more" in node))
+            or (key == "data" and is_top and (kind == "list" or (bool(place.route) and not is_gemini) or "has_more" in node))
         )
     elif isinstance(value, dict):
         known = (
@@ -156,15 +187,18 @@ def place_below(node: Dict[str, Any], key: Any, place: Place) -> Place:
         )
     else:
         known = False
-    return Where(kind, key, place.route if key == "data" and is_top else "") if known else None
+    return Where(kind, key, place.route if key == "data" and is_top and not is_gemini else "") if known else None
 
 
 def id_keys(node: Dict[str, Any], place: Place) -> FrozenSet[str]:
     """The keys of `node`, an object of a reply at `place`, under which the provider puts an id."""
     if place is None:
         return _NONE
+    gemini = _GEMINI_IDS.get(place.key, _NONE) if place.route == "gemini" else _NONE
+    if place.route == "gemini" and place.key:
+        return gemini
     kind = _kind(node)
-    keys = _BY_KIND.get(kind, _NONE) | _BY_HOLDER.get(place.key, _NONE)
+    keys = _BY_KIND.get(kind, _NONE) | _BY_HOLDER.get(place.key, _NONE) | gemini
     if kind == "web_search_result_location":
         keys |= {"encrypted_index"}
     if kind.endswith(("_call", "_call_output")):  # every tool call item of the Responses API
