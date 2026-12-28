@@ -38,8 +38,9 @@ folder [are read again without a restart](https://llmshieldproxy.com/docs/deploy
 | Another OpenAI-compatible API, such as a company gateway | its base URL | `UPSTREAM_API_KEY` |
 | Another API in Anthropic's format, such as a company gateway | its base URL, without `/v1` | `UPSTREAM_API_KEY` |
 
-One proxy has one `UPSTREAM_BASE_URL`. For two providers, run one copy of the proxy for each, on
-different ports. Or, if the project uses LiteLLM, use its guardrail
+One proxy has one `UPSTREAM_BASE_URL`. For two providers, the simplest way is one copy of the proxy
+for each, on different ports
+([other ways](https://llmshieldproxy.com/docs/coding-agents#one-proxy-for-two-providers)). Or, if the project uses LiteLLM, use its guardrail
 ([wire-clients.md](wire-clients.md#litellm)).
 
 For Amazon Bedrock with an AWS role, read
