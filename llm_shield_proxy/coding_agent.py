@@ -332,7 +332,7 @@ def build_plan(
         }
         if own_login:
             # Empty counts as unset, and wins over a key in the person's own settings files.
-            settings_env.update({"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""})
+            settings_env.update(dict.fromkeys(("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"), ""))
             settings_env["ANTHROPIC_CUSTOM_HEADERS"] += f"\n{CLIENT_KEY_HEADER}: {client_key}"
         settings_env.update({name: "" for name in switches})
         agent_env.update({k: v for k, v in settings_env.items() if v})
