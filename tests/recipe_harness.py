@@ -22,6 +22,7 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -308,6 +309,88 @@ def running_stub(handler: type[BaseHTTPRequestHandler] | None = None) -> Iterato
     finally:
         stub.shutdown()
         stub.server_close()
+
+
+@contextmanager
+def running_anthropic_stub(folder: Path) -> Iterator[tuple[Stub, dict[str, str]]]:
+    """A stub in the place of https://api.anthropic.com, and the settings that lead a proxy to it.
+
+    The stub serves https with a certificate made here for that name. HTTPS_PROXY names a small
+    tunnel that connects this one host to the stub and refuses every other, so nothing that runs
+    with these settings reaches the internet through it.
+    """
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    host = "api.anthropic.com"
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, host)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    made = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+    made = made.serial_number(1).not_valid_before(now - datetime.timedelta(days=1))
+    made = made.not_valid_after(now + datetime.timedelta(days=1))
+    made = made.add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+    made = made.add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+    ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    made = made.add_extension(ski, critical=False)
+    pem = folder / "anthropic-stub.pem"
+    private = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    certificate = made.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+    pem.write_bytes(private + certificate)
+    authority = folder / "anthropic-stub-ca.pem"
+    authority.write_bytes(certificate)
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pem)
+    stub = Stub()
+    # The handshake runs in the thread of the connection, so a refused one does not stop the stub.
+    stub.socket = context.wrap_socket(stub.socket, server_side=True, do_handshake_on_connect=False)
+
+    class Tunnel(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_CONNECT(self) -> None:
+            if self.path != f"{host}:443":
+                self.send_error(502)
+                return
+            with socket.create_connection(stub.server_address[:2]) as upstream:
+                self.send_response(200)
+                self.end_headers()
+                back = threading.Thread(target=self._copy, args=(upstream, self.connection), daemon=True)
+                back.start()
+                self._copy(self.connection, upstream)
+                back.join(timeout=30)
+            self.close_connection = True
+
+        @staticmethod
+        def _copy(source: socket.socket, target: socket.socket) -> None:
+            try:
+                while data := source.recv(65536):
+                    target.sendall(data)
+                target.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    tunnel = ThreadingHTTPServer(("127.0.0.1", 0), Tunnel)
+    tunnel.daemon_threads = True
+    for server in (stub, tunnel):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield stub, {
+            "HTTPS_PROXY": f"http://127.0.0.1:{tunnel.server_address[1]}",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "CA_BUNDLE_FILE": str(authority),
+        }
+    finally:
+        for server in (tunnel, stub):
+            server.shutdown()
+            server.server_close()
 
 
 def clean_env(home: Path, **extra: str) -> dict[str, str]:
