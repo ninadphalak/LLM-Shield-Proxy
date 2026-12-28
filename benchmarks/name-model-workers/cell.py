@@ -29,6 +29,7 @@ ANSWER = {
 
 class Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    wbufsize = -1  # buffered: headers and body leave in one write, at the flush after do_POST
 
     def do_POST(self):
         if PROBE in self.rfile.read(int(self.headers["Content-Length"])).decode():

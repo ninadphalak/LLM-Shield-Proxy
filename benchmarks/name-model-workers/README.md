@@ -13,6 +13,15 @@ the model sleep at once when there is more than one worker (`ONNX_ALLOW_SPINNING
 | `Dockerfile` | The Linux image, with the package versions of `results/packages.txt`. |
 | `results/` | The raw output, as it was written. |
 
+**The default since these runs:** the idle threads sleep at once with one worker too. "1 worker" below was
+measured with the old default, where they spin. `ONNX_ALLOW_SPINNING=true` brings that back: set it for one
+worker with spare CPUs that mostly gets one request at a time. The trade is in
+[Tier 3, idle threads](../../website/docs/features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md#idle-threads).
+
+**The stub since these runs:** all figures in this file and in `results/` were measured with a stub that sent
+its reply in two packets. The second one could wait about 40 ms for an acknowledgement, which a lone request
+shows most. `cell.py` now sends the reply in one write, so new figures do not compare with these.
+
 ## Results
 
 8 clients, requests per second (median time in ms), three rounds in order:
@@ -23,7 +32,7 @@ the model sleep at once when there is more than one worker (`ONNX_ALLOW_SPINNING
 | 1 | 46.7 (156.0), 48.4 (152.1), 48.6 (148.5) | 41.5 (176.7), 47.4 (155.3), 47.7 (153.0) | round 1 in `http-rounds-quiet.jsonl`, rounds 2 and 3 in `http-rounds-quiet-1worker.jsonl` |
 
 - **1 client, 4 workers:** 17.1, 20.8 and 22.4 requests per second before, 31.5, 31.0 and 31.3 after.
-- **1 worker:** the code path is the same before and after. The first pair differs by 11%, so two more pairs were run. They differ by 2%.
+- **1 worker:** the code path was the same before and after. The first pair differs by 11%, so two more pairs were run. They differ by 2%.
 - **Findings:** 1,159 texts, 1,165 findings on each side, 0 texts differ (`findings.txt`).
 
 Two more files are kept so that nothing measured is left out:
