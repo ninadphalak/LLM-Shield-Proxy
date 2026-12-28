@@ -186,10 +186,26 @@ def test_summary_never_prints_a_token_in_a_url_path(tmp_path, stub, setting):
             "https://api.openai.com",
             ["off, one provider: UPSTREAM_BASE_URL is set (ANTHROPIC_API_KEY not used)"],
         ),
+        (
+            {"OPENAI_API_KEY": MARKER, "GEMINI_API_KEY": MARKER, "ENABLE_OPEN_BYOK_PASSTHROUGH": "true"},
+            "the provider that the path of each request belongs to",
+            ["OpenAI on, Anthropic on for callers' own provider keys only (ANTHROPIC_API_KEY is not set), Gemini on"],
+        ),
+        (
+            {
+                "UPSTREAM_BASE_URL": "https://api.openai.com", "OPENAI_API_KEY": MARKER, "ANTHROPIC_API_KEY": MARKER,
+                "ALLOW_CLIENT_UPSTREAM_OVERRIDE": "true",
+            },
+            "https://api.openai.com",
+            ["off, one provider: UPSTREAM_BASE_URL is set"],
+        ),
         ({"OPENAI_API_KEY": MARKER}, "https://api.openai.com", []),
         ({"UPSTREAM_BASE_URL": "https://api.anthropic.com", "ANTHROPIC_API_KEY": MARKER}, "https://api.anthropic.com", []),
     ],
-    ids=["two keys", "a login and a key", "two keys and an address", "only an OpenAI key", "one key and its address"],
+    ids=[
+        "two keys", "a login and a key", "two keys and an address", "callers' own keys", "a client may name the address",
+        "only an OpenAI key", "one key and its address",
+    ],
 )
 def test_the_summary_says_which_providers_are_on_by_route(tmp_path, keys, forwarding, by_route):
     output = _start_up_output(tmp_path, **keys)

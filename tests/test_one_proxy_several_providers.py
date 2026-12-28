@@ -15,6 +15,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
 from llm_shield_proxy.observability.audit import AuditLogger
+from llm_shield_proxy.security.vault_client import vault_provider
 from tests.test_settings_files_are_read_again import _look, _replace, _settings, app_dir  # noqa: F401 (fixture)
 
 CLIENT, ROLE_CLIENT = "sk-route-client-one", "sk-route-client-role"
@@ -197,6 +198,16 @@ def test_only_openai_gets_the_shared_key(provider, monkeypatch):
     assert _sent(provider) == [("api.openai.com", {"authorization": "Bearer held-upstream-0001"})]
 
 
+def test_keys_held_in_vault_turn_the_rule_on_and_are_used(provider, monkeypatch):
+    for name in KEYS:
+        monkeypatch.setattr(settings, name, None)
+    monkeypatch.setattr(settings, "ENABLE_VAULT_SECRETS", True)
+    monkeypatch.setattr(vault_provider, "_cached_secrets", {name: KEYS[name] for name in KEYS if name != "UPSTREAM_API_KEY"})
+    for path in ("/v1/chat/completions", "/v1/messages", "/v1beta/models/m:generateContent"):
+        assert _send("POST", path, {**CHAT, **GEMINI}).status_code == 200
+    assert _sent(provider) == [OPENAI_SENT, ANTHROPIC_SENT, GEMINI_SENT]
+
+
 @pytest.mark.parametrize("override", [False, True])
 def test_a_role_with_its_own_key_gets_openai_only(override, provider, monkeypatch):
     role = {"role_name": "team", "upstream_api_key": "held-role-0001"}
@@ -230,6 +241,19 @@ def test_a_failover_never_crosses_providers(override, stream, httpx_mock, monkey
     _send("POST", "/v1/chat/completions", {**CHAT, "stream": stream}, key=caller)
     # OpenAI keeps the configured fallback, and OpenAI's key does not go there.
     assert _sent(httpx_mock)[2:] == [OPENAI_SENT, ("fallback.example.com", {})]
+
+
+@pytest.mark.parametrize("path", ["/v1alpha/models/m:generateContent", "/upload/v1/files", "/upload/v1beta/files", "/ws/google.ai.generativelanguage.v1beta.X"])
+def test_the_other_roots_of_gemini(path):
+    route = provider_routes.choose_route(path, {})
+    assert (route.rule, route.provider) == (provider_routes.GEMINI_PATH, provider_routes.GEMINI)
+
+
+def test_under_override_client_auth_a_callers_own_key_is_kept_when_the_proxy_has_none(provider, monkeypatch):
+    for name, value in {"OVERRIDE_CLIENT_AUTH": True, "ENABLE_OPEN_BYOK_PASSTHROUGH": True, "ANTHROPIC_API_KEY": None}.items():
+        monkeypatch.setattr(settings, name, value)
+    assert _send("POST", "/v1/messages", CHAT, key="sk-ant-callers-own").status_code == 200
+    assert _sent(provider) == [("api.anthropic.com", {"x-api-key": "sk-ant-callers-own"})]
 
 
 @pytest.mark.parametrize("held", [True, False])
@@ -327,8 +351,11 @@ def test_an_address_the_client_may_choose_wins(provider, monkeypatch):
         return True, "93.184.216.34"
 
     monkeypatch.setattr("llm_shield_proxy.api.main._resolve_and_validate_hostname", resolved)
+    records = []
+    monkeypatch.setattr(AuditLogger, "_enqueue_log", lambda level, entry: records.append(entry))
     response = _send("POST", "/v1/messages", CHAT, X_Upstream_Base_Url="https://api.openai.com")
     assert response.status_code == 200, response.text
+    assert [record["route_rule"] for record in records] == [provider_routes.CLIENT_ADDRESS]
     (request,) = provider.get_requests()
     assert request.url.host == "93.184.216.34" and request.headers["host"] == "api.openai.com"
     assert request.headers["authorization"] == "Bearer held-openai-0001" and "x-api-key" not in request.headers

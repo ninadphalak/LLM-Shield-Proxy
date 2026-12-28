@@ -781,7 +781,9 @@ def _forwarding_lines(settings: Any) -> List[str]:
             if urlparse(address).hostname != host and routes.provider_key(provider, shared=False)
         ]
         if others:
-            lines.append(f"  Providers by route: off, one provider: UPSTREAM_BASE_URL is set ({', '.join(others)} not used)")
+            # A client that names its provider in X-Upstream-Base-Url gets that provider's key.
+            unused = "" if settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE else f" ({', '.join(others)} not used)"
+            lines.append(f"  Providers by route: off, one provider: UPSTREAM_BASE_URL is set{unused}")
     return lines
 
 

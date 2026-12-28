@@ -208,12 +208,17 @@ def providers_state() -> str:
 
 def providers_on_and_off() -> Tuple[List[str], List[str]]:
     """For a person: the providers this proxy sends to by path, and why it does not send to the others."""
-    on = [
-        label if provider_key(p) else f"{label} for a claude.ai login only (ANTHROPIC_API_KEY is not set)"
-        for p, label in LABELS.items()
-        if provider_is_on(p)
-    ]
-    off = [f"{label} ({KEY_SETTINGS[p]} is not set)" for p, label in LABELS.items() if not provider_is_on(p)]
+    on, off = [], []
+    for provider, label in LABELS.items():
+        # Without a key of the proxy, a request may still bring its own credential.
+        brings = ["a claude.ai login"] if provider == ANTHROPIC and settings.ANTHROPIC_LOGIN_PASSTHROUGH else []
+        brings += ["callers' own provider keys"] if settings.ENABLE_OPEN_BYOK_PASSTHROUGH else []
+        if provider_key(provider):
+            on.append(label)
+        elif brings:
+            on.append(f"{label} for {' and '.join(brings)} only ({KEY_SETTINGS[provider]} is not set)")
+        else:
+            off.append(f"{label} ({KEY_SETTINGS[provider]} is not set)")
     return on, off
 
 
