@@ -177,8 +177,10 @@ def test_a_host_the_caller_names_is_refused_the_login_by_that_alone(provider, mo
 
     monkeypatch.setattr(main, "_resolve_and_validate_hostname", by_name)
     monkeypatch.setattr(settings, "ALLOW_CLIENT_UPSTREAM_OVERRIDE", True)
-    assert _send(X_Upstream_Base_Url=ANTHROPIC).status_code in (400, 403)
-    assert provider.get_requests() == []
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", PROVIDER_KEY)
+    assert _send(X_Upstream_Base_Url=ANTHROPIC).status_code == 200
+    (sent,) = provider.get_requests()
+    assert sent.headers["x-api-key"] == PROVIDER_KEY and LOGIN.encode() not in _everything(sent)
 
 
 def test_a_caller_let_in_without_a_proxy_key_is_treated_as_before(provider, monkeypatch):
