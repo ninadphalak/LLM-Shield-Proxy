@@ -1,6 +1,6 @@
 ---
 name: llm-shield-proxy-setup
-description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm chart or sidecar), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
+description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm chart or sidecar), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, serve it over HTTPS, decide which MCP tools an agent may use, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
 license: Apache-2.0
 ---
 
@@ -69,11 +69,11 @@ message, with the options and your recommendation. Skip each question the projec
      token on the metrics and rate limits. Leave it out if none is coming.
    - *Different rules for each team or application:* read
      [Different rules](references/choose-settings.md#different-rules-for-each-team-or-application).
+   - *Decide which tools an agent may use (MCP):* read [tool-rules.md](references/tool-rules.md).
    - *Just trying it:* [run-local.md](references/run-local.md) and the default settings are enough.
 
    Ask also whether the text holds names of people, ids of their own, or names of projects or clients. The
-   default settings do not find these. For names of people read
-   [Customer or patient data](references/choose-settings.md#customer-or-patient-data). For the others read
+   default settings do not find these. For names of people read [names.md](references/names.md). For the others read
    [tune-detection.md](references/tune-detection.md). *Recommended: keep personal data and secrets from the
    provider, with the default settings.*
 2. **Where should the proxy run?** Next to the application, in the way the project already runs: a
@@ -83,10 +83,11 @@ message, with the options and your recommendation. Skip each question the projec
    [When it fits](references/run-sidecar.md#when-it-fits) compares them. *Recommended: the shared Deployment,
    or a sidecar if one application calls the model.*
 3. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
-   project uses now.*
+   project uses now.* If its certificate comes from the company's own authority, read
+   [https.md](references/https.md#a-provider-or-gateway-with-a-private-certificate).
 4. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
    machine.* For Kubernetes ask instead: only applications in this cluster, or callers outside it too.
-   *Recommended: only this cluster.* A sidecar answers this question: only its own pod.
+   *Recommended: only this cluster.* For others, read [https.md](references/https.md). A sidecar answers this question: only its own pod.
 5. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
    personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
    `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
@@ -114,7 +115,7 @@ Read [choose-settings.md](references/choose-settings.md) to turn the answers int
 file for the way of running, [run-local.md](references/run-local.md),
 [run-compose.md](references/run-compose.md), [run-kubernetes.md](references/run-kubernetes.md) or
 [run-sidecar.md](references/run-sidecar.md), and the client's part of
-[wire-clients.md](references/wire-clients.md). Read also each reference that the answer to question 1 named.
+[wire-clients.md](references/wire-clients.md). Read also each reference that the answers to the questions named.
 Change nothing yet. Then show a plan with these parts:
 
 ```text
@@ -127,8 +128,8 @@ Not covered:      <what goes past the proxy, and what it does not detect>
 To undo it:       <put the old base URL and key back, stop the proxy>
 ```
 
-Under "Not covered", always say that names of people are not detected with the default settings and
-that detection is not complete. Add the points of the
+Under "Not covered", always say that names of people are not detected with the default settings, or that some are
+missed if the plan has [names.md](references/names.md), and that detection is not complete. Add the points of the
 [limitations page](https://llmshieldproxy.com/docs/limitations) that matter for this project, such as
 images or PDF files if it sends them. For an audit, also say that the proxy does not make anybody compliant,
 and what stays the person's job.
@@ -145,7 +146,8 @@ First start the proxy. Follow the file for the way of running that you read in s
 - Kubernetes, sidecar: [run-sidecar.md](references/run-sidecar.md). It has its own commands for the checks and
   for the application's address.
 
-For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start.
+For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start. Do the same with
+the other references that the plan names.
 
 If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
 that line the profile is not active. Then set the single settings of question 5 and start again.

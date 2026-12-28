@@ -34,7 +34,7 @@ them, so no code changes, unless the code passes an address of its own. The Open
 
 Streamed replies and tool calls need no setting. The proxy puts the values back in both. For boto3 see
 [Amazon Bedrock](#amazon-bedrock). Calls to an MCP server go another way: see
-[MCP tools](https://llmshieldproxy.com/docs/guides/mcp-tool-governance).
+[tool-rules.md](tool-rules.md).
 
 Change every place that you found in step 1. A client that still calls the provider directly goes past
 the proxy.

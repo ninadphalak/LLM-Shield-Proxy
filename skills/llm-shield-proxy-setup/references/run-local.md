@@ -71,7 +71,7 @@ To upgrade, install the new version in the same environment and restart.
 ## If other machines must reach it
 
 Tell the person that requests would cross the network unencrypted without TLS. Set up TLS first:
-[TLS/HTTPS deployment](https://llmshieldproxy.com/docs/deployment#tlshttps-deployment). Then publish
+[https.md](https.md). Then publish
 the port with `-p 8000:8000`, or start with `--host 0.0.0.0`. Use a random client key, never an example
 from a document.
 

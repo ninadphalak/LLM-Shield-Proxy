@@ -134,7 +134,7 @@ README, that still describe the old way.
 | `500`, `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
 | `Upstream provider answered HTTP 401` | The provider refused the provider key. The person checks it. |
 | `503` with `REDIS_URL` set | The proxy cannot reach Redis. |
-| `503`, `Could not connect to the upstream provider` | The proxy cannot reach `UPSTREAM_BASE_URL`, or does not trust its certificate. For a certificate of the company's own, set `CA_BUNDLE_FILE`. |
+| `503`, `Could not connect to the upstream provider` | The proxy cannot reach `UPSTREAM_BASE_URL`, or does not trust its certificate. For a certificate of the company's own, see [https.md](https.md#a-provider-or-gateway-with-a-private-certificate). |
 | A value was replaced that should have stayed | See [tune-detection.md](tune-detection.md#a-value-was-replaced-that-should-have-stayed). The person decides: what stays is sent to the provider. |
 | A value reached the provider that is an id, project or client of their own | Add a pattern: [tune-detection.md](tune-detection.md#their-own-ids-project-names-and-client-names). |
 | A reply shows a made-up value, or a tag such as `[EMAIL_1]` | See [tune-detection.md](tune-detection.md#a-reply-shows-a-made-up-value-or-a-stand-in). |

@@ -59,10 +59,10 @@ For Amazon Bedrock with an AWS role, read
 | A copy without Redis must not start | `SHARED_STATE_CHECK` set to `refuse` | `warn` | One copy runs. |
 | Read PDF and Word files in requests | `DOCUMENT_SCAN` set to `redact` or `block` | `off` | The project sends no such files. |
 | Long conversations of a coding agent | `SCAN_CACHE_ENABLED` set to `true`, and an `X-Session-ID` header from the client | `false` | Short requests. |
-| Names of people | `NER_PLUGIN_URL`, a name service the person runs | not set | The person accepts that names reach the provider. |
+| Names of people | `NER_PLUGIN_URL`, a name service the person runs: see [names.md](names.md) | not set | The person accepts that names reach the provider. |
 | Their own ids, project names or client names | `CUSTOM_REGEX_PATH`, a file the person writes: see [tune-detection.md](tune-detection.md#their-own-ids-project-names-and-client-names) | not set | The text holds none. |
 | Replies for people to read, such as chat, summaries and e-mail | `SHIELD_DEFAULT_MASKING_MODE` set to `STRUCTURAL_TAG` | `SYNTHETIC` | An agent's tool calls must carry the values. |
-| The provider's certificate comes from the company's own authority | `CA_BUNDLE_FILE`, the path of a PEM file | not set | The provider has a public certificate. For the provider the file replaces the public list, so it must hold every authority the proxy needs. |
+| The provider's certificate comes from the company's own authority | `CA_BUNDLE_FILE`, the path of a PEM file: see [https.md](https.md#a-provider-or-gateway-with-a-private-certificate) | not set | The provider has a public certificate. For the provider the file replaces the public list, so it must hold every authority the proxy needs. |
 
 Notes:
 
@@ -86,15 +86,13 @@ Notes:
   `"llm-shield-proxy[documents]"`. The
   [document page](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/pdf-and-word-documents)
   says what `redact` and `block` do to a file.
-- Names: the [name model page](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/bring-your-own-name-model)
-  has the steps. The service sees the text before it is redacted, so it must run in the person's own
-  network.
+- Names: [names.md](names.md) has the steps. The service sees the text before it is redacted, so it must run in the
+  person's own network.
 
 ## Customer or patient data
 
-- **Names of people are sent as written with the default settings.** Ask whether to set up a name service
-  with `NER_PLUGIN_URL` (1.13.0 or later), and say what it costs: one more service to run, and more time for
-  each request.
+- **Names of people are sent as written with the default settings.** Ask whether to turn on names, with
+  [names.md](names.md), and say what it costs: in most cases one more service to run, and more time for each request.
 - **Some other details are not found either,** such as a city or a ZIP code on its own and most dates. Read the
   [limitations page](https://llmshieldproxy.com/docs/limitations) and name the ones that matter for this text.
 - **Files.** PDF and Word files are sent unread until `DOCUMENT_SCAN` is on. Text inside pictures is not read.
@@ -150,6 +148,8 @@ The [policies page](https://llmshieldproxy.com/docs/policies) has every name a r
 
 For an audit or a customer's security review, read [audit-ready.md](audit-ready.md).
 
-Rate limits, audit log files, TLS, Vault, air-gapped networks and time limits
+For HTTPS read [https.md](https.md). For tools of an MCP server read [tool-rules.md](tool-rules.md).
+
+Rate limits, audit log files, Vault, air-gapped networks and time limits
 are in the [deployment guide](https://llmshieldproxy.com/docs/deployment) and on the
 [policies page](https://llmshieldproxy.com/docs/policies). Bring them up only if the person asks.

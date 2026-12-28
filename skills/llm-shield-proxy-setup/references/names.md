@@ -109,7 +109,7 @@ ONNX_MODEL_PATH=/srv/llm-shield/names/model.onnx
 ```
 
 - If a file or the extra is missing, the proxy does not start and says why.
-- It finds names of people only.
+- It also takes names of places and companies for names, and puts a made-up name of a person in their place.
 - A very long text gets HTTP 413 that names `ONNX_MAX_WINDOWS_PER_TEXT`. A higher value lets it through and takes longer.
 - For a container, the person builds an image of their own from the published one. The same page has the options.
 
@@ -143,6 +143,3 @@ If a request gets HTTP 503 `DLP Inspection Failure`, or step 2 says `Redaction f
 `name_redaction` on `degraded`, the last call to the service failed, and the text beside it says how. `/readyz` still
 answers HTTP 200 then, so tell the person to watch `llm_shield_ner_plugin_calls_total` in `/metrics`. If the reason is
 `timeout`, the service is too slow or not up: raise `NER_PLUGIN_TIMEOUT_SECONDS`, or give it more processor time.
-
-In the plan and at the end, still say under "Not covered" that some names are missed. Do not say that names are not
-detected.

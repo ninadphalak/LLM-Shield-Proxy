@@ -12,12 +12,11 @@ use. It adds to the file for the way of running. Use version 1.14.0 or later.
 - **The agent does not get personal data back from a tool.** Values in a call are replaced by made-up ones, and the
   tool gets those. Values in the tool's answer become `[REDACTED]`, and nothing puts them back. A tool that needs a
   customer's real e-mail address to find something does not work through this route.
-- The MCP server must speak HTTP. One that the agent starts as a program on the same machine cannot be used as it
-  is.
+- The MCP server must speak HTTP. A program that the agent starts itself cannot be used as it is.
 - The proxy does not send the caller's `Authorization` header on. A server that wants a token of each user cannot
   be used.
 
-What clients can use is in [the guide](https://llmshieldproxy.com/docs/guides/mcp-tool-governance#what-a-client-can-use).
+More: [what a client can use](https://llmshieldproxy.com/docs/guides/mcp-tool-governance#what-a-client-can-use).
 
 ## 1. Find out
 
@@ -122,21 +121,16 @@ with `BLOCKLIST_ONLY`, nearly every tool. A later change to the file applies wit
 
 ## 4. Check it
 
-Do this before the agent uses the route. The second command makes one real call to a tool, so choose one that only
+Do this before the agent uses the route. The second call reaches a real tool, so choose one that only
 reads, and tell the person first. The commands run in a shell that has the client key of one role in
 `SHIELD_CLIENT_KEY`.
 
 ```bash
-curl -s http://127.0.0.1:8000/v1/mcp -H "X-Shield-Virtual-Key: $SHIELD_CLIENT_KEY" \
-  -H "Content-Type: application/json" -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
-
-curl -s http://127.0.0.1:8000/v1/mcp -H "X-Shield-Virtual-Key: $SHIELD_CLIENT_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_tickets", "arguments": {"query": "sarah@example.com"}}}'
-
-curl -s http://127.0.0.1:8000/v1/mcp -H "X-Shield-Virtual-Key: $SHIELD_CLIENT_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deploy", "arguments": {}}}'
+mcp() { curl -s http://127.0.0.1:8000/v1/mcp -H "X-Shield-Virtual-Key: $SHIELD_CLIENT_KEY" \
+  -H "Content-Type: application/json" -d "$1"; echo; }
+mcp '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
+mcp '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_tickets", "arguments": {"query": "sarah@example.com"}}}'
+mcp '{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deploy", "arguments": {}}}'
 ```
 
 1. The list shows only the tools of the role.
@@ -156,8 +150,6 @@ docker logs shield 2>&1 | grep -E 'mcp_tool_(allowed|forbidden)'
 | What you see | What to do |
 | :--- | :--- |
 | `-32003`, `Forbidden for active role` for the list | The role has no `allowed_tools`. |
-| `-32003`, `Unauthorized virtual key`, HTTP 403 | The key has no role in the policies file. |
-| `-32001`, HTTP 401 | The key is not in `VALID_VIRTUAL_KEYS`. |
 | `-32000`, `No upstream MCP server configured` | `UPSTREAM_MCP_BASE_URL` is not in the proxy's environment. |
 | `-32000`, `Upstream MCP server unreachable` | The proxy cannot reach the address, or the server wants a handshake or refused the call. For a private certificate see [https.md](https.md#a-provider-or-gateway-with-a-private-certificate). |
 | `-32003`, `SSRF Policy Violation` | An address in the call is private or not allowed. See [tool URLs](https://llmshieldproxy.com/docs/features/secure-infrastructure-service-mesh/ssrf-dns-rebinding-egress-firewall). |
@@ -168,6 +160,3 @@ In the agent's MCP settings, the address of the server becomes `http://127.0.0.1
 in Compose or the cluster. It sends the client key in the header `X-Shield-Virtual-Key`. The person puts the key in.
 The guide has examples for [Claude Desktop and Cursor](https://llmshieldproxy.com/docs/guides/mcp-tool-governance#4-calling-the-route).
 Remove the old entry with the server's own address, or the agent still has the way past the rules.
-
-If the rules are in OPA, Vault or Redis, read
-[which source answers](https://llmshieldproxy.com/docs/pluggable-rbac-engine#which-source-answers).

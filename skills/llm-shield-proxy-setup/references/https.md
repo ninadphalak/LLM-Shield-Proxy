@@ -4,7 +4,7 @@ Read this when other machines call the proxy, when the person asks for HTTPS or 
 provider or gateway has a certificate from a private authority. The last case is on its own, in
 [a provider or gateway with a private certificate](#a-provider-or-gateway-with-a-private-certificate).
 
-You do not need it when the proxy listens on `127.0.0.1` only, or when only the services of one Compose file reach it.
+You do not need it when only the same machine or the services of one Compose file call the proxy.
 
 ## Choose where HTTPS ends
 
@@ -30,11 +30,9 @@ The proxy keeps speaking HTTP. Then these things matter:
 - Publish only the paths that the clients need. `/metrics` stays inside.
 
 In Kubernetes, point the person's own Ingress or Gateway at the Service `llm-shield-llm-shield-proxy`, port 8000. The
-chart makes none. Do not set `TLS_CERT_FILE` with the chart: its health checks use HTTP, so the pod would never be
-ready. If the way inside the cluster must be encrypted too, use the cluster's service mesh.
-
-On AWS, the Terraform module makes an HTTPS listener when its input `certificate_arn` is set. See
-[its README](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/deploy/terraform/aws-ecs/README.md).
+chart makes none. With `networkPolicy.enabled`, name the namespace of the Ingress in
+`networkPolicy.ingressNamespaceSelector`. Do not set `TLS_CERT_FILE` with the chart: its health checks use HTTP, so the
+pod would never be ready. If the way inside the cluster must be encrypted too, use the cluster's service mesh.
 
 ## On the proxy itself
 
@@ -47,7 +45,7 @@ On AWS, the Terraform module makes an HTTPS listener when its input `certificate
 Set the first two together. With only one of them the proxy serves plain HTTP.
 
 **For a trial only,** this makes a certificate that nobody trusts yet. In Git Bash on Windows, put
-`MSYS2_ARG_CONV_EXCL=/CN=` in front of the command.
+`MSYS2_ARG_CONV_EXCL=/CN=` in front of `openssl`.
 
 ```bash
 mkdir -p certs
@@ -86,9 +84,7 @@ services:
 - `"8443:8000"` opens the port to other machines. That is what the person asked for here. To keep it on this machine,
   write `"127.0.0.1:8443:8000"`.
 
-For one container with `docker run`, use the same settings, the mount and the port as options.
-
-The proxy reads the certificate at the start only. After each renewal, restart it. Tell the person.
+For one container with `docker run`, use the same settings, the mount and the port as options. The proxy reads the certificate at the start only. After each renewal, restart it. Tell the person.
 
 ### Client certificates
 
@@ -105,8 +101,8 @@ curl --cacert certs/server.crt https://localhost:8443/readyz
 ```
 
 It answers without a warning. For a certificate of a public authority leave `--cacert` out. With client certificates
-add `--cert <client.crt> --key <client.key>`. The `curl` of Windows does not take a private key in a PEM file. Use the
-one in Git Bash or WSL there, or check with the application.
+add `--cert <client.crt> --key <client.key>`. On Windows, `curl` does not take these PEM files, also not in Git Bash.
+There, check from WSL or with the application.
 
 Do the other checks of [check-it-works.md](check-it-works.md) with this address and the same options.
 
@@ -152,7 +148,7 @@ Run it with the Python that runs the proxy. The proxy's log does not give the re
 
 **pip:** `CA_BUNDLE_FILE=/srv/llm-shield/ca-bundle.pem` in the proxy's settings.
 
-**Docker Compose:** add this to the `llm-shield` service:
+**Docker Compose:**
 
 ```yaml
 services:
