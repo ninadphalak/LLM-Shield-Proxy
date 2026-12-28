@@ -17,6 +17,7 @@ on:
       - "examples/integrations/n8n/**"
       - "tests/integrations/tools/**"
       - "tests/recipe_harness.py"
+      - "tests/test_agent_claude_with_a_claude_ai_login.py"
       - ".github/workflows/tool-recipes.yml"
   pull_request:
     branches: [main]
@@ -25,6 +26,7 @@ on:
       - "examples/integrations/n8n/**"
       - "tests/integrations/tools/**"
       - "tests/recipe_harness.py"
+      - "tests/test_agent_claude_with_a_claude_ai_login.py"
       - ".github/workflows/tool-recipes.yml"
 
 permissions:
@@ -80,7 +82,8 @@ jobs:
           RUN_TOOL_RECIPES: "true"
         run: >-
           python -m pytest tests/integrations/tools/test_tools_through_the_base_url.py
-          tests/integrations/tools/test_openrouter.py -v -p no:cacheprovider
+          tests/integrations/tools/test_openrouter.py
+          tests/test_agent_claude_with_a_claude_ai_login.py -v -p no:cacheprovider
 
   frameworks:
     name: Vercel AI SDK, LangChain and LlamaIndex

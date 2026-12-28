@@ -217,7 +217,7 @@ jobs:
         env:
           SHIELD_REQUIRE_SDKS: "1"
         run: |
-          pytest -v tests/test_real_clients_under_each_profile.py
+          pytest -v tests/test_real_clients_under_each_profile.py tests/test_real_clients_token_metering.py
 
   envoy-listener:
     runs-on: ubuntu-latest

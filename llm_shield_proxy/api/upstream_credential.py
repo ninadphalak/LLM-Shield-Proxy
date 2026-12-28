@@ -22,9 +22,10 @@ UPSTREAM_KEY_HEADER=authorization sends `Authorization: Bearer` everywhere, as 1
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
+from urllib.parse import urlsplit
 
-from llm_shield_proxy.adapters.provider_factory import is_anthropic_host
+from llm_shield_proxy.adapters.provider_factory import is_anthropic_api, is_anthropic_host
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.streaming.native_formats import GEMINI, native_reply_format
 
@@ -46,6 +47,45 @@ _OTHER_KEY_HEADERS = KEY_HEADERS[1:]
 # route and KEY_HEADERS are not read, so `Authorization` is free for the token of the agent
 # identity check. The request scan removes it, like every X-Shield-* header, before forwarding.
 VIRTUAL_KEY_HEADER = "x-shield-virtual-key"
+# The two calls of https://api.anthropic.com that Claude Code's claude.ai login may go to.
+_LOGIN_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
+
+
+def carries_claude_login(headers: Mapping[str, Any], target_url: str) -> bool:
+    """The request keeps its own `Authorization`: a claude.ai login on its way to Anthropic.
+
+    The caller has already matched the key in X-Shield-Virtual-Key. Claude Code marks a request
+    that uses a login with an `oauth-` entry in `anthropic-beta`, which Anthropic needs too.
+    """
+    return (
+        settings.ANTHROPIC_LOGIN_PASSTHROUGH
+        and not settings.AIR_GAPPED_MODE
+        and is_anthropic_api(target_url)
+        and urlsplit(target_url).path in _LOGIN_PATHS
+        and _has_login(headers)
+    )
+
+
+def _has_login(headers: Mapping[str, Any]) -> bool:
+    return str(headers.get(BEARER, "")).startswith("Bearer ") and any(
+        entry.strip().startswith("oauth-") for entry in str(headers.get("anthropic-beta", "")).split(",")
+    )
+
+
+def no_usable_login_message(headers: Mapping[str, Any], key_name: str) -> str:
+    """Why a request under ANTHROPIC_LOGIN_PASSTHROUGH is refused, and what to do. Holds no value from it."""
+    if _has_login(headers):
+        return (
+            "A claude.ai login is sent to https://api.anthropic.com only, for /v1/messages and "
+            f"/v1/messages/count_tokens, and not in air-gapped mode. For this request, set {key_name} for the proxy."
+        )
+    got = "no claude.ai login"
+    if headers.get("x-api-key"):
+        got = "an API key (from a Claude Console account or an apiKeyHelper), not a claude.ai login"
+    return (
+        f"The proxy received {got}, and it has no provider key of its own. Sign in to Claude Code with a "
+        f"claude.ai account (/login), or set {key_name} for the proxy."
+    )
 
 
 def provider_key_header(host: Optional[str], path: str) -> str:
