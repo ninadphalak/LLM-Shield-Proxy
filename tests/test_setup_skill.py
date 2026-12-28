@@ -21,6 +21,7 @@ DOCS = REPO_ROOT / "website" / "docs"
 VALUES = yaml.safe_load((REPO_ROOT / "deploy/helm/llm-shield-proxy/values.yaml").read_text(encoding="utf-8"))
 FILES = sorted(SKILL.rglob("*.md"))
 KUBERNETES = SKILL / "references" / "run-kubernetes.md"
+AUDIT = SKILL / "references" / "audit-ready.md"
 
 # Names in capitals that are not settings of the proxy: values, a log event, other programs' variables.
 NOT_SETTINGS = {
@@ -33,8 +34,8 @@ NOT_SETTINGS = {
     "LLM_SHIELD_PROXY_API_KEY",
     "SHIELD_CLIENT_KEY",
 }
-# Results the leak check prints, and other words in capitals that stand in backticks.
-NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK"}
+# Results the leak check and audit-verify print, and other words in capitals that stand in backticks.
+NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID"}
 
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
@@ -47,6 +48,11 @@ def _text(path: Path) -> str:
 
 def _inline_code(text: str) -> list[str]:
     return INLINE_CODE.findall(FENCE.sub("", text))
+
+
+def _section(path: Path, heading: str) -> str:
+    """The text under a level 2 heading, up to the next one."""
+    return _text(path).split(f"\n## {heading}\n")[1].split("\n## ")[0]
 
 
 def _anchors(path: Path) -> set[str]:
@@ -87,9 +93,10 @@ def test_every_setting_exists(path: Path) -> None:
     assert not names - set(Settings.model_fields)
 
 
-def test_the_defaults_in_the_tables_are_the_defaults() -> None:
+@pytest.mark.parametrize("name, at_least", [("choose-settings.md", 10), ("audit-ready.md", 7)])
+def test_the_defaults_in_the_tables_are_the_defaults(name: str, at_least: int) -> None:
     checked = 0
-    for line in _text(SKILL / "references" / "choose-settings.md").splitlines():
+    for line in _text(SKILL / "references" / name).splitlines():
         row = re.search(r"\| `([A-Z][A-Z0-9_]+)`[^|]*\| (`[^`]+`|not set|empty) \|", line)
         if row:
             default = Settings.model_fields[row[1]].default
@@ -97,7 +104,7 @@ def test_the_defaults_in_the_tables_are_the_defaults() -> None:
             expected = shown[default] if default in (None, "") or isinstance(default, bool) else f"`{default}`"
             assert row[2] == expected, f"{row[1]}: the default is {expected}"
             checked += 1
-    assert checked >= 10
+    assert checked >= at_least
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
@@ -138,12 +145,14 @@ def _missing_values(given: object, known: object, at: str = "") -> list[str]:
     return missing
 
 
-def test_every_chart_value_exists() -> None:
-    text = _text(KUBERNETES)
+@pytest.mark.parametrize(
+    "text", [_text(KUBERNETES), _section(AUDIT, "Kubernetes")], ids=["run-kubernetes.md", "audit-ready.md"]
+)
+def test_every_chart_value_exists(text: str) -> None:
     blocks = [yaml.safe_load(body) for language, body in FENCE.findall(text) if language == "yaml"]
     assert blocks
     missing = [name for block in blocks for name in _missing_values(block, VALUES)]
-    # In this file a dotted or camelCase name in backticks is a chart value.
+    # In this text a dotted or camelCase name in backticks is a chart value.
     paths = {c for c in _inline_code(text) if re.fullmatch(r"[a-z]+[A-Za-z]*(\.[A-Za-z]+)+|[a-z]+[A-Z]\w*|resources", c)}
     paths -= {"my-values.yaml", "values.yaml", "ghcr.io"}
     assert paths
@@ -154,3 +163,50 @@ def test_every_chart_value_exists() -> None:
         if node is KeyError:
             missing.append(name)
     assert not missing
+
+
+def test_the_audit_examples_set_the_same_things() -> None:
+    # The person sets the metrics token themselves with pip and Kubernetes.
+    expected = {
+        "AUDIT_DURABILITY": "required",
+        "ENABLE_RATE_LIMITING": "true",
+        "RATE_LIMIT_RPM": "600",
+        "RATE_LIMIT_BURST": "100",
+    }
+    pip = dict(line.split("=", 1) for line in FENCE.findall(_section(AUDIT, "pip"))[0][1].splitlines())
+    compose = yaml.safe_load(FENCE.findall(_section(AUDIT, "Docker Compose"))[0][1])["services"]["llm-shield"]
+    blocks = [body for language, body in FENCE.findall(_section(AUDIT, "Kubernetes")) if language == "yaml"]
+    chart = {entry["name"]: entry["value"] for entry in yaml.safe_load(blocks[0])["extraEnv"]}
+    for given in (pip, compose["environment"], chart):
+        assert expected.items() <= given.items()
+        assert given["AUDIT_DURABLE_PATH"].endswith("/audit-{instance_id}-{pid}.jsonl")
+        assert given["AUDIT_SIGNING_KEY_FILE"]
+
+
+def test_the_user_id_of_the_container_is_the_one_named() -> None:
+    user = re.search(r"^USER (\d+)$", _text(REPO_ROOT / "Dockerfile"), re.MULTILINE)
+    assert user and int(user[1]) == VALUES["podSecurityContext"]["runAsUser"] == VALUES["podSecurityContext"]["fsGroup"]
+    assert set(re.findall(r"\b1\d{4}\b", _text(AUDIT))) == {user[1]}
+
+
+def test_the_gap_report_keeps_its_hard_rules() -> None:
+    section = " ".join(_section(SKILL / "SKILL.md", "Report what this skill did not cover").split())
+    # Approval of the exact text comes before the command that posts.
+    assert "Show all of it" in section and "Post only after a yes to that exact text" in section
+    assert section.index("Post only after a yes") < section.index("gh issue create")
+    # What a report never holds.
+    never = section.split("Leave these out, always:")[1].split("3. ")[0]
+    kinds = ("a key", "a real value", "host name", "internal URL", "name of a company or a person", "contents of a file")
+    for kind in (*kinds, "log line with data"):
+        assert kind in never, kind
+    # Once, at the end, and a no is final.
+    assert "Offer it once, at the end of the job" in section and "do not ask again" in section
+
+
+def test_the_gap_form_is_the_one_the_skill_links() -> None:
+    form = yaml.safe_load(_text(REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "skill-gap.yml"))
+    assert "issues/new?template=skill-gap.yml" in _text(SKILL / "SKILL.md")
+    assert form["title"] == "Skill gap: "
+    ids = [field["id"] for field in form["body"] if field["type"] != "markdown"]
+    assert ids == ["goal", "step", "version", "runs", "client", "worked"]
+    assert "No keys, no real data" in form["body"][0]["attributes"]["value"]

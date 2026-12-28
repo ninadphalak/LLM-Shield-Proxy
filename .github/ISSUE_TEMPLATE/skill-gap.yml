@@ -1,0 +1,54 @@
+name: Setup skill gap
+description: The setup skill for coding agents had no answer for something, or a step in it was wrong or out of date.
+title: "Skill gap: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For the skill in [`skills/llm-shield-proxy-setup`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/skills/llm-shield-proxy-setup).
+        One line for each answer is plenty.
+
+        This issue is public. No keys, no real data, no hostnames or internal URLs, no names of companies or
+        people, no file contents and no log lines with data.
+
+        If data or a key got past the proxy, do not write it here. Use the
+        [security policy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md).
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you were trying to do
+      description: In general words.
+      placeholder: "Run the proxy on one machine with two providers"
+    validations:
+      required: true
+  - type: input
+    id: step
+    attributes:
+      label: Which step or file of the skill
+      description: And whether it was missing, wrong or out of date.
+      placeholder: "Step 4, run-compose.md: a step was missing"
+  - type: input
+    id: version
+    attributes:
+      label: Proxy version
+      placeholder: "1.15.0"
+  - type: dropdown
+    id: runs
+    attributes:
+      label: How it runs
+      options:
+        - pip
+        - Docker
+        - Docker Compose
+        - Kubernetes (Helm)
+        - Something else
+  - type: input
+    id: client
+    attributes:
+      label: Client library or tool
+      placeholder: "OpenAI SDK for Python"
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked in the end
+      description: If anything did.
