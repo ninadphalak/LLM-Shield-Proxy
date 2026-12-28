@@ -1,0 +1,136 @@
+# Run it in Kubernetes
+
+Use the project's Helm chart. It needs Helm 3 and network access from the cluster to `ghcr.io` and to
+the provider. With default values it installs one pod, a ClusterIP Service on port 8000, a
+ServiceAccount and a PodDisruptionBudget. It does not install Redis.
+
+Reading the cluster is fine. Do not change it before the person has seen the values file and the exact
+command, and said yes.
+
+## 1. Agree on the cluster and the namespace
+
+```bash
+kubectl config current-context
+kubectl get namespaces
+helm list --all-namespaces
+```
+
+Ask the person to confirm the context and the namespace. Use the application's namespace unless they
+want another. Replace `<namespace>` below.
+
+## 2. The person creates the Secret
+
+You do not handle the values. Give the person this command:
+
+```bash
+kubectl -n <namespace> create secret generic llm-shield-keys \
+  --from-literal=VALID_VIRTUAL_KEYS='<client key>' \
+  --from-literal=OPENAI_API_KEY='<provider key>'
+```
+
+The name of the provider key depends on the provider:
+see [choose-settings.md](choose-settings.md#provider).
+
+If the cluster gets its secrets from the External Secrets Operator or the Vault Agent Injector, use
+`externalSecret.enabled` or `vaultAgent.enabled` instead. The comments in
+[`values.yaml`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/deploy/helm/llm-shield-proxy/values.yaml)
+say what each needs.
+
+## 3. Write the values file
+
+Save it as `my-values.yaml`, or where the project keeps its Helm values. Show it to the person. It
+holds no key.
+
+```yaml
+envFrom:
+  - secretRef:
+      name: llm-shield-keys
+
+# No Envoy uses this proxy.
+extProc:
+  enabled: false
+
+# Only for a provider other than OpenAI, and for the other settings of the plan.
+extraEnv:
+  - name: UPSTREAM_BASE_URL
+    value: https://api.anthropic.com
+```
+
+- Leave `extraEnv` out if nothing needs it. Do not set `PORT` there: the proxy listens on 8000 in the
+  pod. The Service's port is `service.httpPort`.
+- Put a value that `extraEnv` holds in quotes if it is `true`, `false` or a number.
+- Leave `resources` as the chart sets it.
+- An empty `image.tag` means the version that belongs to the chart. Leave it empty.
+
+### More than one pod
+
+All pods need one Redis. The person creates a Secret for its URL:
+
+```bash
+kubectl -n <namespace> create secret generic llm-shield-redis \
+  --from-literal=REDIS_URL='rediss://:<token>@<host>:6379/0'
+```
+
+Add to the values file:
+
+```yaml
+replicaCount: 2
+config:
+  redisUrlSecret:
+    name: llm-shield-redis
+  sharedStateCheck: refuse
+```
+
+With `config.sharedStateCheck` on `refuse`, a pod without Redis stops at the start. The person also adds
+`SHIELD_ENCRYPTION_KEY` to the first Secret, so that all pods give the same value the same stand-in.
+Redis cluster mode does not work. Read
+[More than one replica](https://llmshieldproxy.com/docs/deployment#more-than-one-replica).
+
+For an autoscaler use `autoscaling.enabled`. It also needs the Redis above.
+
+## 4. Install
+
+Show the exact command. Run it only after a yes. Replace `X.Y.Z` with a version from the
+[releases page](https://github.com/ninadphalak/LLM-Shield-Proxy/releases), without the `v`:
+
+```bash
+helm install llm-shield oci://ghcr.io/ninadphalak/charts/llm-shield-proxy --version X.Y.Z \
+  -n <namespace> -f my-values.yaml
+```
+
+To see first what it would create, run the same command with `helm template` in place of
+`helm install`.
+
+If the project deploys with Argo CD, Flux or a pipeline, add the chart and the values file there
+instead, and let that tool install it.
+
+## 5. Check the pod
+
+```bash
+kubectl -n <namespace> rollout status deployment/llm-shield-llm-shield-proxy
+kubectl -n <namespace> logs deployment/llm-shield-llm-shield-proxy
+```
+
+These names belong to the release name `llm-shield`. Read the start-up summary in the log as described
+at the end of [run-local.md](run-local.md#after-the-start).
+
+## 6. Address for the applications
+
+```text
+http://llm-shield-llm-shield-proxy.<namespace>.svc:8000/v1
+```
+
+Leave out `/v1` for the Anthropic SDK. Go on with [wire-clients.md](wire-clients.md). Each application
+gets the client key from a Secret of its own, not the whole `llm-shield-keys`, which also holds the
+provider key.
+
+## Later
+
+- Upgrade: read the [upgrade notes](https://llmshieldproxy.com/docs/upgrading), then run the install
+  command with `helm upgrade` and the new version.
+- After a change to a key in the Secret, restart the pods:
+  `kubectl -n <namespace> rollout restart deployment/llm-shield-llm-shield-proxy`.
+- Remove: `helm uninstall llm-shield -n <namespace>`. The Secrets stay.
+- `networkPolicy.enabled`, files, disks and metrics are in the
+  [chart README](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/deploy/helm/llm-shield-proxy/README.md)
+  and the [deployment guide](https://llmshieldproxy.com/docs/deployment#kubernetes-helm).
