@@ -198,9 +198,11 @@ If `HTTP_PROXY` is set where the proxy runs, add `localhost` or the model server
 
 ### Requests the proxy does not handle
 
-File uploads, audio transcription, image edits and Realtime sessions do not go through the proxy,
-and no header turns it off for one request. See
-[what to do instead](limitations.md#requests-it-does-not-handle).
+File uploads, audio transcription, image edits and Realtime sessions do not go through the proxy.
+See [what to do instead](limitations.md#requests-it-does-not-handle).
+
+To give one app or job different redaction rules, see
+[Can I exclude a request?](policies.md#can-i-exclude-a-request)
 
 ### Personal data the model writes itself
 

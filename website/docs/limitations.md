@@ -57,10 +57,12 @@ scanned or replaced.
   the requests one by one through the proxy, or run the batch directly.
 - **The Realtime API** (websocket). The proxy has no websocket route, so a session does not open
   through it. Connect that client directly.
-- **No switch for one request.** No request header turns replacement off. Point that client at the
-  provider directly. Or give it its own client key with a [role](policies.md) that keeps some types
-  (`REDACTION_DISABLED_TYPES`), some values (`REDACTION_ALLOW_VALUES`) or some JSON fields
-  (`payload_skip_keys`) as they are.
+
+## Can I exclude a request?
+
+No switch turns the proxy off for a single request. An app or job can get its own rules: give it its
+own proxy key, and give that key a role that keeps some types or values as they are. One request can
+also choose how values are replaced. See [Can I exclude a request?](policies.md#can-i-exclude-a-request).
 
 ## What it does not promise
 
