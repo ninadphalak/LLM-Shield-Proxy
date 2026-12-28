@@ -14,7 +14,7 @@ The engine uses Python's `contextvars` to isolate configurations per request con
 
 ```mermaid
 flowchart TD
-    A[Request Header: X-Shield-Mode=SCRUB] --> B(Middleware contextvar setter)
+    A[Request Header: X-Shield-Masking-Mode=SCRUB] --> B(Middleware contextvar setter)
     B --> C[Layer 1: Routing]
     C --> D[Layer 2: Parsing]
     D --> E(Layer 3: Redaction Engine)

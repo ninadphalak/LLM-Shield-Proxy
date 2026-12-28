@@ -202,7 +202,7 @@ def test_a_tls_file_the_app_does_not_use_or_must_ask_about_is_no_refusal(tmp_pat
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"made-up")))
     import certifi
 
-    assert startup_checks.refusal_before_workers(settings, (certifi.where(), str(key), None)) == ""
+    assert startup_checks.inbound_tls_refusal(certifi.where(), str(key), None) == ""
 
 
 def test_logging_is_as_before_after_the_check():

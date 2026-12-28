@@ -1,8 +1,9 @@
 # Run it in Kubernetes
 
 Use the project's Helm chart. It needs Helm 3 and network access from the cluster to `ghcr.io` and to
-the provider. With default values it installs one pod, a ClusterIP Service on port 8000, a
-ServiceAccount and a PodDisruptionBudget. It does not install Redis.
+the provider. To run the proxy inside the application's own pod instead, read
+[run-sidecar.md](run-sidecar.md). With default values the chart installs one pod, a ClusterIP Service on port
+8000, a ServiceAccount and a PodDisruptionBudget. It does not install Redis.
 
 Reading the cluster is fine. Do not change it before the person has seen the values file and the exact
 command, and said yes.
@@ -100,7 +101,7 @@ How to make the key is in [choose-settings.md](choose-settings.md#from-a-need-to
 run need a restart, see [Later](#later). Read
 [More than one replica](https://llmshieldproxy.com/docs/deployment#more-than-one-replica).
 
-For an autoscaler use `autoscaling.enabled`. It also needs the Redis above.
+For an autoscaler, which also needs the Redis above, see [kubernetes-production.md](kubernetes-production.md#autoscaler).
 
 ## 4. Install
 
@@ -121,11 +122,13 @@ instead, and let that tool install it.
 ## 5. Check the pod
 
 ```bash
-kubectl -n <namespace> rollout status deployment/llm-shield-llm-shield-proxy
-kubectl -n <namespace> logs deployment/llm-shield-llm-shield-proxy
+kubectl -n <namespace> rollout status deployment/llm-shield-llm-shield-proxy --timeout=180s
+kubectl -n <namespace> get pods -l app.kubernetes.io/name=llm-shield-proxy --sort-by=.metadata.creationTimestamp
+kubectl -n <namespace> logs <new pod>
 ```
 
-These names belong to the release name `llm-shield`. Read the start-up summary in the log as described
+The newest pod is the last in the list. Name it: during an upgrade or a restart, `logs deployment/...` can show
+the old pod. The Deployment's name belongs to the release name `llm-shield`. Read the start-up summary in the log as described
 at the end of [run-local.md](run-local.md#after-the-start).
 
 ## 6. Address for the applications
@@ -149,11 +152,13 @@ in [wire-clients.md](wire-clients.md).
 
 ## Later
 
+- For production, read [kubernetes-production.md](kubernetes-production.md): spreading the pods, resources, a network
+  policy, alerts, keys from a secret store, upgrades and going back.
 - Upgrade: read the [upgrade notes](https://llmshieldproxy.com/docs/upgrading), then run the install
   command with `helm upgrade` and the new version.
 - After a change to a key in the Secret, restart the pods:
   `kubectl -n <namespace> rollout restart deployment/llm-shield-llm-shield-proxy`.
 - Remove: `helm uninstall llm-shield -n <namespace>`. The Secrets stay.
-- `networkPolicy.enabled`, files, disks and metrics are in the
+- Files, disks and all other values are in the
   [chart README](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/deploy/helm/llm-shield-proxy/README.md)
   and the [deployment guide](https://llmshieldproxy.com/docs/deployment#kubernetes-helm).

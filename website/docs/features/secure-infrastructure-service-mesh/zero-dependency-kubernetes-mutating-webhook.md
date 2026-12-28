@@ -3,6 +3,8 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
+**This feature is `Experimental`.** See [Stability Tiers](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/STABILITY.md#experimental) and test it in your own cluster first.
+
 The proxy includes a **Kubernetes Mutating Webhook** endpoint. When registered in a cluster, this webhook automatically injects the LLM-Shield-Proxy container as a sidecar into any Pod matching specific labels.
 
 ## How It Works
@@ -41,10 +43,10 @@ flowchart TD
 ## FAQ
 
 **Q: Do I have to use this webhook feature?**
-A: No. You can manage sidecar injection manually via Helm, Kustomize, or Terraform, or rely on a standard service mesh (like Istio) instead.
+A: No. You can run the proxy as one shared Deployment with the [Helm chart](/docs/deployment#kubernetes-helm), or add the proxy container to your own pod manifests by hand. The chart has no option for a sidecar without the webhook.
 
 ## Practical Effect
-This feature automates the placement of the proxy sidecar across a large fleet of Kubernetes workloads based on simple namespace or pod labels.
+This feature automates the placement of the proxy sidecar across a large fleet of Kubernetes workloads based on a pod label.
 
 ## Related Tests
 Tests: [`tests/test_k8s_webhook.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_k8s_webhook.py).

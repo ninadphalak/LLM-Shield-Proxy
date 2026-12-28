@@ -1,6 +1,6 @@
 ---
 name: llm-shield-proxy-setup
-description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
+description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm chart or sidecar), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, serve it over HTTPS, decide which MCP tools an agent may use, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
 license: Apache-2.0
 ---
 
@@ -23,13 +23,15 @@ the ones that the plan needs.
 - **Ask before you change.** Show each change to an application file, a Compose file or a cluster,
   and wait for a yes. A yes to the plan covers what the plan shows and nothing more.
 - **Keep the safe defaults.** `SHIELD_FAILURE_MODE` stays `FAIL_CLOSED`. `VALID_VIRTUAL_KEYS` is
-  always set. The proxy listens on `127.0.0.1` unless other machines must reach it.
+  always set. The one exception is a proxy that only Envoy uses ([envoy.md](references/envoy.md)): with no keys it
+  refuses every direct call. The proxy listens on `127.0.0.1` unless other machines must reach it.
   `TELEMETRY_ENABLED` stays off. Never choose the profile `permissive` unless the person asks for it
   and you have told them that personal data can then reach the provider when a scan fails.
 - **Sign nobody up.** Do not subscribe the person to anything, or add them to a list of users. Open
   no issue and no pull request for them.
 - **Use invented data only.** Never test with a real person's data or a real key in a message.
-- **Do not guess a setting.** If a setting is not in this skill, look it up in the
+- **Do not guess a setting.** [all-features.md](references/all-features.md) lists every feature with its
+  settings. If a setting is not in this skill, look it up in the
   [deployment guide](https://llmshieldproxy.com/docs/deployment).
 
 ## Step 1: find out
@@ -68,21 +70,28 @@ message, with the options and your recommendation. Skip each question the projec
      token on the metrics and rate limits. Leave it out if none is coming.
    - *Different rules for each team or application:* read
      [Different rules](references/choose-settings.md#different-rules-for-each-team-or-application).
+   - *Decide which tools an agent may use (MCP):* read [tool-rules.md](references/tool-rules.md).
    - *Just trying it:* [run-local.md](references/run-local.md) and the default settings are enough.
 
    Ask also whether the text holds names of people, ids of their own, or names of projects or clients. The
-   default settings do not find these. For names of people read
-   [Customer or patient data](references/choose-settings.md#customer-or-patient-data). For the others read
+   default settings do not find these. For names of people read [names.md](references/names.md). For the others read
    [tune-detection.md](references/tune-detection.md). *Recommended: keep personal data and secrets from the
    provider, with the default settings.*
 2. **Where should the proxy run?** Next to the application, in the way the project already runs: a
    local process, one Docker container, Docker Compose or Kubernetes. *Recommended: the same way
-   as the application.*
+   as the application.* In Kubernetes there are two ways: one shared Deployment from the Helm chart, or a
+   sidecar, which is a second container in the application's own pod.
+   [When it fits](references/run-sidecar.md#when-it-fits) compares them. *Recommended: the shared Deployment,
+   or a sidecar if one application calls the model.* If it must stay up in production, read also
+   [kubernetes-production.md](references/kubernetes-production.md). If all model calls go through their own Envoy, read
+   [envoy.md](references/envoy.md), which is experimental.
 3. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
-   project uses now.*
+   project uses now.* If its certificate comes from the company's own authority, read
+   [https.md](references/https.md#a-provider-or-gateway-with-a-private-certificate). If they want a second provider
+   for when the first is down, or answers take minutes, read [failover.md](references/failover.md).
 4. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
    machine.* For Kubernetes ask instead: only applications in this cluster, or callers outside it too.
-   *Recommended: only this cluster.*
+   *Recommended: only this cluster.* For others, read [https.md](references/https.md). A sidecar answers this question: only its own pod.
 5. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
    personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
    `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
@@ -99,19 +108,22 @@ message, with the options and your recommendation. Skip each question the projec
 6. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
    needs Redis. *Recommended: no, one copy.*
 
+If the person asks for something these questions do not cover, look for it in
+[all-features.md](references/all-features.md) before you say that the proxy cannot do it.
+
 If the person has no preference, take the recommended answers and say so in the plan.
 
 ## Step 3: show the plan and wait
 
 Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Read the one
 file for the way of running, [run-local.md](references/run-local.md),
-[run-compose.md](references/run-compose.md) or [run-kubernetes.md](references/run-kubernetes.md), and the
-client's part of [wire-clients.md](references/wire-clients.md). Read also each reference that the
-answer to question 1 named. Change nothing yet. Then show a plan with
-these parts:
+[run-compose.md](references/run-compose.md), [run-kubernetes.md](references/run-kubernetes.md) or
+[run-sidecar.md](references/run-sidecar.md), and the client's part of
+[wire-clients.md](references/wire-clients.md). Read also each reference that the answers to the questions named.
+Change nothing yet. Then show a plan with these parts:
 
 ```text
-Way of running:   <pip | Docker | Docker Compose | Kubernetes>, version <X.Y.Z>
+Way of running:   <pip | Docker | Docker Compose | Kubernetes, shared or sidecar>, version <X.Y.Z>
 Listens on:       <address and port>, reached by <who>
 Settings:         <NAME=value>: <one-line reason>   (one line each; key names without values)
 Files to change:  <path>: <what changes>
@@ -120,8 +132,8 @@ Not covered:      <what goes past the proxy, and what it does not detect>
 To undo it:       <put the old base URL and key back, stop the proxy>
 ```
 
-Under "Not covered", always say that names of people are not detected with the default settings and
-that detection is not complete. Add the points of the
+Under "Not covered", always say that names of people are not detected with the default settings, or that some are
+missed if the plan has [names.md](references/names.md), and that detection is not complete. Add the points of the
 [limitations page](https://llmshieldproxy.com/docs/limitations) that matter for this project, such as
 images or PDF files if it sends them. For an audit, also say that the proxy does not make anybody compliant,
 and what stays the person's job.
@@ -134,9 +146,12 @@ First start the proxy. Follow the file for the way of running that you read in s
 
 - pip or one Docker container: [run-local.md](references/run-local.md)
 - Docker Compose: [run-compose.md](references/run-compose.md)
-- Kubernetes: [run-kubernetes.md](references/run-kubernetes.md)
+- Kubernetes, shared Deployment: [run-kubernetes.md](references/run-kubernetes.md)
+- Kubernetes, sidecar: [run-sidecar.md](references/run-sidecar.md). It has its own commands for the checks and
+  for the application's address.
 
-For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start.
+For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start. Do the same with
+the other references that the plan names.
 
 If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
 that line the profile is not active. Then set the single settings of question 5 and start again.
@@ -169,6 +184,8 @@ Tell the person, in a few lines:
   [operations](https://llmshieldproxy.com/docs/operations).
 - What to do when a value is replaced by mistake or a reply shows a made-up one:
   [tune-detection.md](references/tune-detection.md).
+- What else it can do, in one line, such as backup providers, tool rules for agents or traces. Offer to look up
+  more in [all-features.md](references/all-features.md). Turn nothing on now.
 - How to undo the set-up.
 - For an audit: where the audit files are, who copies them to storage that cannot be changed, and what stays
   the person's job.

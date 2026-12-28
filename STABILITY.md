@@ -65,7 +65,7 @@ Exercised end-to-end in CI. Each entry names the boundary of what was verified.
 - Format-preserving synthetic masking
 - JSON bomb / payload nesting depth protection
 - Dynamic schema rewriting (OpenAI tool schemas)
-- Tier 3 quantized ONNX BERT-NER - *verified in CI with a checksum-pinned quantized DistilBERT multilingual NER export: the session and tokenizer load, `onnxruntime` inference runs, and detections are asserted with cases the regex fallback cannot produce (single-token surnames, non-ASCII names) plus one it gets wrong (title-case phrases). **Two real constraints, asserted in the tests:** `detect_spans` feeds only `get_inputs()[0]` and `[1]`, so a three-input BERT export that also wants `token_type_ids` raises and is silently downgraded to the regex fallback - model choice is a compatibility constraint; and every non-`O` prediction is labelled `PERSON` without reading the model's `id2label`, so a location or organisation is reported as a person. Accuracy, latency and memory depend on the model you actually choose.*
+- Tier 3 quantized ONNX BERT-NER - *verified in CI with a checksum-pinned quantized DistilBERT multilingual NER export: the session and tokenizer load, `onnxruntime` inference runs, and detections are asserted with cases the regex fallback cannot produce (single-token surnames, non-ASCII names) plus one it gets wrong (title-case phrases). **Two real constraints, asserted in the tests:** `detect_spans` feeds only `get_inputs()[0]` and `[1]`, so a three-input BERT export that also wants `token_type_ids` cannot be used, and the proxy does not start with it - model choice is a compatibility constraint; and every non-`O` prediction is labelled `PERSON` without reading the model's `id2label`, so a location or organisation is reported as a person. Accuracy, latency and memory depend on the model you actually choose.*
 - Redis TTL session vault - *verified against Redis 7 in CI: cross-instance rehydration, server-side rolling TTLs, tenant key isolation, corrupt-payload degradation and session clearing. Other Redis versions, Cluster/Sentinel topologies, TLS/ACL configurations and eviction policies are untested. Mappings are stored as plaintext JSON.*
 
 **Streaming**
@@ -83,7 +83,7 @@ Exercised end-to-end in CI. Each entry names the boundary of what was verified.
 - Streaming privacy conformance harness - local in-process profile (`llm-shield-proxy benchmark`) and the endpoint-neutral HTTP profile, which ships as its own distribution, `pii-leak-benchmark`
 - Tamper-evident audit hash chaining
 - Ed25519-signed audit receipts and chain verification
-- FIPS KAT self-tests and RFC 6902 differential audit records
+- FIPS KAT self-tests, and the RFC 6902 field of the audit function (the proxy's own routes do not fill it)
 - NIST OSCAL assessment-results generation
 - Compliance-pack CLI export
 

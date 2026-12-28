@@ -20,7 +20,8 @@ It holds instructions only, no programs. An agent that has it:
 1. reads the project to find what calls the model, and how the project runs;
 2. asks at most six short questions;
 3. shows a plan with each setting and each file it will change, and waits for a yes;
-4. sets up the proxy with pip, Docker, Docker Compose or Helm, and points the client at it;
+4. sets up the proxy with pip, Docker, Docker Compose, Helm or as a sidecar in Kubernetes, and points the client
+   at it;
 5. checks the result with invented data;
 6. if the skill had no answer for something, tells you so and gives you the link to a form. It writes no report
    and posts nothing itself.
