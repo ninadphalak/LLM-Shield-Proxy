@@ -195,10 +195,11 @@ def test_a_missing_provider_key_stops_before_anything_is_written(tmp_path, monke
         monkeypatch.delenv(name, raising=False)
     key_file = tmp_path / "key"
 
-    assert coding_agent.agent_main(["--key-file", str(key_file), "claude"]) == coding_agent.EXIT_COULD_NOT_RUN
+    arguments = ["--key-file", str(key_file), "--upstream", "https://gateway.example", "claude"]
+    assert coding_agent.agent_main(arguments) == coding_agent.EXIT_COULD_NOT_RUN
 
     err = capsys.readouterr().err
-    assert "Set ANTHROPIC_API_KEY" in err
+    assert "Set UPSTREAM_API_KEY" in err
     assert "claude.ai login" in err
     assert not key_file.exists()
 

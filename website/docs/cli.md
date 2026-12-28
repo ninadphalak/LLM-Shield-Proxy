@@ -79,7 +79,8 @@ llm-shield-proxy agent --dry-run claude
 
 Starts the proxy on a free local port, runs Claude Code or Codex CLI through it, and stops the
 proxy when the agent exits. Everything after the agent name goes to the agent unchanged. It
-needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex CLI).
+needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex CLI). With no
+key set, Claude Code uses [its own claude.ai login](coding-agents.md#with-a-claudeai-login).
 `--dry-run` prints what it would run without starting anything. See
 [Coding agents](coding-agents.md#one-command-for-claude-code-and-codex-cli).
 
