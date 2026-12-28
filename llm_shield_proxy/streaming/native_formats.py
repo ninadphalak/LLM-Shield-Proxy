@@ -34,6 +34,7 @@ from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability.tracing import tracer
+from llm_shield_proxy.observability.usage_meter import UsageMeter
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.provider_values import GEMINI_METHODS, GEMINI_ROOT, ROOT
@@ -452,7 +453,7 @@ def restore_native_reply(fmt: str, root: Any, vault: Any, redact: bool, canary: 
 
 async def rehydrate_native_stream(
     raw_stream: AsyncIterator[bytes], vault: Any, fmt: str, path: str = "", request_id: Optional[str] = None,
-    finish: Optional[Callable[[bytes], bytes]] = None,
+    finish: Optional[Callable[[bytes], bytes]] = None, meter: Optional[UsageMeter] = None,
 ) -> AsyncGenerator[bytes, None]:
     """A Gemini SSE stream or an Ollama NDJSON stream, restored line by line as it arrives.
 
@@ -466,7 +467,8 @@ async def rehydrate_native_stream(
     scanned with response redaction on, and every whole stand-in in it restored. The last line
     is handled even without a newline.
     Work on a line or an event longer than 64 KiB runs in a worker thread, in order.
-    `finish` is applied to each piece of output, last (see `json_rpc.py`).
+    `finish` is applied to each piece of output, last (see `json_rpc.py`). `meter` reads the usage
+    the provider reports.
     """
     from llm_shield_proxy.api.main import app_state
     from llm_shield_proxy.observability.audit import AuditLogger
@@ -516,6 +518,8 @@ async def rehydrate_native_stream(
             raise CanaryTripped("Canary token found in a decoded stream event")
         if isinstance(event, (list, str)):
             return [await handle_whole(line, end)]
+        if meter is not None:
+            meter.read(event)
         if len(payload) > RESPONSES_INLINE_EVENT_CHARS:
             # A large event is restored in a worker thread, awaited so no later event overtakes it.
             frames, restored, changed = await asyncio.to_thread(restorer.process, event, redact)
@@ -646,4 +650,6 @@ async def rehydrate_native_stream(
             yield piece
     finally:
         span.end()
+        if meter is not None:
+            meter.stream_ended()
         attestation.emit_audit_receipt()

@@ -165,7 +165,7 @@ def test_a_client_that_did_not_ask_gets_the_stream_without_usage(httpx_mock, opt
 def test_metering_reads_the_same_counts_whether_or_not_the_client_asked(httpx_mock, monkeypatch, asked):
     records: List[tuple] = []
     tasks: List[Any] = []
-    monkeypatch.setattr(AuditLogger, "log_finops_metered", lambda *args: records.append(args[2:]))
+    monkeypatch.setattr(AuditLogger, "log_finops_metered", lambda *args, **_role: records.append(args[2:]))
     monkeypatch.setattr(app_state, "spawn_background_task", tasks.append)
     post(httpx_mock, {**chat("Say hello"), **({"stream_options": dict(ASKED)} if asked else {})})
     for task in tasks:

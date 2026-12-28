@@ -6,10 +6,18 @@ The proxy counts tokens for each proxy key and model, so one key for each develo
 figure for each of them. It counts tokens, not money: it is not a bill, and there is no budget or
 spending cap. Metering is on by default (`ENABLE_FINOPS_METERING`).
 
-Counted: OpenAI chat completions, streamed or not, and embeddings. Not counted: Anthropic Messages,
-Gemini native and Ollama native requests, streamed Responses API requests, and chat completions that
-the proxy converts for Anthropic. A Responses API reply that is not streamed adds only its total to
-the `FINOPS_USAGE_METERED` audit record, and nothing to the metric.
+Counted, streamed or not: OpenAI chat and legacy completions, embeddings, the Responses API,
+Anthropic Messages (also chat converted for Anthropic), Gemini `generateContent`, and Ollama
+`/api/chat` and `/api/generate`. Not counted: Ollama and Gemini embeddings, Claude on Vertex AI,
+Bedrock's own routes, a Responses API reply fetched later with GET (background mode), and the
+tokens Anthropic spends on compacting a conversation on its side. Through the Envoy listener, only
+streamed OpenAI and Anthropic replies are counted.
+
+`prompt` includes input that Anthropic reports as read from or written to its cache, and
+`completion` includes Gemini thinking tokens. Cached input counts in full, although providers price
+it differently. A stream that ends early, for example with Esc in Claude Code, counts what the
+provider had reported until then: for Anthropic the input and almost none of the output, for OpenAI
+chat and the Responses API usually nothing.
 
 The metric and the audit record name a key by its fingerprint. This prints the fingerprint of a key,
 where the proxy is installed (in Docker, put `docker exec shield` before it):
@@ -24,7 +32,7 @@ The **Chargeback Meter** extracts token usage data directly from supported provi
 ## How It Works
 When multiple internal teams share a single corporate LLM provider account, the provider's billing dashboard cannot distinguish which internal team consumed the tokens. The proxy bridges this gap.
 
-1. **Usage Extraction:** The proxy inspects the final SSE event or non-streaming response for the standard `usage` object (containing `prompt_tokens` and `completion_tokens`).
+1. **Usage Extraction:** The proxy inspects the final SSE event or non-streaming response for the usage fields of the reply's own format.
 2. **Metadata Enrichment:** It counts the tokens in `llm_shield_tokens_total` under the labels `virtual_key_id`, `model` and `type` (`prompt` or `completion`).
 3. **Asynchronous Emission:** The enriched metrics are placed in a bounded background queue to decouple metric generation from the latency-sensitive request path.
 
