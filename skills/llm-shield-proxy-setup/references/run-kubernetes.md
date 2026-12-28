@@ -1,8 +1,9 @@
 # Run it in Kubernetes
 
 Use the project's Helm chart. It needs Helm 3 and network access from the cluster to `ghcr.io` and to
-the provider. With default values it installs one pod, a ClusterIP Service on port 8000, a
-ServiceAccount and a PodDisruptionBudget. It does not install Redis.
+the provider. To run the proxy inside the application's own pod instead, read
+[run-sidecar.md](run-sidecar.md). With default values the chart installs one pod, a ClusterIP Service on port
+8000, a ServiceAccount and a PodDisruptionBudget. It does not install Redis.
 
 Reading the cluster is fine. Do not change it before the person has seen the values file and the exact
 command, and said yes.

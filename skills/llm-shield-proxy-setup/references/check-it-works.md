@@ -1,7 +1,8 @@
 # Check that it works
 
 Use invented data only. Do the checks in this order: parts 1 to 3 before the application uses the proxy,
-part 4 after it was switched. Report each result as it is.
+part 4 after it was switched. Report each result as it is. For a sidecar in Kubernetes, use the commands in
+[run-sidecar.md](run-sidecar.md#4-start-it-and-check).
 
 ## 1. The program works on this machine
 

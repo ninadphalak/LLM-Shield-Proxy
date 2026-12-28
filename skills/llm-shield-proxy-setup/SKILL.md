@@ -1,6 +1,6 @@
 ---
 name: llm-shield-proxy-setup
-description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
+description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm chart or sidecar), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
 license: Apache-2.0
 ---
 
@@ -77,12 +77,15 @@ message, with the options and your recommendation. Skip each question the projec
    provider, with the default settings.*
 2. **Where should the proxy run?** Next to the application, in the way the project already runs: a
    local process, one Docker container, Docker Compose or Kubernetes. *Recommended: the same way
-   as the application.*
+   as the application.* In Kubernetes there are two ways: one shared Deployment from the Helm chart, or a
+   sidecar, which is a second container in the application's own pod.
+   [When it fits](references/run-sidecar.md#when-it-fits) compares them. *Recommended: the shared Deployment,
+   or a sidecar if one application calls the model.*
 3. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
    project uses now.*
 4. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
    machine.* For Kubernetes ask instead: only applications in this cluster, or callers outside it too.
-   *Recommended: only this cluster.*
+   *Recommended: only this cluster.* A sidecar answers this question: only its own pod.
 5. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
    personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
    `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
@@ -105,13 +108,13 @@ If the person has no preference, take the recommended answers and say so in the 
 
 Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Read the one
 file for the way of running, [run-local.md](references/run-local.md),
-[run-compose.md](references/run-compose.md) or [run-kubernetes.md](references/run-kubernetes.md), and the
-client's part of [wire-clients.md](references/wire-clients.md). Read also each reference that the
-answer to question 1 named. Change nothing yet. Then show a plan with
-these parts:
+[run-compose.md](references/run-compose.md), [run-kubernetes.md](references/run-kubernetes.md) or
+[run-sidecar.md](references/run-sidecar.md), and the client's part of
+[wire-clients.md](references/wire-clients.md). Read also each reference that the answer to question 1 named.
+Change nothing yet. Then show a plan with these parts:
 
 ```text
-Way of running:   <pip | Docker | Docker Compose | Kubernetes>, version <X.Y.Z>
+Way of running:   <pip | Docker | Docker Compose | Kubernetes, shared or sidecar>, version <X.Y.Z>
 Listens on:       <address and port>, reached by <who>
 Settings:         <NAME=value>: <one-line reason>   (one line each; key names without values)
 Files to change:  <path>: <what changes>
@@ -134,7 +137,9 @@ First start the proxy. Follow the file for the way of running that you read in s
 
 - pip or one Docker container: [run-local.md](references/run-local.md)
 - Docker Compose: [run-compose.md](references/run-compose.md)
-- Kubernetes: [run-kubernetes.md](references/run-kubernetes.md)
+- Kubernetes, shared Deployment: [run-kubernetes.md](references/run-kubernetes.md)
+- Kubernetes, sidecar: [run-sidecar.md](references/run-sidecar.md). It has its own commands for the checks and
+  for the application's address.
 
 For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start.
 

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.cli import SUBCOMMANDS
 from llm_shield_proxy.core.config import Settings
 from tests.test_demo_and_redact_commands import _run
@@ -23,6 +24,7 @@ DOCS = REPO_ROOT / "website" / "docs"
 VALUES = yaml.safe_load((REPO_ROOT / "deploy/helm/llm-shield-proxy/values.yaml").read_text(encoding="utf-8"))
 FILES = sorted(SKILL.rglob("*.md"))
 KUBERNETES = SKILL / "references" / "run-kubernetes.md"
+SIDECAR = SKILL / "references" / "run-sidecar.md"
 AUDIT = SKILL / "references" / "audit-ready.md"
 TUNE = SKILL / "references" / "tune-detection.md"
 CUSTOM_RULES = DOCS / "features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md"
@@ -200,6 +202,51 @@ def test_the_user_id_of_the_container_is_the_one_named() -> None:
     user = re.search(r"^USER (\d+)$", _text(REPO_ROOT / "Dockerfile"), re.MULTILINE)
     assert user and int(user[1]) == VALUES["podSecurityContext"]["runAsUser"] == VALUES["podSecurityContext"]["fsGroup"]
     assert set(re.findall(r"\b1\d{4}\b", _text(AUDIT))) == {user[1]}
+
+
+def _sidecar_pod() -> dict:
+    """The pod spec of the first example in run-sidecar.md."""
+    body = next(body for language, body in FENCE.findall(_text(SIDECAR)) if language == "yaml")
+    return yaml.safe_load(body)["spec"]["template"]["spec"]
+
+
+def test_the_sidecar_is_the_container_the_chart_runs() -> None:
+    pod = _sidecar_pod()
+    (container,) = pod["initContainers"]
+    # An init container with this policy is a sidecar: the application waits for its startup probe.
+    assert container["restartPolicy"] == "Always" and "startupProbe" in container
+    assert container["image"] == f"{VALUES['image']['repository']}:vX.Y.Z"
+    assert container["resources"] == VALUES["resources"]
+    pod_level = {k: v for k, v in VALUES["podSecurityContext"].items() if k != "fsGroup"}
+    assert container["securityContext"] == {**pod_level, **VALUES["securityContext"]}
+    # The root file system is read-only, and `demo` needs a folder it can write to.
+    (mount,), (volume,) = container["volumeMounts"], pod["volumes"]
+    assert mount["mountPath"] == "/tmp" and mount["name"] == volume["name"]  # noqa: S108
+    assert container["env"] == [{"name": "ENABLE_EXT_PROC", "value": "false"}]
+
+
+def test_the_sidecar_listens_in_the_pod_only_and_its_probes_can_reach_it() -> None:
+    (container,) = _sidecar_pod()["initContainers"]
+    assert container["args"] == ["--host", "127.0.0.1", "--port", "8000"]
+    assert "ports" not in container
+    routes = {route.path for route in health_router.routes}
+    for probe, path in {"startupProbe": "/livez", "readinessProbe": "/readyz", "livenessProbe": "/livez"}.items():
+        # The kubelet sends an httpGet probe to the pod's address, where this proxy does not listen.
+        assert "httpGet" not in container[probe]
+        python, flag, code = container[probe]["exec"]["command"]
+        assert (python, flag) == ("python", "-c") and compile(code, probe, "exec")
+        assert f"'http://127.0.0.1:8000{path}'" in code and path in routes
+        assert container[probe]["timeoutSeconds"] > int(re.search(r"timeout=(\d+)", code)[1])
+
+
+def test_the_sidecar_route_is_a_choice_and_asks_first() -> None:
+    skill = _text(SKILL / "SKILL.md")
+    assert "references/run-sidecar.md" in re.split(r"^2\. \*\*Where", skill, flags=re.MULTILINE)[1].split("\n3. **")[0]
+    for step in ("Step 3: show the plan and wait", "Step 4: apply it"):
+        assert "(references/run-sidecar.md)" in _section(SKILL / "SKILL.md", step), step
+    text = " ".join(_text(SIDECAR).split())
+    assert "show the person the whole change to the pod spec and wait for a yes" in text
+    assert "Show this second change to the manifest too, and wait for a yes." in text
 
 
 def _custom_patterns(path: Path) -> dict[str, object]:

@@ -49,13 +49,13 @@ For Amazon Bedrock with an AWS role, read
 
 | Need | Setting | Default | When to leave it alone |
 | :--- | :--- | :--- | :--- |
-| Only this machine calls the proxy | `HOST` set to `127.0.0.1` | `0.0.0.0` | In a container. There, limit the published port instead. |
-| Another port | `PORT` | `8000` | In Kubernetes. The chart expects 8000 in the pod. |
+| Only this machine calls the proxy | `HOST` set to `127.0.0.1` | `0.0.0.0` | In a container. There, limit the published port instead. A sidecar does set it: see [run-sidecar.md](run-sidecar.md). |
+| Another port | `PORT` | `8000` | With the Helm chart. It expects 8000 in the pod. |
 | Personal data the model writes itself is removed, and some files that are not scanned are refused | `SHIELD_PROFILE` set to `strict` (1.16.0 or later; for an older version see the note) | `balanced` | The application needs every reply exactly as the model wrote it, or needs those files. |
 | The system prompt holds the company's own contact details | `REDACTION_ALLOW_VALUES` set to those values, separated by commas | empty | The values belong to other people. The provider sees each value listed here. |
 | Conversations survive a restart, or more than one copy or worker runs | `REDIS_URL` | not set | One copy, and a restart may end open conversations. |
 | The same value gets the same stand-in in each copy and after a restart | `SHIELD_ENCRYPTION_KEY` | not set | One copy with no long conversations. |
-| More than one copy runs | `EXPECTED_REPLICAS` set to the number of copies | `1` | In Kubernetes. The chart sets it. |
+| More than one copy runs | `EXPECTED_REPLICAS` set to the number of copies | `1` | With the Helm chart. It sets this itself. |
 | A copy without Redis must not start | `SHARED_STATE_CHECK` set to `refuse` | `warn` | One copy runs. |
 | Read PDF and Word files in requests | `DOCUMENT_SCAN` set to `redact` or `block` | `off` | The project sends no such files. |
 | Long conversations of a coding agent | `SCAN_CACHE_ENABLED` set to `true`, and an `X-Session-ID` header from the client | `false` | Short requests. |

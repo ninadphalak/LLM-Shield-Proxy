@@ -7,7 +7,7 @@ place of the provider key. Nothing else in the application changes. [LiteLLM](#l
 
 | Client runs | Address |
 | :--- | :--- |
-| On the same machine | `http://127.0.0.1:8000` |
+| On the same machine, or in the same pod as a sidecar | `http://127.0.0.1:8000` |
 | In the same Compose project | `http://llm-shield:8000` |
 | In the same cluster | `http://llm-shield-llm-shield-proxy.<namespace>.svc:8000` |
 
