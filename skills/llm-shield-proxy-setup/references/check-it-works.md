@@ -1,0 +1,120 @@
+# Check that it works
+
+Use invented data only. Do the checks in this order. Report each result as it is.
+
+## 1. The program works on this machine
+
+With pip (1.9.0 or later):
+
+```bash
+llm-shield-proxy demo
+```
+
+It needs no key and sends nothing off the machine. It prints what the application sent, what the
+provider received and what the application got back. Exit status 0 means that every value was replaced
+and restored. Show the person the output.
+
+## 2. The leak check
+
+This starts a trial copy of the proxy. The check plays the model provider, so it sees exactly what the
+proxy sends. It calls no real model. Run it before the application uses the proxy.
+
+With Docker, use the version of the plan:
+
+```bash
+docker run -d --name shield-trial \
+  -e VALID_VIRTUAL_KEYS=sk-shield-demo \
+  -e UPSTREAM_BASE_URL=http://127.0.0.1:8765 \
+  -e UPSTREAM_API_KEY=unused \
+  ghcr.io/ninadphalak/llm-shield-proxy:vX.Y.Z
+
+docker exec shield-trial pii-leak-benchmark selfcheck --wait 60 \
+  --target-base-url http://127.0.0.1:8000/v1 --target-api-key sk-shield-demo
+
+docker rm -f shield-trial
+```
+
+With pip:
+
+```bash
+UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
+  llm-shield-proxy --host 127.0.0.1 --port 4000 &
+
+pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
+```
+
+Stop the trial proxy afterwards. For Windows PowerShell, use the
+[PowerShell version](https://llmshieldproxy.com/docs/conformance/ci).
+
+Expect `CLEAN`. `LEAK`, `CHECK FAILED` and `NOT MEASURED` are not passes. `NOT MEASURED` means the check
+got no traffic from the proxy.
+
+## 3. The proxy that was set up
+
+First ask whether it is ready. In Kubernetes, open a way to it with
+`kubectl -n <namespace> port-forward svc/llm-shield-llm-shield-proxy 8000:8000`.
+
+```bash
+curl -s http://127.0.0.1:8000/readyz
+```
+
+It answers with HTTP 200 when the proxy can serve. In Compose with no published port,
+`docker compose ps` shows whether the service is healthy.
+
+Then redact one invented text with the running settings. This calls no provider.
+
+In Compose with no published port, run it in the container. It needs no key:
+
+```bash
+docker compose exec llm-shield llm-shield-proxy redact "Email sarah@example.com about card 4111 1111 1111 1111."
+```
+
+Otherwise ask the proxy itself, which checks the client key too. It runs in a shell
+that has the client key in `SHIELD_CLIENT_KEY`, so the person may have to run it:
+
+```bash
+curl -s http://127.0.0.1:8000/v1/guard/redact \
+  -H "Authorization: Bearer $SHIELD_CLIENT_KEY" -H "X-Session-ID: first-run" \
+  -d '{"texts": ["Email sarah@example.com about card 4111 1111 1111 1111."]}'
+```
+
+The answer holds a made-up address and a made-up card number. This is what the provider would see.
+
+## 4. The application goes through the proxy
+
+This makes one real call to the provider, which can cost a little. Tell the person first.
+
+Send this message through the application itself: `Repeat this address: sarah@example.com`. The
+application should show `sarah@example.com`. That alone proves nothing: a request that went past the
+proxy looks the same. So look in the proxy's log too:
+
+```bash
+docker logs shield 2>&1 | grep -o '"entity_breakdown": {[^}]*}'
+docker compose logs llm-shield | grep -o '"entity_breakdown": {[^}]*}'
+kubectl -n <namespace> logs deployment/llm-shield-llm-shield-proxy | grep -o '"entity_breakdown": {[^}]*}'
+```
+
+Use the one line that fits. With pip, look at the terminal of the proxy. Expect
+`"entity_breakdown": {"EMAIL": 1}`. The log holds the type and the count, not the value. The `curl`
+check in part 3 also writes such a line, so compare before and after. No new line means that the application does
+not go through the proxy.
+
+With the LiteLLM guardrail, look instead for one `guard/redact` line and one `guard/rehydrate` line for
+the request.
+
+Last, search the project once more for the provider's host name. Each place that is left goes past the
+proxy.
+
+## If something is wrong
+
+| What you see | What to do |
+| :--- | :--- |
+| `401`, `Invalid Proxy API Key` | The client's key is not in `VALID_VIRTUAL_KEYS`. Compare where both come from, not the values. |
+| `500`, `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
+| `Upstream provider answered HTTP 401` | The provider refused the provider key. The person checks it. |
+| `503` with `REDIS_URL` set | The proxy cannot reach Redis. |
+| The proxy does not start | Its last log line names the setting. |
+| LiteLLM: no `guard/` lines | LiteLLM did not call the proxy. Check its version and `default_on: true`. |
+| LiteLLM: `404` for each call | `api_base` must not end in `/v1`. |
+
+More: [troubleshooting](https://llmshieldproxy.com/docs/troubleshooting).

@@ -1,0 +1,123 @@
+---
+name: llm-shield-proxy-setup
+description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
+license: Apache-2.0
+---
+
+# Set up LLM-Shield-Proxy
+
+LLM-Shield-Proxy sits between an application and an LLM provider. The application sends a client
+key to the proxy. The proxy replaces the personal data and secrets it detects, sends the request on
+with the provider key, and puts the real values back in the reply.
+
+Work through the six steps in order. Read a reference file only when a step names it.
+
+## Rules for the whole job
+
+- **Keys are named, never shown.** Do not print a key, copy it into the chat or write its value
+  into a file. Do not open a `.env` file or a Kubernetes Secret to look. List the names only:
+  `grep -oE '^(export )?[A-Za-z_][A-Za-z0-9_]*=' .env`, or in PowerShell
+  `Select-String '^(export )?\w+=' .env | ForEach-Object { $_.Matches.Value }`. Where a command needs a key's value, give
+  the person the command to run.
+- **Ask before you change.** Show each change to an application file, a Compose file or a cluster,
+  and wait for a yes. A yes to the plan covers what the plan shows and nothing more.
+- **Keep the safe defaults.** `SHIELD_FAILURE_MODE` stays `FAIL_CLOSED`. `VALID_VIRTUAL_KEYS` is
+  always set. The proxy listens on `127.0.0.1` unless other machines must reach it.
+  `TELEMETRY_ENABLED` stays off.
+- **Sign nobody up.** Do not subscribe the person to anything, add them to a list of users, or open
+  an issue for them.
+- **Use invented data only.** Never test with a real person's data or a real key in a message.
+- **Do not guess a setting.** If a setting is not in this skill, look it up in the
+  [deployment guide](https://llmshieldproxy.com/docs/deployment).
+
+## Step 1: find out
+
+Read the project before you ask anything. Find:
+
+| What | Where to look |
+| :--- | :--- |
+| What calls the model | Dependencies and imports: OpenAI SDK, Anthropic SDK, LangChain, LlamaIndex, Vercel AI SDK. Services: LiteLLM, Open WebUI, n8n. Or plain HTTP to a provider's URL. |
+| Which provider | Base URLs, model names, and the names of key variables. |
+| Every place that calls it | Search for provider host names, client constructors and base URL settings. One missed place goes past the proxy. |
+| How the project runs | A local process, a `Dockerfile`, a Compose file, Kubernetes manifests or a Helm chart. |
+| Where the provider key is set | The file or secret store, and the variable's name. Never its value. |
+| Whether Redis is there | A Compose service, a dependency, a `REDIS_URL` name. |
+| Whether a proxy is there already | The name `llm-shield-proxy` in Compose files, manifests or requirements, or a base URL that is not the provider's. |
+
+If LLM-Shield-Proxy is there already, change that set-up. Do not add a second one.
+
+If the person only wants a coding agent (Claude Code or Codex CLI) to go through the proxy, one
+command does it, with no server to set up. See [wire-clients.md](references/wire-clients.md).
+
+## Step 2: ask what is left
+
+Say in two or three lines what you found. Then ask only what you could not find. Ask all of it in one
+message, with the options and your recommendation. Skip each question the project already answers.
+
+1. **Where should the proxy run?** Next to the application, in the way the project already runs: a
+   local process, one Docker container, Docker Compose or Kubernetes. *Recommended: the same way
+   as the application.*
+2. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
+   project uses now.*
+3. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
+   machine.*
+4. **Must replies be scanned too?** The proxy always puts the person's own values back. It does not
+   remove personal data the model writes itself, unless this is on. *Recommended: no. With it on, a
+   value the model rephrases can be removed from the reply.*
+5. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
+   needs Redis. *Recommended: no, one copy.*
+
+If the person has no preference, take the recommended answers and say so in the plan.
+
+## Step 3: show the plan and wait
+
+Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Then show
+a plan with these parts:
+
+```text
+Way of running:   <pip | Docker | Docker Compose | Kubernetes>, version <X.Y.Z>
+Listens on:       <address and port>, reached by <who>
+Settings:         <NAME=value>: <one-line reason>   (one line each; key names without values)
+Files to change:  <path>: <what changes>
+You run yourself: <each command that needs a key's value>
+Not covered:      <what goes past the proxy, and what it does not detect>
+To undo it:       <put the old base URL and key name back, stop the proxy>
+```
+
+Under "Not covered", always say that names of people are not detected with the default settings and
+that detection is not complete. Add the points of the
+[limitations page](https://llmshieldproxy.com/docs/limitations) that matter for this project, such as
+images or PDF files if it sends them.
+
+Do not change anything before the person says yes.
+
+## Step 4: apply it
+
+First start the proxy. Read the one file that matches:
+
+- pip or one Docker container: [run-local.md](references/run-local.md)
+- Docker Compose: [run-compose.md](references/run-compose.md)
+- Kubernetes: [run-kubernetes.md](references/run-kubernetes.md)
+
+Then point each client at it: [wire-clients.md](references/wire-clients.md).
+
+If a step fails, stop and show the message. Do not switch a safe default off to get past an error.
+
+## Step 5: prove it works
+
+Follow [check-it-works.md](references/check-it-works.md). Report results as they are. Do not say it
+works if a check failed or could not run.
+
+## Step 6: close
+
+Tell the person, in a few lines:
+
+- What runs now, where it listens, which files changed, and what each check showed.
+- What the proxy does not catch, with the link to the
+  [limitations page](https://llmshieldproxy.com/docs/limitations).
+- How to upgrade: read the [upgrade notes](https://llmshieldproxy.com/docs/upgrading), change the
+  pinned version, restart. The proxy never checks for updates by itself.
+- That they can hear about security fixes on the
+  [security announcements page](https://llmshieldproxy.com/docs/security-announcements). They decide
+  whether to subscribe, and they do it themselves.
+- How to undo the set-up.

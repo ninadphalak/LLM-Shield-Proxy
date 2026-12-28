@@ -1,0 +1,137 @@
+# Point the clients at the proxy
+
+Each client needs two things: the proxy's address in place of the provider's, and a client key in
+place of the provider key. Nothing else in the application changes. [LiteLLM](#litellm) is the exception.
+
+**Address.** Use the one that is right from where the client runs:
+
+| Client runs | Address |
+| :--- | :--- |
+| On the same machine | `http://127.0.0.1:8000` |
+| In the same Compose project | `http://llm-shield:8000` |
+| In the same cluster | `http://llm-shield-llm-shield-proxy.<namespace>.svc:8000` |
+
+**`/v1` or not.** OpenAI clients need `/v1` at the end. The Anthropic SDK, Claude Code and the LiteLLM
+guardrail need the address without it.
+
+**Key.** Read the client key from the project's own configuration, as it read the provider key before.
+Do not write it into the code. The examples use a variable named `SHIELD_CLIENT_KEY`.
+
+Change every place that you found in step 1. A client that still calls the provider directly goes past
+the proxy.
+
+## OpenAI SDK
+
+```python
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key=os.environ["SHIELD_CLIENT_KEY"])
+```
+
+## Anthropic SDK
+
+The proxy needs `UPSTREAM_BASE_URL=https://api.anthropic.com`.
+
+```python
+client = Anthropic(base_url="http://127.0.0.1:8000", api_key=os.environ["SHIELD_CLIENT_KEY"])
+```
+
+## LangChain and LlamaIndex
+
+```python
+from langchain_openai import ChatOpenAI
+model = ChatOpenAI(model="gpt-4o-mini", base_url="http://127.0.0.1:8000/v1", api_key=os.environ["SHIELD_CLIENT_KEY"])
+
+from llama_index.llms.openai import OpenAI
+model = OpenAI(model="gpt-4o-mini", api_base="http://127.0.0.1:8000/v1", api_key=os.environ["SHIELD_CLIENT_KEY"])
+```
+
+`ChatAnthropic` from `langchain_anthropic` takes `base_url` without `/v1`. Embeddings and other models
+have an address of their own. Point each one at the proxy.
+
+## Vercel AI SDK
+
+```js
+const openai = createOpenAI({ baseURL: 'http://127.0.0.1:8000/v1', apiKey: process.env.SHIELD_CLIENT_KEY });
+```
+
+`createAnthropic` takes the same two settings. Here its address does end in `/v1`. A model given as a
+plain name, such as `'openai/gpt-4o'`, goes past the proxy. More:
+[Vercel AI SDK](https://llmshieldproxy.com/docs/guides/vercel-ai-sdk).
+
+## LiteLLM
+
+LiteLLM keeps its models and provider keys. It calls the proxy to redact each request and to restore
+each reply. This needs LiteLLM 1.106.0 or later. **An older LiteLLM starts anyway and sends everything
+unredacted.** Check the version first with `litellm --version`, in its container if it has one
+(`docker compose exec litellm litellm --version`).
+
+Add to LiteLLM's `config.yaml`:
+
+```yaml
+guardrails:
+  - guardrail_name: llm-shield
+    litellm_params:
+      guardrail: llm_shield_proxy
+      mode: [pre_call, post_call]
+      default_on: true
+      api_base: http://localhost:8000
+      api_key: os.environ/LLM_SHIELD_PROXY_API_KEY
+```
+
+- `LLM_SHIELD_PROXY_API_KEY` holds the client key, where LiteLLM runs.
+- `api_base` is the address as LiteLLM sees it, without `/v1`.
+- The proxy needs no provider key on this route. `Provider key set: no` in its log is expected.
+- LiteLLM keeps its provider keys. Do not put the client key in their place.
+- The guardrail does not cover every LiteLLM route. Compare the routes the clients call with
+  [which routes it covers](https://llmshieldproxy.com/docs/features/litellm-integration#turn-it-on).
+
+## Open WebUI
+
+For an instance that already runs, the person signs in as an administrator and opens **Settings**,
+**Connections**. In the OpenAI connection they set the URL to the proxy's address with `/v1` and the key
+to the client key. They turn off or change every other connection that names a provider. More:
+[Open WebUI](https://llmshieldproxy.com/docs/guides/open-webui).
+
+## n8n
+
+In the **OpenAI** credential, **Base URL** is the proxy's address with `/v1` and **API Key** is the client
+key. An HTTP Request node or another credential needs its own change. More:
+[n8n](https://llmshieldproxy.com/docs/guides/n8n).
+
+## Coding agents
+
+For Claude Code or Codex CLI on the person's own machine, no set-up is needed. This starts the proxy,
+runs the agent through it and stops the proxy at the end:
+
+```bash
+llm-shield-proxy agent claude
+llm-shield-proxy agent codex
+```
+
+It needs `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment. A claude.ai login does not work with
+it. The person starts it in their own terminal.
+
+For Claude Code with a proxy that already runs, the person sets these two variables:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+export ANTHROPIC_AUTH_TOKEN=<client key>
+```
+
+Aider, Continue, Cline and Cursor: [coding agents](https://llmshieldproxy.com/docs/coding-agents).
+
+## Plain HTTP
+
+Replace the provider's host with the proxy's address and keep the path. Send the client key in the header
+that held the provider key.
+
+```bash
+curl http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $SHIELD_CLIENT_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Repeat this address: sarah@example.com"}]}'
+```
+
+## A tool that is not here
+
+If it lets you change the base URL of an OpenAI or Anthropic client, follow the SDK example. The full
+list, with what was tested, is on
+[Use it with the tools you have](https://llmshieldproxy.com/docs/use-with-your-tools).
