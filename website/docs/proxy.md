@@ -149,6 +149,59 @@ message says which key is wrong:
 For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`:
 [Deployment](deployment.md).
 
+### A model server of your own (Ollama, vLLM, LM Studio)
+
+Set `UPSTREAM_API_KEY` even if your model server asks for no key. Any value does. Without it every
+request gets HTTP 500, `Upstream provider API Key is missing in proxy configuration`. The proxy sends
+the value to your server as a bearer token. Your client still sends a key from `VALID_VIRTUAL_KEYS`.
+
+For Ollama on the same machine, with the proxy installed by pip:
+
+```bash
+export VALID_VIRTUAL_KEYS=sk-my-client-key
+export UPSTREAM_BASE_URL=http://localhost:11434
+export UPSTREAM_API_KEY=unused
+llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+In Windows PowerShell, write `$env:UPSTREAM_API_KEY = "unused"`, and the same for the other two.
+
+With the proxy in Docker, `localhost` is the container itself, and the request gets HTTP 503,
+`Could not connect to the upstream provider`. Use `host.docker.internal` for your machine:
+
+```bash
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
+  --add-host=host.docker.internal:host-gateway \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e UPSTREAM_BASE_URL=http://host.docker.internal:11434 \
+  -e UPSTREAM_API_KEY=unused \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+No other setting is needed to reach a private address set in `UPSTREAM_BASE_URL`.
+
+On Linux, `--add-host` is what makes the name work, and a model server that listens on `127.0.0.1`
+only still cannot be reached through it. Either make the model server listen on an address the
+container can reach (keep it off networks you do not trust), or give the proxy the host's network:
+
+```bash
+docker run -d --name shield --network host \
+  -e HOST=127.0.0.1 \
+  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e UPSTREAM_BASE_URL=http://127.0.0.1:11434 \
+  -e UPSTREAM_API_KEY=unused \
+  ghcr.io/ninadphalak/llm-shield-proxy:latest
+```
+
+If `HTTP_PROXY` is set where the proxy runs, add `localhost` or the model server's host name to
+`NO_PROXY`. Otherwise the requests to your model server go to that HTTP proxy.
+
+### Requests the proxy does not handle
+
+File uploads, audio transcription, image edits and Realtime sessions do not go through the proxy,
+and no header turns it off for one request. See
+[what to do instead](limitations.md#requests-it-does-not-handle).
+
 ### Personal data the model writes itself
 
 The proxy puts back the values your request held. It does not redact personal data that the model
