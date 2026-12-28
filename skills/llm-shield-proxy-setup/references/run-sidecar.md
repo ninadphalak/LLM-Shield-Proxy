@@ -43,6 +43,7 @@ You do not handle the values. The person creates `llm-shield-keys` with the comm
 [run-kubernetes.md](run-kubernetes.md#2-the-person-creates-the-secret), and `llm-shield-client` with the
 command in [the part on addresses](run-kubernetes.md#6-address-for-the-applications). Both go in the
 application's namespace. Only the proxy's container reads `llm-shield-keys`.
+The name of the provider key in it depends on the provider: see [choose-settings.md](choose-settings.md#provider).
 
 ## 3. Add the proxy to the pod spec
 
@@ -147,19 +148,23 @@ While Redis cannot be reached, the proxy is not ready, so the whole pod is not r
 Deploy the change the way the project does it, after a yes. The application still calls its provider as before.
 
 ```bash
-kubectl -n <namespace> rollout status deployment/<application>
-kubectl -n <namespace> logs deployment/<application> -c llm-shield
+kubectl -n <namespace> rollout status deployment/<application> --timeout=180s
+kubectl -n <namespace> get pods --sort-by=.metadata.creationTimestamp
+kubectl -n <namespace> logs <new pod> -c llm-shield
 ```
 
+The newest pod is the last in the list. Name it, as `logs deployment/<application>` can show the old pod. If the
+new pod does not start, its log says why, and the old pod keeps running.
+
 Read the start-up summary as described in [run-local.md](run-local.md#after-the-start). `Listen address:` must
-start with `http://127.0.0.1`. If the pod does not start, this log says why.
+start with `http://127.0.0.1`.
 
 Then do the checks of [check-it-works.md](check-it-works.md) in the pod, with invented data. These commands take
 the place of the ones there. First the program, and one text with the running settings:
 
 ```bash
-kubectl -n <namespace> exec deployment/<application> -c llm-shield -- llm-shield-proxy demo
-kubectl -n <namespace> exec deployment/<application> -c llm-shield -- \
+kubectl -n <namespace> exec <new pod> -c llm-shield -- llm-shield-proxy demo
+kubectl -n <namespace> exec <new pod> -c llm-shield -- \
   llm-shield-proxy redact "Email sarah@example.com about card 4111 1111 1111 1111."
 ```
 
@@ -168,7 +173,7 @@ stops it at the end. It calls no real model. Ports 8009 and 8765 must be free in
 application uses the proxy: both copies share the container's memory.
 
 ```bash
-kubectl -n <namespace> exec deployment/<application> -c llm-shield -- sh -c '
+kubectl -n <namespace> exec <new pod> -c llm-shield -- sh -c '
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
   llm-shield-proxy --host 127.0.0.1 --port 8009 >/dev/null 2>&1 &
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:8009/v1 --target-api-key sk-demo

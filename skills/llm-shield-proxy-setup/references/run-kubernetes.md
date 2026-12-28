@@ -122,11 +122,13 @@ instead, and let that tool install it.
 ## 5. Check the pod
 
 ```bash
-kubectl -n <namespace> rollout status deployment/llm-shield-llm-shield-proxy
-kubectl -n <namespace> logs deployment/llm-shield-llm-shield-proxy
+kubectl -n <namespace> rollout status deployment/llm-shield-llm-shield-proxy --timeout=180s
+kubectl -n <namespace> get pods -l app.kubernetes.io/name=llm-shield-proxy --sort-by=.metadata.creationTimestamp
+kubectl -n <namespace> logs <new pod>
 ```
 
-These names belong to the release name `llm-shield`. Read the start-up summary in the log as described
+The newest pod is the last in the list. Name it: during an upgrade or a restart, `logs deployment/...` can show
+the old pod. The Deployment's name belongs to the release name `llm-shield`. Read the start-up summary in the log as described
 at the end of [run-local.md](run-local.md#after-the-start).
 
 ## 6. Address for the applications
