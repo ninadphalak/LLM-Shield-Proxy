@@ -70,7 +70,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
-from llm_shield_proxy.observability.audit import AuditLogger, audit_router
+from llm_shield_proxy.observability.audit import AuditLogger, audit_router, route_rule_ctx
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
 from llm_shield_proxy.observability.log_safety import (
     error_frames,
@@ -1890,6 +1890,7 @@ async def proxy_catch_all(
             # The one decision about where this request goes; everything below is given it.
             route = provider_routes.choose_route(path, request.headers)
             logger.debug("Route rule: %s", route.rule)
+            route_rule_ctx.set(route.rule if route.recorded else None)
             response = await _proxy_catch_all_internal(
                 request,
                 path,

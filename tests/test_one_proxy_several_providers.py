@@ -14,6 +14,7 @@ from llm_shield_proxy.api import provider_routes
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS
 from llm_shield_proxy.core.config import Settings, request_policy_ctx, settings
+from llm_shield_proxy.observability.audit import AuditLogger
 from tests.test_settings_files_are_read_again import _look, _replace, _settings, app_dir  # noqa: F401 (fixture)
 
 CLIENT, ROLE_CLIENT = "sk-route-client-one", "sk-route-client-role"
@@ -262,6 +263,32 @@ def test_a_claude_login_and_an_openai_key_on_one_proxy(provider, monkeypatch):
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", None)
     missing = _send("POST", "/v1/chat/completions", CHAT, key=LOGIN, **signed_in)
     assert missing.status_code == 400 and "Set OPENAI_API_KEY" in missing.text
+
+
+def test_the_audit_record_and_the_debug_log_name_the_rule(provider, monkeypatch, caplog):
+    records = []
+    monkeypatch.setattr(AuditLogger, "_enqueue_log", lambda level, entry: records.append(entry))
+    with caplog.at_level("DEBUG", logger="llm_shield_proxy.api.main"):
+        _send("POST", "/v1/messages", CHAT)
+        _send("GET", "/v1/models", **VERSION)
+        _send("POST", "/v1/mesages", CHAT)
+        monkeypatch.setattr(settings, "GEMINI_API_KEY", None)
+        _send("GET", "/v1beta/models")
+    seen = [(record["event"], record["status_code"], record["route_rule"]) for record in records]
+    assert seen == [
+        ("PII_REDACTION_EVENT", 200, "Anthropic's own path"),
+        ("PROXY_TRAFFIC_EVENT", 200, "shared path with an anthropic-version header"),
+        ("PROXY_TRAFFIC_EVENT", 400, "no rule claims this path"),
+        ("PROXY_TRAFFIC_EVENT", 400, "Gemini's own path"),
+    ]
+    assert "mesages" not in str(records)  # a path that was not scanned is not written
+    assert [m for m in caplog.messages if m.startswith("Route rule")] == [f"Route rule: {rule}" for _, _, rule in seen]
+    # Rule off: the records have the fields they always had.
+    records.clear()
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://api.openai.com")
+    _send("POST", "/v1/chat/completions", CHAT)
+    _send("GET", "/v1/models")
+    assert len(records) == 2 and not any("route_rule" in record for record in records)
 
 
 # ---- The rule is off ----------------------------------------------------------------------

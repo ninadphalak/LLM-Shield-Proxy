@@ -103,9 +103,9 @@ class RouteRefused(NamedTuple):
     recorded: bool = True
 
 
-def provider_key(provider: str) -> Optional[str]:
-    """The key for `provider`. Only OpenAI falls back to UPSTREAM_API_KEY."""
-    names = [KEY_SETTINGS[provider]] + (["UPSTREAM_API_KEY"] if provider == OPENAI else [])
+def provider_key(provider: str, shared: bool = True) -> Optional[str]:
+    """The key for `provider`. Only OpenAI falls back to UPSTREAM_API_KEY, and not without `shared`."""
+    names = [KEY_SETTINGS[provider]] + (["UPSTREAM_API_KEY"] if provider == OPENAI and shared else [])
     for name in names:
         key = (settings.ENABLE_VAULT_SECRETS and vault_client.vault_provider.get_secret(name)) or getattr(settings, name, None)
         if key:
@@ -209,7 +209,7 @@ def providers_state() -> str:
 def providers_on_and_off() -> Tuple[List[str], List[str]]:
     """For a person: the providers this proxy sends to by path, and why it does not send to the others."""
     on = [
-        label if provider_key(p) else f"{label} (for a claude.ai login; ANTHROPIC_API_KEY is not set)"
+        label if provider_key(p) else f"{label} for a claude.ai login only (ANTHROPIC_API_KEY is not set)"
         for p, label in LABELS.items()
         if provider_is_on(p)
     ]

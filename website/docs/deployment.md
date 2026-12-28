@@ -155,7 +155,7 @@ At start-up the proxy checks the names in the `.env` files and `config.yaml` it 
 | `PORT` | `8000` | Port to bind the server. |
 | `WORKERS` | `1` | Number of Uvicorn worker processes. Above 1, set `REDIS_URL` so the workers share stored values; without it a reply restored by another worker keeps the stand-ins, and the proxy prints a WARNING at start-up. |
 | `LOG_LEVEL` | `INFO` | Log verbosity (`TRACE`, `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, in any case). The `llm-shield-proxy` command does not start with any other word. |
-| `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. |
+| `UPSTREAM_BASE_URL` | `https://api.openai.com` | The base URL of the target LLM provider. When it is set, to any value, every request goes there. When it is not set and the proxy also has a key for Anthropic or Gemini, the path of each request decides: see [Several providers on one proxy](#several-providers-on-one-proxy). |
 | `DEFAULT_UPSTREAM_PROVIDER` | `openai` | The provider type (`openai`, `azure`, `anthropic` or `bedrock`) used when the request has no `X-Shield-Provider` header and is not sent to an Anthropic host with a model name that contains `claude`. |
 | `AWS_REGION` | `us-east-1` | Under `BEDROCK_AUTH=sigv4`, the AWS region a Bedrock request is signed for when its host name does not name one. `bedrock-runtime.<region>.amazonaws.com` names its region, so with that host this setting is not read. |
 | `BEDROCK_AUTH` | `api_key` | How a request to a Bedrock runtime host is authenticated. `api_key`: with a provider key (a Bedrock API key), as for any other provider. `sigv4`: signed with AWS Signature Version 4 using the proxy's own AWS credentials, so no Bedrock API key is configured. See [Bedrock with an AWS role](#bedrock-with-an-aws-role). |
@@ -168,6 +168,39 @@ At start-up the proxy checks the names in the `.env` files and `config.yaml` it 
 Behind a company HTTP proxy, set `HTTPS_PROXY` (or `HTTP_PROXY` for an `http://` provider address)
 where LLM-Shield-Proxy runs, and its calls to the provider go through it. Hosts listed in `NO_PROXY`
 are called directly, so list a local model server there.
+
+#### Several providers on one proxy
+
+One proxy can serve OpenAI, Anthropic and Gemini. Give it the key of each one and do not set `UPSTREAM_BASE_URL`:
+
+```bash
+OPENAI_API_KEY=sk-...
+ANTHROPIC_API_KEY=sk-ant-...
+GEMINI_API_KEY=...
+```
+
+Point every client at this proxy, as you would with one provider. The path that a client calls decides where its request goes:
+
+| Path | Provider |
+| :--- | :--- |
+| `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings` and the other paths that only OpenAI has | OpenAI |
+| `/v1/messages`, `/v1/messages/count_tokens`, `/v1/messages/batches` and the other paths that only Anthropic has | Anthropic |
+| `/v1beta/...`, `/v1/models/<model>:generateContent` and the other paths that only Gemini has | Gemini |
+| A path that more than one of them has, such as `/v1/models` or `/v1/files` | Anthropic when the request has an `anthropic-version` header, Gemini when it has an `x-goog-api-key` header, otherwise OpenAI. The Anthropic and Gemini SDKs send these headers. |
+
+- This is on when `UPSTREAM_BASE_URL` is not set and the proxy has `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, or `ANTHROPIC_LOGIN_PASSTHROUGH` is on. The start-up summary then has the line `Providers by route:`.
+- To turn it off, set `UPSTREAM_BASE_URL`, also to `https://api.openai.com`. The compose file, `.env.example` and the Terraform module of this repository set it. `AIR_GAPPED_MODE` turns it off too.
+- Each provider gets its own key only. `UPSTREAM_API_KEY` is a key for OpenAI here. `FALLBACK_BASE_URL` is used for OpenAI requests only.
+- A proxy key whose [role](policies.md) has its own `upstream_api_key` can use the OpenAI paths only. On another path it gets HTTP 403.
+- It does not work for providers that share OpenAI's paths, such as OpenRouter, Groq, Azure OpenAI, Ollama or a company gateway. They need `UPSTREAM_BASE_URL` and a proxy of their own.
+
+The proxy never guesses. It refuses a path that it cannot place, and a path whose provider it has no key for, with HTTP 400 and sends nothing:
+
+```json
+{"type": "error", "error": {"message": "/v1/messages is a path of Anthropic, and the proxy has no Anthropic key, so nothing was sent. Providers on: OpenAI, Gemini; off: Anthropic (ANTHROPIC_API_KEY is not set). Set ANTHROPIC_API_KEY on the proxy, or set UPSTREAM_BASE_URL to send every request to one address.", "type": "invalid_request_error", "code": "provider_key_missing"}}
+```
+
+For a path that it cannot place, `code` is `no_provider_for_path`. A common cause is a client base URL with `/v1` too many or too few: it ends in `/v1` for the OpenAI SDK and has no path for the Anthropic and Gemini SDKs. The audit record of a request names the rule that decided, in the field `route_rule`.
 
 `HOST`, `PORT`, `WORKERS`, `LOG_LEVEL` and the `TLS_*` settings are read by the
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
