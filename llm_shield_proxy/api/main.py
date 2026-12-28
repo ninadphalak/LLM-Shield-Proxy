@@ -119,7 +119,7 @@ from llm_shield_proxy.streaming.native_formats import (
     rehydrate_native_stream,
     restore_native_reply,
 )
-from llm_shield_proxy.streaming.provider_values import ROOT, Place, id_keys, is_provider_value, place_below, reply_place
+from llm_shield_proxy.streaming.provider_values import ROOT, Place, reply_place
 from llm_shield_proxy.streaming.reply_restore import ReplyTooDeep, check_reply_depth, restore_reply
 from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.streaming import (
@@ -3162,6 +3162,7 @@ async def _proxy_catch_all_internal(
                 vault,
                 bool(settings.ENABLE_RESPONSE_PII_REDACTION),
                 entities_detected > 0,
+                reply_place(path, is_post=False),
             )
         except RehydratedOutputTooLarge:
             logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
@@ -3405,8 +3406,8 @@ def _redact_model_originated_json_response(res_json: Any, vault: Any, place: Pla
     unscanned with `ENABLE_RESPONSE_PII_REDACTION` on.
 
     Runs before rehydration, the same order the SSE path uses; see
-    `redact_model_originated_tree` for the structural-key exception list. `place` says whether the
-    client called the embeddings or the images endpoint (`provider_values.reply_place`).
+    `redact_model_originated_tree` for the structural-key exception list. `place` is what the path
+    the client called says about the reply (`provider_values.reply_place`).
 
     Any JSON root is scanned: an array reply (Gemini without alt=sse) or a bare string
     used to be returned untouched.
@@ -3424,9 +3425,7 @@ def _v3_pair_is_authentic(node: Dict[str, Any], cipher: Any) -> bool:
     return cipher.decrypt(token, "") != "[CORRUPTED]" or cipher.decrypt(token, value) != "[CORRUPTED]"
 
 
-def _redact_v3_model_originated_tree(
-    node: Any, vault: Any, depth: int = 0, cipher: Any = None, place: Place = ROOT
-) -> Any:
+def _redact_v3_model_originated_tree(node: Any, vault: Any, depth: int = 0, cipher: Any = None) -> Any:
     """Response PII scan for the stateless (JSON-RPC) branch.
 
     Like `_redact_model_originated_json_response`, except that the AES-GCM siblings the
@@ -3443,7 +3442,6 @@ def _redact_v3_model_originated_tree(
         out: Dict[str, Any] = {}
         authentic_pair = _v3_pair_is_authentic(node, cipher)
         sealed = sealed_keys(node)
-        ids = id_keys(node, place)
         for key, value in node.items():
             if isinstance(key, str) and (key.startswith("_ctx_hash_") or key == "_shield_ctx"):
                 out[key] = value
@@ -3451,19 +3449,14 @@ def _redact_v3_model_originated_tree(
                 out[key] = None  # tokens that spell a value no scan can match one by one
             elif key in sealed and isinstance(value, str):
                 out[key] = value  # a signature or encrypted reasoning the provider verifies
-            elif is_provider_value(key, value, ids, place, vault):
-                out[key] = value  # an id the client sends back
             elif key == "_shield_val" and authentic_pair:
                 out[key] = value
             elif isinstance(value, (dict, list)):
-                out[key] = _redact_v3_model_originated_tree(
-                    value, vault, depth + 1, cipher, place_below(node, key, place)
-                )
+                out[key] = _redact_v3_model_originated_tree(value, vault, depth + 1, cipher)
             else:
-                # A one-key view keeps the structural-key exceptions (id, model, ...). It has no
-                # place: whether the provider made the value was decided above, from the whole object.
-                out[key] = redact_model_originated_tree({key: value}, vault, place=None)[key]
+                # A one-key view keeps the structural-key exceptions (id, model, ...).
+                out[key] = redact_model_originated_tree({key: value}, vault)[key]
         return out
     if isinstance(node, list):
-        return [_redact_v3_model_originated_tree(item, vault, depth + 1, cipher, place) for item in node]
+        return [_redact_v3_model_originated_tree(item, vault, depth + 1, cipher) for item in node]
     return redact_model_originated_tree(node, vault)

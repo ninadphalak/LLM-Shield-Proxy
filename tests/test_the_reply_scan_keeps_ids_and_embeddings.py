@@ -53,17 +53,50 @@ SAMPLES = (CALL, SERVER_CALL)
 
 INDEX = base64.b64encode(random.Random(5).randbytes(150)).decode()
 
-# One reply object for each place of an id, around the field's value.
+
+def _response(*items: Any) -> Dict[str, Any]:
+    return {"id": "resp_1", "object": "response", "output": list(items)}
+
+
+def _text(kind: str, **more: Any) -> Dict[str, Any]:
+    return {"type": kind, "text": "ok", **more}
+
+
+# One reply of a provider for each place of an id, around the id.
 FIELDS: Dict[str, Callable[[str], Any]] = {
-    "function_call.call_id": lambda v: {"output": [{"type": "function_call", "call_id": v}]},
-    "function_call_output.call_id": lambda v: {"data": [{"type": "function_call_output", "call_id": v}]},
-    "computer_call.call_id": lambda v: {"output": [{"type": "computer_call", "call_id": v}]},
+    "function_call.call_id": lambda v: _response({"type": "function_call", "call_id": v, "arguments": "{}"}),
+    "computer_call.call_id": lambda v: _response({"type": "computer_call", "call_id": v}),
+    "call_id of a compacted response": lambda v: {
+        "object": "response.compaction", "output": [{"type": "function_call", "call_id": v}]
+    },
+    "function_call_output.call_id": lambda v: {
+        "object": "list", "data": [{"type": "function_call_output", "call_id": v}], "has_more": False, "first_id": v, "last_id": v
+    },
+    "call_id of an event": lambda v: {
+        "type": "response.output_item.added", "output_index": 0, "item": {"type": "function_call", "call_id": v}
+    },
+    "call_id of the last event": lambda v: {
+        "type": "response.completed", "response": _response({"type": "function_call", "call_id": v})
+    },
     "item_id": lambda v: {"type": "response.output_text.done", "item_id": v, "text": "ok"},
-    "tool_call_id": lambda v: {"data": [{"role": "tool", "tool_call_id": v}]},
-    "tool_use_id": lambda v: {"content": [{"type": "web_search_tool_result", "tool_use_id": v}]},
-    "caller.tool_id": lambda v: {"caller": {"type": "code_execution_20250825", "tool_id": v}},
-    "encrypted_index": lambda v: {"citations": [{"type": "web_search_result_location", "encrypted_index": v}]},
-    "toolUse.toolUseId": lambda v: {"content": [{"toolUse": {"toolUseId": v, "name": "f"}}]},
+    "tool_call_id": lambda v: {"object": "list", "data": [{"role": "tool", "tool_call_id": v, "content": "ok"}]},
+    "tool_use_id": lambda v: {"type": "message", "content": [{"type": "web_search_tool_result", "tool_use_id": v}]},
+    "tool_use_id of an event": lambda v: {
+        "type": "content_block_start", "index": 0, "content_block": {"type": "mcp_tool_result", "tool_use_id": v}
+    },
+    "caller.tool_id": lambda v: {"type": "message", "content": [
+        {"type": "tool_use", "id": "toolu_1", "input": {}, "caller": {"type": "code_execution_20250825", "tool_id": v}}
+    ]},
+    "encrypted_index": lambda v: {"type": "message", "content": [
+        _text("text", citations=[{"type": "web_search_result_location", "encrypted_index": v}])
+    ]},
+    "code execution file": lambda v: {"type": "message", "content": [{
+        "type": "bash_code_execution_tool_result", "tool_use_id": v,
+        "content": {"type": "bash_code_execution_result", "content": [{"type": "bash_code_execution_output", "file_id": v}]},
+    }]},
+    "toolUse.toolUseId": lambda v: {
+        "output": {"message": {"role": "assistant", "content": [{"toolUse": {"toolUseId": v, "name": "f", "input": {}}}]}}
+    },
     "batch files": lambda v: {"object": "batch", "input_file_id": v, "output_file_id": v, "error_file_id": v},
     "fine-tuning files": lambda v: {
         "object": "fine_tuning.job", "training_file": v, "validation_file": v, "result_files": [v]
@@ -73,22 +106,28 @@ FIELDS: Dict[str, Callable[[str], Any]] = {
         "object": "thread.run.step", "thread_id": v, "assistant_id": v, "run_id": v,
         "step_details": {"type": "message_creation", "message_creation": {"message_id": v}},
     },
-    "thread message ids": lambda v: {
-        "object": "thread.message", "thread_id": v, "assistant_id": v, "run_id": v,
-        "attachments": [{"file_id": v}], "content": [{"type": "image_file", "image_file": {"file_id": v}}],
+    "thread message ids": lambda v: {"object": "list", "data": [{
+        "object": "thread.message", "thread_id": v, "assistant_id": v, "run_id": v, "attachments": [{"file_id": v}],
+        "content": [
+            {"type": "image_file", "image_file": {"file_id": v}},
+            {"type": "text", "text": {"value": "ok", "annotations": [
+                {"type": "file_citation", "file_citation": {"file_id": v}}, {"type": "file_path", "file_path": {"file_id": v}},
+            ]}},
+        ],
+    }]},
+    "thread message event": lambda v: {
+        "object": "thread.message.delta", "delta": {"content": [{"type": "image_file", "image_file": {"file_id": v}}]}
     },
-    "vector store files": lambda v: {"data": [{"object": "vector_store.file", "vector_store_id": v}]},
+    "vector store files": lambda v: {"object": "list", "data": [{"object": "vector_store.file", "vector_store_id": v}]},
     "vector store file batch": lambda v: {"object": "vector_store.file_batch", "vector_store_id": v},
     "page ends": lambda v: {"data": [], "has_more": True, "first_id": v, "last_id": v},
-    "file citation": lambda v: {"annotations": [{"type": "file_citation", "file_id": v}]},
-    "assistants citation": lambda v: {"annotations": [
-        {"type": "file_citation", "file_citation": {"file_id": v}}, {"type": "file_path", "file_path": {"file_id": v}},
-    ]},
-    "container file": lambda v: {"annotations": [{"type": "container_file_citation", "container_id": v, "file_id": v}]},
-    "file search result": lambda v: {"output": [{"type": "file_search_call", "results": [{"file_id": v, "score": 1}]}]},
-    "code execution file": lambda v: {"content": [
-        {"type": "code_execution_output", "file_id": v}, {"type": "bash_code_execution_output", "file_id": v},
-    ]},
+    "citations": lambda v: _response({"type": "message", "content": [_text("output_text", annotations=[
+        {"type": "file_citation", "file_id": v}, {"type": "container_file_citation", "container_id": v, "file_id": v},
+    ])]}),
+    "citation of an event": lambda v: {
+        "type": "response.output_text.annotation.added", "item_id": v, "annotation": {"type": "file_citation", "file_id": v}
+    },
+    "file search result": lambda v: _response({"type": "file_search_call", "results": [{"file_id": v, "score": 1}]}),
 }
 # The keys that hold JSON the model or a tool wrote, written out: a key taken from the code fails here.
 WRITTEN = (
@@ -99,6 +138,7 @@ WRITTEN = (
 DECODED: Dict[str, Callable[[Any], Any]] = {
     "root": lambda o: o,
     "content": lambda o: {"choices": [{"index": 0, "message": {"role": "assistant", "content": o}}]},
+    "content list": lambda o: {"choices": [{"index": 0, "message": {"role": "assistant", "content": [o]}}]},
     "result": lambda o: {"jsonrpc": "2.0", "id": 1, "result": o},
     "result.response": lambda o: {"success": True, "result": {"response": o}},
     "output": lambda o: {"id": "p", "status": "succeeded", "output": o},
@@ -136,6 +176,8 @@ WALKS: Dict[str, Callable[[Any], Any]] = {
     "streamed": _swept,
     "json-rpc": lambda reply: _redact_v3_model_originated_tree(reply, Vault()),
 }
+# A JSON-RPC reply carries an agent's or a tool's data: nothing in it is taken for a provider's id.
+kept = pytest.mark.parametrize("walk", [WALKS["whole"], WALKS["streamed"]], ids=["whole", "streamed"])
 
 
 def test_the_samples_look_like_keys_to_the_detectors():
@@ -143,7 +185,7 @@ def test_the_samples_look_like_keys_to_the_detectors():
 
 
 @fields
-@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS)
+@kept
 def test_a_provider_field_comes_back_as_sent(reply_with, walk):
     for sample in SAMPLES:
         reply = reply_with(sample)
@@ -178,7 +220,16 @@ def test_a_value_the_model_wrote_in_the_shape_of_a_provider_field_is_scanned(rep
 
 
 @fields
-@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS)
+@pytest.mark.parametrize("name", [name for name in DECODED if name != "root"])
+def test_a_random_key_the_model_wrote_in_that_shape_is_scanned(reply_with, name):
+    """No detector knows such a key by its look, so only the place tells it from an id. The reply
+    itself is told by the path: see `test_a_json_file_the_model_made_is_scanned`."""
+    for walk in WALKS.values():
+        assert CALL not in json.dumps(walk(DECODED[name](reply_with(CALL))))
+
+
+@fields
+@kept
 def test_an_id_with_a_uuid_comes_back_as_sent(reply_with, walk):
     """The digits of some UUIDs read as a phone number."""
     numbers = random.Random(2)
@@ -296,19 +347,34 @@ MADE_BY_THE_MODEL = {
     "picture": {"type": "image", "mimeType": "image/png", "data": EMAIL},
     "contacts": [{"type": "phone_call", "call_id": PHONE}],
     "turn": {"role": "tool", "tool_call_id": EMAIL},
+    "object": "batch",
+    "input_file_id": CALL,  # a random key: no detector knows it by its look
+    "has_more": True,
+    "first_id": CALL,
+    "data": [{"type": "phone_call", "call_id": CALL}],
+    "content": [{"type": "tool_result", "tool_use_id": CALL}],
 }
 
 
 def _assert_scanned(got: Any) -> None:
     text = json.dumps(got)
-    assert not [value for value in (EMAIL, KEY, PHONE) if value in text]
-    assert text.count("_REDACTED]") == 5
+    assert not [value for value in (EMAIL, KEY, PHONE, CALL) if value in text]
+    assert text.count("_REDACTED]") == 9
 
 
 @pytest.mark.parametrize("path", ["/v1/containers/cntr_1/files/cfile_1/content", "/v1/files/file-1/content"])
 def test_a_json_file_the_model_made_is_scanned(httpx_mock, vk, path):
     httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=MADE_BY_THE_MODEL)
     _assert_scanned(client.get(path, headers=vk).json())
+    _assert_scanned(json.loads(_restore_whole_reply(json.dumps(MADE_BY_THE_MODEL).encode(), Vault(), path) or b""))
+
+
+def test_a_call_that_is_the_reply_itself(httpx_mock, vk):
+    """One item of a conversation is the provider's. On any other path it is anybody's JSON."""
+    item = {"type": "function_call_output", "id": "fc_1", "call_id": CALL, "output": "ok"}
+    for path, is_kept in (("/v1/conversations/conv_1/items/fc_1", True), ("/v1/other/fc_1", False)):
+        httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=item)
+        assert (client.get(path, headers=vk).json() == item) is is_kept
 
 
 @pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
