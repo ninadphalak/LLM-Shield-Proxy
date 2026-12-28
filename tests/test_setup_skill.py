@@ -6,6 +6,7 @@ chart value or link that no longer exists must fail here first.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import yaml
 
 from llm_shield_proxy.cli import SUBCOMMANDS
 from llm_shield_proxy.core.config import Settings
+from tests.test_demo_and_redact_commands import _run
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL = REPO_ROOT / "skills" / "llm-shield-proxy-setup"
@@ -22,6 +24,8 @@ VALUES = yaml.safe_load((REPO_ROOT / "deploy/helm/llm-shield-proxy/values.yaml")
 FILES = sorted(SKILL.rglob("*.md"))
 KUBERNETES = SKILL / "references" / "run-kubernetes.md"
 AUDIT = SKILL / "references" / "audit-ready.md"
+TUNE = SKILL / "references" / "tune-detection.md"
+CUSTOM_RULES = DOCS / "features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md"
 
 # Names in capitals that are not settings of the proxy: values, a log event, other programs' variables.
 NOT_SETTINGS = {
@@ -33,9 +37,18 @@ NOT_SETTINGS = {
     "OPENAI_API_BASE",
     "LLM_SHIELD_PROXY_API_KEY",
     "SHIELD_CLIENT_KEY",
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    # Types of values, a masking mode and the names in the examples of custom patterns.
+    "SECRET_KEY",
+    "STRUCTURAL_TAG",
+    "EMAIL_1",
+    "CUSTOMER_ID",
+    "PROJECT_NAME",
 }
 # Results the leak check and audit-verify print, and other words in capitals that stand in backticks.
-NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID"}
+NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID", "PHONE", "SYNTHETIC", "SCRUB"}
 
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
@@ -93,12 +106,12 @@ def test_every_setting_exists(path: Path) -> None:
     assert not names - set(Settings.model_fields)
 
 
-@pytest.mark.parametrize("name, at_least", [("choose-settings.md", 10), ("audit-ready.md", 7)])
+@pytest.mark.parametrize("name, at_least", [("choose-settings.md", 16), ("audit-ready.md", 7), ("tune-detection.md", 3)])
 def test_the_defaults_in_the_tables_are_the_defaults(name: str, at_least: int) -> None:
     checked = 0
     for line in _text(SKILL / "references" / name).splitlines():
         row = re.search(r"\| `([A-Z][A-Z0-9_]+)`[^|]*\| (`[^`]+`|not set|empty) \|", line)
-        if row:
+        if row and row[1] not in NOT_SETTINGS_WORDS:
             default = Settings.model_fields[row[1]].default
             shown = {None: "not set", "": "empty", True: "`true`", False: "`false`"}
             expected = shown[default] if default in (None, "") or isinstance(default, bool) else f"`{default}`"
@@ -187,6 +200,79 @@ def test_the_user_id_of_the_container_is_the_one_named() -> None:
     user = re.search(r"^USER (\d+)$", _text(REPO_ROOT / "Dockerfile"), re.MULTILINE)
     assert user and int(user[1]) == VALUES["podSecurityContext"]["runAsUser"] == VALUES["podSecurityContext"]["fsGroup"]
     assert set(re.findall(r"\b1\d{4}\b", _text(AUDIT))) == {user[1]}
+
+
+def _custom_patterns(path: Path) -> dict[str, object]:
+    """The first example of a custom patterns file on the page."""
+    return yaml.safe_load(next(body for _, body in FENCE.findall(_text(path)) if body.startswith("custom_patterns:")))
+
+
+@pytest.mark.parametrize(
+    "path, text, found",
+    [
+        (TUNE, None, {"CUSTOMER_ID": 1, "PROJECT_NAME": 2}),
+        (
+            CUSTOM_RULES,
+            "Invoice BILL-ABC12345 is due for PROJECT-ZEUS-12.",
+            {"PROPRIETARY_BILLING_ID": 1, "INTERNAL_PROJECT_CODENAME": 1},
+        ),
+    ],
+    ids=["skill", "docs"],
+)
+def test_the_custom_pattern_examples_match_inside_a_sentence(
+    tmp_path: Path, path: Path, text: str | None, found: dict[str, int]
+) -> None:
+    example = _custom_patterns(path)
+    if text is None:  # The skill shows the command with its own sentence.
+        text = re.findall(r'^llm-shield-proxy redact "([^<"]+)"$', _text(path), re.MULTILINE)[0]
+    patterns = tmp_path / "patterns.yaml"
+    patterns.write_text(yaml.safe_dump(example), encoding="utf-8")
+    result = _run(tmp_path, ["redact", "--json", text], CUSTOM_REGEX_PATH=str(patterns))
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout)["found"] == found
+
+
+def test_the_patterns_file_is_mounted_where_the_setting_points() -> None:
+    section = _section(TUNE, "Their own ids, project names and client names")
+    blocks = [yaml.safe_load(body) for language, body in FENCE.findall(section) if language == "yaml"]
+    service = next(b for b in blocks if "services" in b)["services"]["llm-shield"]
+    chart = next(b for b in blocks if "extraEnv" in b)
+    assert service["volumes"] == [f"./custom_regex.yaml:{service['environment']['CUSTOM_REGEX_PATH']}:ro"]
+    assert not _missing_values(chart, VALUES)
+    (setting,), (mount,), (volume,) = chart["extraEnv"], chart["extraVolumeMounts"], chart["extraVolumes"]
+    assert setting == {"name": "CUSTOM_REGEX_PATH", "value": f"{mount['mountPath']}/custom_regex.yaml"}
+    assert mount["name"] == volume["name"] and f"configmap {volume['configMap']['name']} " in section
+    docker = next(body for _, body in FENCE.findall(section) if body.startswith("-v "))
+    assert re.search(r"custom_regex\.yaml:(\S+):ro", docker)[1] == re.search(r"CUSTOM_REGEX_PATH=(\S+)", docker)[1]
+
+
+def test_the_roles_example_is_accepted(tmp_path: Path) -> None:
+    section = _section(SKILL / "references" / "choose-settings.md", "Different rules for each team or application")
+    policies = tmp_path / "policies.yaml"
+    policies.write_text(FENCE.findall(section)[0][1], encoding="utf-8")
+    result = _run(tmp_path, ["check-policies", str(policies)])
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_the_first_question_routes_and_there_are_at_most_six() -> None:
+    section = _section(SKILL / "SKILL.md", "Step 2: ask what is left")
+    questions = re.split(r"^\d\. \*\*", section, flags=re.MULTILINE)[1:]
+    assert len(questions) <= 6 and "at most six short questions" in _text(DOCS / "for-agents.md")
+    assert questions[0].startswith("What is this for")
+    for target in (
+        "choose-settings.md#customer-or-patient-data",
+        "wire-clients.md#coding-agents",
+        "audit-ready.md",
+        "choose-settings.md#different-rules-for-each-team-or-application",
+        "tune-detection.md",
+    ):
+        assert f"(references/{target})" in questions[0], target
+
+
+def test_what_sends_more_to_the_provider_is_the_persons_decision() -> None:
+    section = " ".join(_section(TUNE, "A value was replaced that should have stayed").split())
+    assert section.startswith("**Each setting in this section sends more to the provider.")
+    assert "let the person decide" in section.split("| What should stay")[0]
 
 
 def test_the_gap_report_keeps_its_hard_rules() -> None:

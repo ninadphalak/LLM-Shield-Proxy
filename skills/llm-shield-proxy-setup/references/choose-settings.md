@@ -126,6 +126,8 @@ virtual_keys:
 - Each key must also be in `VALID_VIRTUAL_KEYS`. A key with no role gets HTTP 403, unless the file sets a
   `default_role`.
 - `POLICIES_FILE_PATH` is the path of the file. The default is `policies.yaml` in the folder where the proxy starts.
+  In a container, mount the file read-only and set the path, as with the
+  [patterns file](tune-detection.md#their-own-ids-project-names-and-client-names).
 - The person checks the file before the start with `llm-shield-proxy check-policies policies.yaml` (1.14.0 or
   later). It shows no key.
 - A role that turns a type off sends that type to the provider. Ask first.

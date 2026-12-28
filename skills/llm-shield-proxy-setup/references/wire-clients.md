@@ -90,7 +90,7 @@ With boto3, the client key goes in the variable `AWS_BEARER_TOKEN_BEDROCK`. The 
 HTTPS only, so the proxy needs [TLS](https://llmshieldproxy.com/docs/deployment#tlshttps-deployment) first:
 
 ```python
-client = boto3.client("bedrock-runtime", region_name="us-east-1", endpoint_url="https://<proxy>:8000")
+client = boto3.client("bedrock-runtime", region_name="<region>", endpoint_url="https://<proxy>:8000")
 ```
 
 For the proxy with an AWS role in place of a Bedrock key:

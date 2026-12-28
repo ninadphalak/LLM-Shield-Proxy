@@ -129,7 +129,7 @@ README, that still describe the old way.
 | `401`, `Invalid Proxy API Key` | The client's key is not in `VALID_VIRTUAL_KEYS`. Compare where both come from, not the values. |
 | `403`, `Unauthorized virtual key` | A policies file is in force and gives this key no role. See [different rules](choose-settings.md#different-rules-for-each-team-or-application). |
 | `413` | The request is over a size limit. The message names it: `MAX_PAYLOAD_SIZE_BYTES` for "payload exceeds", `PAYLOAD_MAX_SCAN_CHARS` for "more text than the proxy scans". Send less, or raise that setting. |
-| `400`, `Invalid JSON body` on a file upload | The proxy refuses form uploads, such as to `/v1/files`. Send the file inside the message. |
+| `400`, `Invalid JSON body` on a file upload | The proxy refuses form uploads, such as to `/v1/files`. Send the file inside the message. A PDF or Word file there is read only with `DOCUMENT_SCAN` on. |
 | `500`, `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
 | `Upstream provider answered HTTP 401` | The provider refused the provider key. The person checks it. |
 | `503` with `REDIS_URL` set | The proxy cannot reach Redis. |
