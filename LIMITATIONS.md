@@ -147,6 +147,11 @@ reports may add narrower constraints; none should imply a broader assurance than
 
   `REDACT_LOOKALIKES=true` replaces what 1.12.0 replaced. For a card with its groups joined
   in one of these other ways, that can be a part of the card or nothing.
+- Since 1.16.0, in request text, an IPv4 address right after `version`, `ver`, `v`, `release`, `firmware`,
+  `build`, `section`, `clause`, `chapter`, `figure` or `table` (with a space, `:`, `=` or `#` between, or
+  nothing) is sent as written, because it reads as a version or a section number. So are a dotted number
+  with more parts than an address and a port, 14 digits that read as a date and time from 1900 to 2099, and
+  a number in groups of 3, 7 and 7 digits; `REDACT_LOOKALIKES=true` replaces all of these.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written

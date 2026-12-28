@@ -29,7 +29,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import accumulate
-from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote
 
 import yaml
@@ -2889,15 +2889,89 @@ def _digits(value: str) -> str:
     return "".join(character for character in value if character.isdigit())
 
 
-def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
-    """`raw_spans` without lookalikes: ordinary numbers and the user and private host of a URL with
-    a port. Version and build numbers that look like an IP address or a phone are not covered, since
-    text that looks like one ("version 10.20.30.40", "2024.212555.1234") may hold a real one.
-    REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
+# The words after which a number in four parts is a version, or a place in a document, not an address.
+_WORDS_BEFORE_A_VERSION = (
+    "version", "ver", "v", "release", "firmware", "build",
+    "section", "clause", "chapter", "figure", "table",
+)
+_VERSION_BEFORE = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(_WORDS_BEFORE_A_VERSION) + r")(?:[:=#] ?| )?\Z", re.I)
+_VERSION_BEFORE_CHARS = max(map(len, _WORDS_BEFORE_A_VERSION)) + 3
+# More parts after the four. One number of two to five digits alone is a port, as tcpdump and BSD
+# netstat print it ("10.0.0.5.443"), and what stands before it is an address.
+_PARTS_AFTER = re.compile(r"\.[0-9](?![0-9]{1,4}(?![0-9]|\.[0-9]))")
+_PART_BEFORE = re.compile(r"[0-9]\.\Z")
+
+# A date and time from year to second, and an order number in groups of 3, 7 and 7 digits. No card is
+# written in these groups, and none of 14 digits starts with 19 or 20.
+_TIME_OR_ORDER = re.compile(
+    _ASCII_LEFT_BOUNDARY
+    + r"(?:(?:19|20)[0-9]{2}(-?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12][0-9]|3[01])[ -]?(?:[01][0-9]|2[0-3])(-?)[0-5][0-9]\2[0-5][0-9]"
+    r"|[0-9]{3}([ -])[0-9]{7}\3[0-9]{7})"
+    + _ASCII_RIGHT_BOUNDARY
+)
+
+
+def _part_of_a_version(text: str, span: _Span) -> bool:
+    """Whether an IPv4 shape is part of a longer dotted number ("1.3.6.1.2.1") or stands right after
+    a word that names a version or a place in a document ("version 4.18.2.1")."""
+    start, end, entity_type, matched = span
+    if entity_type != "IP_ADDRESS" or ":" in matched or not matched[0].isdigit():
+        return False
+    return (
+        _PARTS_AFTER.match(text, end) is not None
+        or _PART_BEFORE.search(text, max(0, start - 2), start) is not None
+        or _VERSION_BEFORE.search(text[max(0, start - _VERSION_BEFORE_CHARS) : start]) is not None
+    )
+
+
+def _without_versions_times_and_orders(text: str, raw_spans: List[_Span], zones: List[Tuple[int, int]]) -> List[_Span]:
+    """`raw_spans` without version numbers read as an IPv4 address, and without times and order
+    numbers read as a card, or in part as a phone ("114-3941689"). `zones` gets their places."""
+    spans = []
+    for span in raw_spans:
+        if _part_of_a_version(text, span):
+            zones.append(span[:2])
+        else:
+            spans.append(span)
+    numbers = [match.span() for match in _TIME_OR_ORDER.finditer(text)]
+    if numbers:
+        zones += numbers
+        ends = [end for _start, end in numbers]
+        spans = [cut for span in spans if (cut := _outside(text, span, numbers, ends)) is not None]
+    zones.sort()
+    return spans
+
+
+def _outside(text: str, span: _Span, numbers: List[Tuple[int, int]], ends: List[int]) -> Optional[_Span]:
+    """`span`, or None for a card or phone shape that takes in one of the `numbers` (a time, an order
+    number) and besides it only digits too few for a card or a phone. A card before it is cut there."""
+    start, end, entity_type, _matched = span
+    at = bisect.bisect_right(ends, start)
+    if entity_type not in ("CREDIT_CARD", "PHONE") or at == len(numbers) or numbers[at][0] >= end:
+        return span
+    first, last = numbers[at]
+    before, after = len(_digits(text[start:first])), len(_digits(text[last:end]))
+    if entity_type == "PHONE":
+        return None if before <= 3 and after <= 4 else span
+    if before >= _CARD_MIN_DIGITS:
+        return start, first, entity_type, text[start:first]
+    # Four digits after it can be the first group of a card, which _card_inside reads.
+    return None if after <= 3 else span
+
+
+def _without_lookalikes(
+    text: str, raw_spans: List[_Span], zones: Optional[List[Tuple[int, int]]] = None
+) -> List[_Span]:
+    """`raw_spans` without lookalikes: ordinary numbers, version numbers, times, and the user and
+    private host of a URL with a port. A build number that looks like a phone is not covered, since
+    text that looks like one ("2024.212555.1234") may hold a real one.
+    REDACT_LOOKALIKES=true keeps them, as earlier versions did. `zones` gets the places of the
+    versions, times and order numbers: a value next to one does not grow over it."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
 
     raw_spans = _phones_in_a_cell(text, raw_spans)
+    raw_spans = _without_versions_times_and_orders(text, raw_spans, [] if zones is None else zones)
     about = _WordsAbout(text)
     lookalikes = [_lookalike(text, span, about) for span in raw_spans]
     if not any(lookalikes):
@@ -3111,9 +3185,14 @@ def _merged(spans: List[_Span], repeats: Iterable[_Span], order: Callable[[_Span
 
 
 def _resolve_overlaps(
-    text: str, raw_spans: List[_Span], formats_of_1_8: bool, repeats: Iterable[_Span] = ()
+    text: str,
+    raw_spans: List[_Span],
+    formats_of_1_8: bool,
+    repeats: Iterable[_Span] = (),
+    zones: Sequence[Tuple[int, int]] = (),
 ) -> List[_Span]:
-    """The spans to replace, in text order, from every detection (see below) and the `repeats`."""
+    """The spans to replace, in text order, from every detection (see below) and the `repeats`.
+    None grows over one of the `zones`, which are sent as written."""
     # Resolve overlapping spans: the earliest start wins, then the longest span. A span
     # that overlaps a kept one used to be dropped whole, and the part of it past the
     # kept span reached the provider: an entropy token ending inside an email
@@ -3173,6 +3252,9 @@ def _resolve_overlaps(
             and _is_ipv6_address(_without_the_escape(matched_text))
         ):
             limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
+            zone = bisect.bisect_right(zones, end, key=lambda one: one[1])
+            if zone < len(zones):
+                limit = min(limit, max(end, zones[zone][0]))
             if formats_of_1_8:
                 grown = _extend_span_over_digit_run(text, end, limit)
             else:
@@ -4491,10 +4573,11 @@ class PIIEngine:
 
         # Request text only: a reply scan reads a held window of a stream, too short for the
         # key-word check, so replies are read as in 1.8.0, streamed or not.
+        zones: List[Tuple[int, int]] = []
         if metered and not formats_of_1_8:
             found = raw_spans
             raw_spans = _without_hashes_and_ids(text, raw_spans)
-            raw_spans = _without_lookalikes(text, raw_spans)
+            raw_spans = _without_lookalikes(text, raw_spans, zones)
             if left is not None and raw_spans is not found:
                 left += _left_as_written(text, found, raw_spans)
             if any(name == "PHONE" for name, _pattern in tier1_patterns):
@@ -4502,12 +4585,12 @@ class PIIEngine:
         disabled = choices.disabled if choices is not None else ()
         repeats = (lambda: iter(())) if formats_of_1_8 else _repeats(text, raw_spans, disabled)
         if choices is None:
-            return _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())
+            return _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats(), zones)
         # The operator's choices, in this one place. A type turned off leaves before the overlap
         # rule, so a detection of another type that overlaps it is kept whole.
         if choices.disabled:
             raw_spans = [span for span in raw_spans if span[2] not in choices.disabled]
-        spans = _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())
+        spans = _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats(), zones)
         if choices.allow:
             maybe = [span for span in spans if span[2] not in NEVER_ALLOWED_TYPES and _allows(choices.allow, span[3])]
             if maybe:

@@ -1051,7 +1051,9 @@ class Settings(BaseSettings):
             "port on a private host name ('postgres://app@db.internal:5432'), an ordinary "
             "number of 7 to 13 digits that is no US or Canadian phone number and starts with "
             "no trunk 0 ('1204500'), two groups of four digits, and a card-shaped number with "
-            "no issuer prefix that fails Luhn, each with no phone, SSN, tax or card word near it. False "
+            "no issuer prefix that fails Luhn, each with no phone, SSN, tax or card word near it; and a "
+            "version number in four parts, a date and time in digits, and an order number in groups "
+            "of 3, 7 and 7 digits. False "
             "(default) sends them unchanged in request text. True replaces them, as 1.12.0 "
             "did; set it where 'dddd dddd' is a local phone number (Hong Kong, Singapore)."
         ),
