@@ -1,6 +1,6 @@
 """The stub provider. It sends headers and body in one write.
 
-`../cell.py` sends them in two. The second packet waited about 40 ms for the
+`../cell.py` sent them in two when these runs were made. The second packet waited about 40 ms for the
 acknowledgement of the first one, on a lone request with one worker.
 
 Usage: stub.py PORT. Prints LEAK if a probe name reaches it.
