@@ -681,8 +681,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   the values under the id of the reply, for `SESSION_TTL_SECONDS`. A caller with the same key and the same
   role that names this id in `previous_response_id` can get them restored. Callers who send no key
   are not told apart, so nothing is kept for them. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off.
-- When the values of that earlier turn are not known (too old, another process without Redis, a restart),
-  its stand-ins are not restored. The reply has the header `X-Shield-Previous-Response: unknown`. The proxy
+- When the values of that earlier turn have expired, a request that names it is refused with HTTP 400
+  (`earlier_turn_expired`), unless `EXPIRED_TURN_POLICY=answer`. The proxy knows this from a hash that it keeps for
+  30 days (`EXPIRED_TURN_MARKER_SECONDS`). The hash says only that a reply id of this caller once had values.
+- When the proxy has neither the values nor that hash (another process without Redis, a restart without Redis, a
+  Redis that fails, a turn from before the proxy), the request is answered and stand-ins of that turn are not
+  restored. The reply has the header `X-Shield-Previous-Response: unknown`. The proxy
   cannot mark the stand-in in the text, because an invented value looks like any other value. In
   `STRUCTURAL_TAG` mode a tag of that turn can come back as a real value of the new turn, because the
   numbers of the tags start again.

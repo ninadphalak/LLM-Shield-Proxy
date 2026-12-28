@@ -38,7 +38,18 @@ the reply, and the next request that names this id gets them back, over any numb
 - **More than one process or replica:** set `REDIS_URL`. Without it only the process that handled the earlier turn
   knows its values, and a restart forgets them.
 - **For whom:** only for the same client key in the same role. It does not work for callers who send no key at all.
-- **When the earlier turn is not known:** the request is still answered. The reply has the header
+- **When the values of the earlier turn are gone:** the request is refused with `HTTP 400` and the error code
+  `earlier_turn_expired`. Nothing is sent to the provider, because the reply could show a made-up value as if it were
+  real. To go on, start a new conversation without `previous_response_id` and send the earlier text again. To allow
+  longer pauses, raise `SESSION_TTL_SECONDS`. With `EXPIRED_TURN_POLICY=answer` the request is answered as in the next
+  point.
+- **How the proxy knows that:** for a reply whose turn had values it also keeps a marker, for 30 days
+  (`EXPIRED_TURN_MARKER_SECONDS`). A marker is a hash of the reply's id, the caller's key fingerprint and its role. It holds no value
+  and no id in clear. The hash is keyed with `SHIELD_ENCRYPTION_KEY` when that is set. Markers are in Redis with
+  `REDIS_URL`, else in memory, at most 16,384 of them (about 4 MiB) in each process, oldest dropped first.
+- **When the earlier turn is not known at all:** the request is answered. This is so for a conversation that began before
+  you installed the proxy, and for a caller with another key. It is also so when the marker is lost: after a restart or in
+  another process without Redis, while Redis fails, or after the 30 days. The reply has the header
   `X-Shield-Previous-Response: unknown`, and the proxy logs a warning. The text of such a reply can be wrong where it
   repeats a value of an earlier turn:
   - In the default mode, `SYNTHETIC`, the stand-in stays. It looks like a real address or number.
@@ -50,11 +61,13 @@ the reply, and the next request that names this id gets them back, over any numb
 - **When Redis fails or takes over a second:** the earlier turn counts as not known, and the proxy logs a warning. It
   then does not ask Redis for these values for 10 seconds, so not every request waits.
 - **To turn it off:** set `KEEP_VALUES_FOR_NEXT_TURN` to `false`. Values kept before are then not used any more, and
-  expire on their own. Nothing is kept for a request with `"store": false`.
+  expire on their own. No marker is written or read either. Nothing is kept for a request with `"store": false`.
 
 A request with `X-Session-ID` uses its session instead. Send the header on every turn of a conversation or on none.
 Values of a turn without the header are not restored in a turn with it. That reply has
-`X-Shield-Previous-Response: unknown` too, for as long as the proxy still knows the turn without the header.
+`X-Shield-Previous-Response: unknown` too, for as long as the proxy still knows the turn without the header. After
+that the request is refused as above. Turns of a session leave no marker: when a session has expired, a request in it is
+answered without a header, and stand-ins of its earlier turns are not restored.
 
 This covers `previous_response_id` in the masking modes `SYNTHETIC` and `STRUCTURAL_TAG`. `STATELESS_CRYPTO` needs no
 stored values. Not covered are the `conversation` field, an `item_reference` in the input, a stored reply read again with
@@ -70,6 +83,8 @@ stored values. Not covered are the `conversation` field, an `item_reference` in 
 | `REDIS_URL` | The connection string for the Redis cluster. | [View in deployment.md](/docs/deployment) |
 | `SESSION_TTL_SECONDS` | Duration before the vault automatically evicts session data (default 3600). | [View in deployment.md](/docs/deployment) |
 | `KEEP_VALUES_FOR_NEXT_TURN` | Keeps the values of a Responses request without a session id for the next turn (default `true`). | [View in deployment.md](/docs/deployment) |
+| `EXPIRED_TURN_POLICY` | `refuse` (default) or `answer` a request that names a turn whose values are gone. | [View in deployment.md](/docs/deployment) |
+| `EXPIRED_TURN_MARKER_SECONDS` | How long the proxy remembers that a turn had values (default 2592000, 30 days). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Upgrading from 1.7.3:** 1.7.3 kept each session as one JSON document under `<virtual key id>:<session id>` and rewrote it after every new value. 1.8.0 still reads that document (and renews its TTL) but never writes it, so a session started on 1.7.3 keeps its placeholders. A 1.7.3 replica does not read the 1.8.0 hash: during a rolling upgrade, a reply that a 1.7.3 replica restores can show placeholders that a 1.8.0 replica minted. 1.7.3 replicas also keep their own race on concurrent requests in one session, so finish the rollout before relying on concurrent requests in one session. A placeholder that the two formats give to different values is restored by neither. Rolling back to 1.7.3 loses the values minted by 1.8.0 for open sessions (placeholders stay visible; nothing is restored to the wrong value).

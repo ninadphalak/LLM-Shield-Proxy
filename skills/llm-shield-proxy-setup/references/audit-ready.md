@@ -61,7 +61,8 @@ after the last use), so use TLS and a password: `rediss://:<password>@<host>:637
 `SHIELD_ENCRYPTION_KEY` does not encrypt these values.
 
 Values of an OpenAI Responses request without a session id are kept there too, for the same time, so that the next turn
-gets them back. Without Redis they are in the proxy's memory. A request with
+gets them back. Without Redis they are in the proxy's memory. A hash that such a reply had values stays for 30 days
+(`EXPIRED_TURN_MARKER_SECONDS`), without a value or an id in clear. A request with
 `"store": false` and no session id keeps nothing. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off for all requests
 without a session id. The values of requests with `X-Session-ID` are still kept, for as long as their session lasts.
 
