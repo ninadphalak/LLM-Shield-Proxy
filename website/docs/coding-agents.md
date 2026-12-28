@@ -29,6 +29,9 @@ export OPENAI_API_KEY=your-openai-key
 llm-shield-proxy agent codex
 ```
 
+If you signed in to Claude Code with a claude.ai account and have no API key, leave
+`ANTHROPIC_API_KEY` out. See [with a claude.ai login](#with-a-claudeai-login).
+
 Anything after the agent's name goes to the agent unchanged, so
 `llm-shield-proxy agent claude -p "explain this repo"` and
 `llm-shield-proxy agent codex exec "fix the failing test"` work as they do without the proxy.
@@ -91,13 +94,46 @@ would run, with the keys shortened, and starts nothing. `--upstream URL` sends t
 another provider or gateway; the proxy then sends `UPSTREAM_API_KEY` to it.
 
 Only the model requests go through the proxy. Other connections the agent makes itself, such as
-update checks, telemetry and MCP servers, go where they always did. A claude.ai login cannot be
-used: see [What does not work yet](#what-does-not-work-yet).
+update checks, telemetry and MCP servers, go where they always did.
 
 The command was run once by hand with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0
 (`codex exec`) against a local stand-in provider. Each request reached the stand-in with an e-mail
 address and an AWS key replaced, and the agent showed the reply. In CI a small script takes the
 agent's place.
+
+### With a claude.ai login
+
+```bash
+llm-shield-proxy agent claude
+```
+
+With no `ANTHROPIC_API_KEY` and no `UPSTREAM_API_KEY` set, Claude Code uses its own claude.ai login,
+and your plan's usage limits apply. If you are not signed in yet, Claude Code asks you to. One line at
+the start says that a claude.ai sign-in is needed. Your Anthropic account's terms apply to your use of your
+own sign-in.
+
+This does not work for a sign-in with a Claude Console account, which gives Claude Code an API key: set
+`ANTHROPIC_API_KEY` for that. Without it, the proxy answers `HTTP 400` and says so. In air-gapped mode the
+command needs an API key too.
+
+What changes for a run with a claude.ai login:
+
+- **The login goes to Anthropic only.** The proxy sends it to `https://api.anthropic.com`, in the
+  `Authorization` header Claude Code put it in, with the headers Anthropic needs next to it. It goes
+  with the two calls Claude Code makes for a prompt, `/v1/messages` and `/v1/messages/count_tokens`.
+  Another host, a failover included, never gets it. The proxy does not store it or write it to a log.
+- **The proxy still asks for a key.** The key made for the run is sent in `X-Shield-Virtual-Key`. The
+  proxy checks it and removes it, so another program that does not have it gets `HTTP 401` (unless you
+  turned on `OVERRIDE_CLIENT_AUTH` or `ENABLE_OPEN_BYOK_PASSTHROUGH`; it never gets your login).
+- **Prompts are scanned as with an API key.**
+- **Other Claude Code keys are not used.** `ANTHROPIC_AUTH_TOKEN`, and a key or an `apiKeyHelper` in
+  your Claude Code settings files, are left out for the run. If you pass your own `--settings`, what
+  your settings files say applies.
+
+`--upstream` with another address needs `UPSTREAM_API_KEY`.
+
+Tested with Claude Code 2.1.322 (`claude -p`) and an invented login, against a stand-in for
+`api.anthropic.com`. It was not run against Anthropic with a real login.
 
 ## Before you start
 
@@ -384,10 +420,10 @@ Other providers were not tested.
   unchanged. On the next turn the agent sends that thinking block back, and the proxy replaces
   the value. The provider then receives thinking text that differs from what it wrote. Whether
   the provider accepts that was not checked.
-- **A claude.ai login cannot pass through to `api.anthropic.com`.** The proxy moves a bearer
-  credential into `x-api-key`. Claude Code's documentation says a login token must reach
-  Anthropic in the `Authorization` header. Use an API key or a proxy key with
-  `VALID_VIRTUAL_KEYS`.
+- **A claude.ai login works with `llm-shield-proxy agent claude`, not with a proxy you start
+  yourself on its default settings.** That proxy needs an API key. The command turns on
+  [`ANTHROPIC_LOGIN_PASSTHROUGH`](deployment.md#security--authentication) for its run. A ChatGPT login
+  in Codex CLI is not used: give the command `OPENAI_API_KEY`.
 - **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
   `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
 - **Gemini file uploads are refused.** google-genai `files.upload`, a request to an upload path

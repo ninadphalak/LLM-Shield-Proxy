@@ -21,6 +21,16 @@ def is_anthropic_host(hostname: Optional[str]) -> bool:
     return host == "anthropic.com" or host.endswith(".anthropic.com")
 
 
+def is_anthropic_api(url: str) -> bool:
+    """`url` is on Anthropic's own API: https, that exact host, the usual port."""
+    parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and parsed.hostname == "api.anthropic.com" and port in (None, 443)
+
+
 def resolve_provider(
     headers: dict,
     payload: Optional[dict] = None,

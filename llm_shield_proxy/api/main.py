@@ -47,6 +47,8 @@ from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_em
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
     VIRTUAL_KEY_HEADER,
+    carries_claude_login,
+    no_usable_login_message,
     provider_key_header,
     put_provider_key,
 )
@@ -1277,20 +1279,29 @@ def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
     return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
 
 
-def _prepare_native_anthropic_headers(headers: Dict[str, Any], target_provider: Optional[str]) -> None:
+def _move_bearer_to_x_api_key(headers: Dict[str, Any]) -> None:
+    """Moves a bearer credential into `x-api-key`. A caller's own `x-api-key` stays when there is none."""
+    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+    if bearer:
+        headers["x-api-key"] = bearer
+    headers.pop("authorization", None)
+
+
+def _prepare_native_anthropic_headers(
+    headers: Dict[str, Any], target_provider: Optional[str], keep_bearer: bool = False
+) -> None:
     """Credential and version headers for a native Messages request bound for Anthropic.
 
     A bearer credential (the proxy's injected key, or a caller's own) moves into
     `x-api-key`, as on the converted route. The client's own `anthropic-version` is kept,
     since its body is written for that version; ANTHROPIC_API_VERSION fills in a missing one.
-    Any other provider's headers are left as they are.
+    Any other provider's headers are left as they are. `keep_bearer` is for a claude.ai login,
+    which Anthropic reads from `Authorization` only.
     """
     if target_provider != "anthropic":
         return
-    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-    if bearer:
-        headers["x-api-key"] = bearer
-    headers.pop("authorization", None)
+    if not keep_bearer:
+        _move_bearer_to_x_api_key(headers)
     if not headers.get("anthropic-version"):
         headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
 
@@ -2129,6 +2140,19 @@ async def _proxy_catch_all_internal(
             return _refusal_response(refusal)
         target_url = _upstream_target(upstream_base, path, raw_path)
 
+    # ANTHROPIC_LOGIN_PASSTHROUGH: the caller proved itself with a proxy key in
+    # X-Shield-Virtual-Key, and its own claude.ai login goes to Anthropic as it was sent. Any
+    # other destination, route or caller takes the branches below, which never forward it.
+    # `shield_key` matched a configured key by now, or its request has no Authorization left.
+    login_in_use = bool(
+        shield_key
+        and not client_chosen_host
+        and not role_upstream_key
+        and carries_claude_login(headers, target_url)
+        # A proxy key is never sent on, also when it stands where the login should be.
+        and not match_configured_key(headers["authorization"].removeprefix("Bearer ").strip(), valid_keys)
+    )
+
     # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
     # operator's Bedrock runtime host, is signed with the proxy's AWS credentials as it goes
     # out (see bedrock_sigv4), so no provider key is added and the client's key is removed.
@@ -2137,6 +2161,9 @@ async def _proxy_catch_all_internal(
     if aws_sign and bedrock_sigv4.signs_for(upstream_host, urlparse(upstream_base).scheme):
         for credential_header in KEY_HEADERS:
             headers.pop(credential_header, None)
+    elif login_in_use:
+        for key_name in KEY_HEADERS[1:]:
+            headers.pop(key_name, None)
     # Centralized Virtual Key Swapping
     elif is_virtual_key:
         parsed_url = urlparse(upstream_base)
@@ -2163,6 +2190,17 @@ async def _proxy_catch_all_internal(
                             "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
                             "it. Leave X-Shield-Virtual-Key out to use your own provider key."
                         ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+        elif shield_key and settings.ANTHROPIC_LOGIN_PASSTHROUGH:
+            # 400, not 500: Claude Code retries a 500 for minutes before it shows the message.
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": no_usable_login_message(headers, PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY")),
                         "type": "invalid_request_error",
                     }
                 },
@@ -2456,14 +2494,12 @@ async def _proxy_catch_all_internal(
                         # Move a bearer credential into x-api-key. An Anthropic SDK caller sends
                         # x-api-key and no Authorization; overwriting it unconditionally replaced
                         # the caller's own key with "" and every such request answered 401.
-                        bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-                        if bearer:
-                            headers["x-api-key"] = bearer
-                        headers.pop("authorization", None)
+                        if not login_in_use:
+                            _move_bearer_to_x_api_key(headers)
                     else:
                         # A native Messages call keeps its body, path and reply shape; only the
                         # credential and version headers are made right for Anthropic.
-                        _prepare_native_anthropic_headers(headers, target_provider)
+                        _prepare_native_anthropic_headers(headers, target_provider, keep_bearer=login_in_use)
                         redacted_bytes = jsonio.dumps(redacted_payload)
             except ToolConversionError as e:
                 # A tool call or tool message the conversion cannot carry faithfully. The

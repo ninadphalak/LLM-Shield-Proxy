@@ -17,6 +17,9 @@ What it guarantees:
   `--settings`, which wins over the user's own settings files, and any `CLAUDE_CODE_USE_*`
   provider switch (Bedrock, Vertex, Foundry) is cleared. Codex gets a model provider of its
   own, given on the command line with `-c`, so a ChatGPT login is not used.
+* With no API key set, Claude Code uses its own claude.ai login. The proxy sends that login to
+  https://api.anthropic.com only, in the header Claude Code put it in, and the key of this run
+  travels in `X-Shield-Virtual-Key`, which the proxy checks and removes.
 * The agent's environment holds none of the proxy's settings: no provider key, no encryption
   key, no session store or other service address, no file path. The agent runs shell
   commands, and those get its environment. The agent still runs as this user.
@@ -46,9 +49,10 @@ import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
+from llm_shield_proxy.adapters.provider_factory import is_anthropic_api
 from llm_shield_proxy.core.config import Settings
 
 EXIT_COULD_NOT_RUN = 2
@@ -63,6 +67,12 @@ CODEX_PROVIDER_ID = "llm_shield_proxy"
 # The environment variable Codex reads the client key from (the provider's env_key).
 CODEX_KEY_VARIABLE = "LLM_SHIELD_PROXY_KEY"
 SESSION_HEADER = "X-Session-ID"
+# Carries the client key when Claude Code's own login takes the Authorization header.
+CLIENT_KEY_HEADER = "X-Shield-Virtual-Key"
+LOGIN_NOTE = (
+    "No ANTHROPIC_API_KEY is set, so Claude Code must be signed in with a claude.ai account. "
+    "A Claude Console account needs ANTHROPIC_API_KEY."
+)
 
 # The proxy's settings with a name other programs use too. Each holds no key, address or path,
 # so the agent keeps them for the project it works on.
@@ -127,7 +137,7 @@ class LaunchPlan:
     proxy_env: Dict[str, str]
     agent_env: Dict[str, str]
     agent_argv: List[str]
-    claude_settings: Optional[Dict[str, Dict[str, str]]] = None
+    claude_settings: Optional[Dict[str, Any]] = None
     notes: List[str] = field(default_factory=list)
     removed: List[str] = field(default_factory=list)  # names set here that the agent does not get
 
@@ -184,19 +194,35 @@ def _provider_key_name(upstream: str) -> str:
     return PROVIDER_KEY_FOR_HOST.get(host, "UPSTREAM_API_KEY")
 
 
+def _is_on(name: str, environ: Mapping[str, str]) -> bool:
+    return str(environ.get(name, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _has_provider_key(upstream: str, environ: Mapping[str, str]) -> bool:
+    if environ.get(_provider_key_name(upstream)) or environ.get("UPSTREAM_API_KEY"):
+        return True
+    return _is_on("ENABLE_VAULT_SECRETS", environ)
+
+
+def uses_own_login(agent: str, upstream: str, environ: Mapping[str, str]) -> bool:
+    """Claude Code signs in by itself: the proxy has no provider key and sends to Anthropic."""
+    return (
+        agent == "claude"
+        and is_anthropic_api(upstream)
+        and urlsplit(upstream).path in ("", "/", "/v1")
+        and not _is_on("AIR_GAPPED_MODE", environ)
+        and not _has_provider_key(upstream, environ)
+    )
+
+
 def provider_key_problem(agent: str, upstream: str, environ: Mapping[str, str]) -> Optional[str]:
-    """What to set when the proxy would have no provider key for `upstream`; None when it has one."""
+    """What to set when the proxy would have no provider key for `upstream`; None when it needs none."""
+    if _has_provider_key(upstream, environ) or uses_own_login(agent, upstream, environ):
+        return None
     key_name = _provider_key_name(upstream)
-    if environ.get(key_name) or environ.get("UPSTREAM_API_KEY"):
-        return None
-    if str(environ.get("ENABLE_VAULT_SECRETS", "")).strip().lower() in ("1", "true", "yes", "on"):
-        return None
     hint = ""
-    if agent == "claude" and key_name == "ANTHROPIC_API_KEY":
-        hint = (
-            " A claude.ai login cannot pass through the proxy: Claude Code needs it in a header "
-            "the proxy replaces. Use an API key from the Claude Console."
-        )
+    if agent == "claude":
+        hint = " A claude.ai login is used with https://api.anthropic.com only, not in air-gapped mode."
     return f"Set {key_name} to your provider key for {upstream}.{hint}"
 
 
@@ -293,11 +319,18 @@ def build_plan(
     proxy_env.setdefault("SYNTAX_HASHES", "keep")
     proxy_env.setdefault("SCAN_CACHE_ENABLED", "true")
 
+    own_login = uses_own_login(agent, upstream_url, environ)
+    if own_login:
+        proxy_env["ANTHROPIC_LOGIN_PASSTHROUGH"] = "true"
+        for name in [name for name in proxy_env if name.upper().startswith("CLAUDE_CODE_OAUTH_")]:
+            del proxy_env[name]
+        notes.append(LOGIN_NOTE)
+
     removed = _kept_from_agent(environ)
     agent_env = {name: value for name, value in environ.items() if name not in removed}
     _with_local_no_proxy(agent_env)
     argv: List[str] = [agent_command or spec.command]
-    claude_settings: Optional[Dict[str, Dict[str, str]]] = None
+    claude_settings: Optional[Dict[str, Any]] = None
 
     if agent == "claude":
         switches = sorted({*CLAUDE_PROVIDER_SWITCHES, *(n for n in environ if n.startswith("CLAUDE_CODE_USE_"))})
@@ -310,6 +343,10 @@ def build_plan(
             "ANTHROPIC_AUTH_TOKEN": client_key,
             "ANTHROPIC_CUSTOM_HEADERS": f"{SESSION_HEADER}: {session_id}",
         }
+        if own_login:
+            # Empty counts as unset, and wins over a key in the person's own settings files.
+            settings_env.update(dict.fromkeys(("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"), ""))
+            settings_env["ANTHROPIC_CUSTOM_HEADERS"] += f"\n{CLIENT_KEY_HEADER}: {client_key}"
         settings_env.update({name: "" for name in switches})
         agent_env.update({k: v for k, v in settings_env.items() if v})
         if "--settings" in agent_args or any(a.startswith("--settings=") for a in agent_args):
@@ -319,6 +356,8 @@ def build_plan(
             )
         else:
             claude_settings = {"env": settings_env}
+            if own_login:
+                claude_settings["apiKeyHelper"] = ""  # it would go before the login
         argv += list(agent_args)
     else:
         agent_env[CODEX_KEY_VARIABLE] = client_key
@@ -471,9 +510,9 @@ def describe(plan: LaunchPlan, settings_path: Optional[str] = None) -> str:
         "Removed from the agent's environment: " + (", ".join(plan.removed) or "(none was set)"),
     ]
     if plan.claude_settings is not None:
-        env = dict(plan.claude_settings["env"])
-        env["ANTHROPIC_AUTH_TOKEN"] = _mask(plan.client_key)
-        lines.append("Claude Code settings: " + json.dumps({"env": env}))
+        masked = _mask(plan.client_key)
+        env = {name: value.replace(plan.client_key, masked) for name, value in plan.claude_settings["env"].items()}
+        lines.append("Claude Code settings: " + json.dumps({**plan.claude_settings, "env": env}))
     lines += [f"Note:     {note}" for note in plan.notes]
     return "\n".join(lines)
 
@@ -561,7 +600,8 @@ def build_agent_parser() -> argparse.ArgumentParser:
         description=(
             "Start the proxy on 127.0.0.1 and run Claude Code or Codex CLI through it, in this "
             "terminal. The proxy stops when the agent exits. Put the provider key in "
-            "ANTHROPIC_API_KEY (claude) or OPENAI_API_KEY (codex). Arguments after the agent's "
+            "ANTHROPIC_API_KEY (claude) or OPENAI_API_KEY (codex). Without a key, Claude Code uses "
+            "its own claude.ai login. Arguments after the agent's "
             "name go to the agent."
         ),
         epilog=(
