@@ -125,7 +125,7 @@ A: Yes. You can supply any compatible ONNX model and tokenizer via `ONNX_MODEL_P
 A: Yes, adding a neural network introduces model and hardware-dependent inference latency. You should benchmark the exact ONNX file under your expected payload concurrency to establish realistic p95/p99 latency Service Level Objectives (SLOs).
 
 ## Practical Effect
-Tier 3 provides semantic understanding, allowing the proxy to differentiate between a person's name and a brand name based on sentence structure. Operators must carefully select, quantize, and validate the model to balance accuracy and performance.
+Tier 3 finds names from the words around them, which fixed patterns cannot do. Names of companies and places can be replaced too, as if they were names of people. Operators must carefully select, quantize, and validate the model to balance accuracy and performance.
 
 ## Related Tests
 Tests: [`tests/test_tier3_onnx_ner.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_tier3_onnx_ner.py) (the real model) and [`tests/test_name_model_reads_the_whole_text.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_name_model_reads_the_whole_text.py).

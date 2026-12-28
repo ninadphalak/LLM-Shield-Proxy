@@ -56,6 +56,8 @@ The `Profile:` line at start-up names the profile, the settings it changed and t
 
 Before you choose `strict`:
 
+- With reply scanning on, pictures and sound inside chat, Responses and Gemini replies can still be changed;
+  leave reply scanning off for those (`ENABLE_RESPONSE_PII_REDACTION=false`).
 - It refuses ordinary pictures sent as Ollama `images` or as Bedrock Converse images, when the base64 text is
   longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (8192 characters). If you send such pictures, set
   `UNMAPPED_BLOB_POLICY=warn` beside `strict`. See
@@ -354,7 +356,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `ENABLE_SYNTHETIC_SWAPPING` | `True` | Replace detected entities with format-preserving synthetic data. |
 | `PHONE_STAND_IN_KEEPS_PREFIX` | `False` | Which digits of a phone number stay in its synthetic stand-in. Off: none. The stand-in is written like the number, with every digit drawn, the country code too. On: the country code stays, and outside the US and Canada also the `0` before a national number and one national digit. The provider then sees the country and often whether it is a mobile number; for `+33 1`, `+81 3`, `+61 2` and `+353 1` it sees the whole area code. Read for new values only: a session keeps the stand-ins it has. Settable per role in `policies.yaml`; no request header sets it. |
 | `SHIELD_DEFAULT_MASKING_MODE` | `SYNTHETIC` | The default masking strategy (`SYNTHETIC`, `STRUCTURAL_TAG`, `SCRUB`, `HMAC`, `STATELESS_CRYPTO`), in any case. Any other word stops the start. `HMAC` needs `SHIELD_WATERMARK_SECRET` and `STATELESS_CRYPTO` needs `SHIELD_ENCRYPTION_KEY`: without it the proxy does not start. |
-| `ENABLE_RESPONSE_PII_REDACTION` | `False` | Redact personal data in the reply that no stand-in of the session stands for, before the reply reaches the client: values the model produced itself. A value the proxy replaced in the request is restored, not redacted. An ordinary number or a hash that this request sent unchanged (`REDACT_LOOKALIKES`, `SYNTAX_HASHES`) stays when the reply repeats it as written: `Order 857436502`. The same number is redacted when it is not in the text of this request, for example when only an earlier turn held it and the client does not send that turn again. In JSON text, such as tool-call arguments, a marker in the place of a number is written as a JSON string (`{"order_id": "[PHONE_REDACTED]"}`). Off by default because a value the model rephrases rather than quotes is redacted and not restored. Sealed reasoning fields (a thinking `signature`, `redacted_thinking` `data`, Responses `encrypted_content`, Gemini `thoughtSignature`, encrypted `reasoning_details`) are never rewritten, so a client can replay the turn; before 1.8.0 they could be. The request path is redacted either way. The benchmark's response-split profile finds no leak only with this on. Its full pass also asks that every value comes back to the caller, and for that it needs `SYSTEM_PROMPT_VALUES=restore` and `TOOL_DESCRIPTION_VALUES=restore` as well. Read what those two expose before you set them. With it on, a streamed reply carries no `logprobs`, and a whole reply loses them where its text was changed, because they repeat the text token by token. `SHIELD_FAILURE_MODE` says what happens when the scan fails. |
+| `ENABLE_RESPONSE_PII_REDACTION` | `False` | Redact personal data in the reply that no stand-in of the session stands for, before the reply reaches the client: values the model produced itself. A value the proxy replaced in the request is restored, not redacted. An ordinary number or a hash that this request sent unchanged (`REDACT_LOOKALIKES`, `SYNTAX_HASHES`) stays when the reply repeats it as written: `Order 857436502`. The same number is redacted when it is not in the text of this request, for example when only an earlier turn held it and the client does not send that turn again. In JSON text, such as tool-call arguments, a marker in the place of a number is written as a JSON string (`{"order_id": "[PHONE_REDACTED]"}`). Off by default because a value the model rephrases rather than quotes is redacted and not restored. Sealed reasoning fields (a thinking `signature`, `redacted_thinking` `data`, Responses `encrypted_content`, Gemini `thoughtSignature`, encrypted `reasoning_details`) are never rewritten, so a client can replay the turn; before 1.8.0 they could be. The request path is redacted either way. The benchmark's response-split profile finds no leak only with this on. Its full pass also asks that every value comes back to the caller, and for that it needs `SYSTEM_PROMPT_VALUES=restore` and `TOOL_DESCRIPTION_VALUES=restore` as well. Read what those two expose before you set them. With it on, a streamed reply carries no `logprobs`, and a whole reply loses them where its text was changed, because they repeat the text token by token. With reply scanning on, pictures and sound inside chat, Responses and Gemini replies can still be changed; leave reply scanning off for those. `SHIELD_FAILURE_MODE` says what happens when the scan fails. |
 | `RESPONSE_PII_SCAN_WINDOW` | `64` | Characters held back at the end of each chunk of a streamed reply when `ENABLE_RESPONSE_PII_REDACTION` is on, so a value cannot be split across two chunks and escape the scan. From 16 to 4096. |
 | `RELAY_UPSTREAM_ERROR_MESSAGES` | `True` | When the provider answers 4xx or 5xx, the client gets the provider's reason (`Upstream provider answered HTTP 401: Incorrect API key provided: [REDACTED] ...`) with every credential the proxy sent removed, the text scrubbed one-way by the PII engine and cut at 512 characters, plus the provider's `type` and `code` under `error.upstream`. Every other member of the provider's error body (OpenRouter's `error.metadata`, Google's `error.details`, Anthropic's `request_id`) comes back in the provider's own place, with the same credentials and personal data removed. Placeholders the provider quotes from the request are not restored in an error, and an id that looks like a key or a phone number is redacted. The members `id`, `object`, `model`, `role`, `type`, `finish_reason`, `index` and `created` are not scanned for personal data, as in a normal reply. Neither are the names of members, numbers, sealed values (`encrypted_content`, `thoughtSignature`) and OpenRouter's `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. If the scan fails, the added members are left out. A body over 64 KiB comes back as the message only. Off, the error body holds only the status and `Failed to communicate with upstream provider.` The provider's rate-limit headers are still passed on unless `HIDE_UPSTREAM_RATE_LIMIT_HEADERS` is on. |
 | `UPSTREAM_ERROR_GENERIC_TYPE` | `False` | Off, a relayed provider error keeps the provider's own `type`, `code` and `param` (scrubbed like the message) in their places in the error body, so an SDK can tell `rate_limit_exceeded` from `insufficient_quota`. `error.upstream` is still there. On, `type` is `upstream_error` and `code` is the HTTP status, as in 1.8.0. The provider's other members are left out. |
@@ -440,7 +442,7 @@ settings against each other rather than as an end-to-end latency figure.
 | `GUARD_STREAM_RATE_LIMIT_BURST` | unset | Burst size of that bucket. Unset means ten times `RATE_LIMIT_BURST`. |
 | `MAX_RETRIES` | `3` | Maximum retries of the same provider. Retried: a connection error, a connect timeout, and a provider 408 or 5xx other than 529. A call that was sent and then passed `HTTP_TIMEOUT_SECONDS` or `UPSTREAM_ATTEMPT_TIMEOUT_SECONDS` is not sent to the same provider again, because the provider may still be working on it and bill each one: the client gets the timeout error, after a configured `FALLBACK_BASE_URL` is tried. A 408 or 5xx is not retried when the provider sends `x-should-retry: false`; with `retry-after-ms` or `retry-after` each wait is at least that long, and a value over 10 seconds ends the retries: the client gets the reply, after a configured `FALLBACK_BASE_URL` is tried. Each wait is then at most 10 seconds, so with the default `MAX_RETRIES` a request can wait up to 30 seconds per provider, and up to 60 seconds when `FALLBACK_BASE_URL` is set. Not retried: any other 4xx (such as 400, 404, 409, 415 or 422), which goes back to the client at once with the provider's status, body and retry headers. A 3xx is not retried either: the proxy does not follow redirects. A provider 429 or 529 is not retried unless `RETRY_ON_RATE_LIMIT` is on. A configured `FALLBACK_BASE_URL` is still tried after a 4xx other than 400, 401 or 403. The same retry rules apply to the calls to `FALLBACK_BASE_URL`: it is called again after a 5xx of its own, but not after its own timeout. |
 | `RETRY_ON_RATE_LIMIT` | `False` | Off, a provider 429 or 529 goes straight back to the client with the provider's retry headers, and the client's own backoff decides when to try again. A configured `FALLBACK_BASE_URL` is still tried, as before. On, the proxy retries the same provider up to `MAX_RETRIES` times, as in 1.8.0, and each wait is at least the provider's `retry-after-ms` or `retry-after`. A `retry-after` over 60 seconds ends the retries and the client gets the reply. |
-| `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. With `AIR_GAPPED_MODE` on it is used only when it has the scheme, host and port of `EGRESS_GATEWAY_URL`. |
+| `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. The request is not converted for it, so it must take the same API format as the first provider. With `AIR_GAPPED_MODE` on it is used only when it has the scheme, host and port of `EGRESS_GATEWAY_URL`. |
 | `ENABLE_RETRY_FAILOVER` | `True` | On, a provider call is retried up to `MAX_RETRIES` times and may fail over to `FALLBACK_BASE_URL`. Off, there is no retry and no failover. |
 
 ### Time and size limits
@@ -547,7 +549,9 @@ BEDROCK_AUTH=sigv4
 VALID_VIRTUAL_KEYS=vk-team-a
 ```
 
-Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenAI-compatible `/openai/v1/chat/completions`, or the native `/model/<model-id>/converse` and `/model/<model-id>/invoke` routes and their streaming forms.
+Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenAI-compatible `/openai/v1/chat/completions`, whole or streamed, or the native `/model/<model-id>/converse` and `/model/<model-id>/invoke` routes.
+
+The proxy does not support Bedrock's native streaming routes, `converse-stream` and `invoke-with-response-stream` (`converse_stream` and `invoke_model_with_response_stream` in boto3). An AWS SDK cannot read those replies after they pass the proxy. For a streamed reply, use `/openai/v1/chat/completions`.
 
 - The request is signed after redaction, so the signature covers the body Bedrock receives. Each retry is signed again.
 - The client's key is removed. No provider key is added.
@@ -557,7 +561,7 @@ Clients call the proxy with their virtual key, on Bedrock's own paths: the OpenA
 - When the proxy has no AWS credentials, the request is not sent and the client gets HTTP 503 with the reason. After a lookup finds none, the proxy waits 30 seconds before it looks again.
 - Every request is signed with the proxy's one AWS identity. A role's own `upstream_api_key` in `policies.yaml` is not used for a signed host, so roles cannot be split across AWS accounts this way. Use one proxy per account.
 - The proxy sends the model ID's `:` as `%3A` and keeps an encoded `/` encoded, as the AWS SDKs do. So an inference profile or provisioned throughput ARN works as a model ID when the client sends its `/` as `%2F` (the AWS SDKs do).
-- The role needs permission to call the models it serves. The native routes use `bedrock:InvokeModel` and, for streams, `bedrock:InvokeModelWithResponseStream`. Check Bedrock's IAM documentation for the routes you use.
+- The role needs permission to call the models it serves. The native routes above use `bedrock:InvokeModel`. A streamed reply can also need `bedrock:InvokeModelWithResponseStream`. Check Bedrock's IAM documentation for the routes you use.
 - Signing needs `botocore`. The container image has it. With pip, install `llm-shield-proxy[aws]`. Without it, the proxy does not start with `BEDROCK_AUTH=sigv4`.
 - The Envoy `ext_proc` listener does not sign: Envoy sends the request itself. Use Envoy's own AWS request signing filter there.
 
@@ -574,6 +578,8 @@ In production, run the proxy behind TLS. You can terminate TLS directly at the p
 llm-shield-proxy --tls-cert-file /etc/ssl/certs/server.crt --tls-key-file /etc/ssl/private/server.key
 ```
 
+Set both. HTTPS needs the certificate and the key.
+
 ### Docker Compose Example
 ```yaml
 services:
@@ -589,7 +595,13 @@ services:
       - TLS_KEY_FILE=/certs/server.key
     volumes:
       - ./certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
 ```
+
+The health check of the image uses HTTP. Without the `healthcheck` above, a container that serves HTTPS is
+marked unhealthy. The probes of the Helm chart use HTTP too, so with the chart end TLS at your Ingress or
+Gateway, not in the pod.
 
 ## Kubernetes (Helm)
 

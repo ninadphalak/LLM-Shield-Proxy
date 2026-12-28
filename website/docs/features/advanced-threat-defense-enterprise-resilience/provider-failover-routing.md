@@ -39,7 +39,7 @@ flowchart LR
 ## FAQ
 
 **Q: Can I use this to failover between different providers, like OpenAI to Anthropic?**
-A: The proxy includes an Anthropic adapter for supported OpenAI-style fields. However, you must carefully validate tool schemas, error mapping, and model-name resolution before relying on it as a cross-provider fallback.
+A: Only when the fallback takes the same API format. A failover sends the body made for the first provider again, to the path that the client called, and does not convert it for the fallback. A request in the OpenAI format reaches an Anthropic fallback in the OpenAI format. A request that was [converted for Anthropic](../ultra-low-latency-streaming-traffic-engineering/anthropic-adapter-implementation.md) reaches an OpenAI fallback in the Anthropic format. Choose a fallback that takes the format and the model names of the first provider.
 
 **Q: How do I test that this works in production?**
 A: In a non-production environment, route the primary path to a deliberately failing endpoint and verify that the configured failure class triggers the fallback.

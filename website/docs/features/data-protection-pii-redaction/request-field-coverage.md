@@ -919,7 +919,7 @@ detection in it is written as `[key]`.
 
 ## Limitations
 
-- Only text is redacted. Images, audio and other binary parts pass through untouched.
+- Only text is redacted. Images, audio and other binary parts of a request pass through untouched.
 - Deep walking can be disabled with `ENABLE_DEEP_PAYLOAD_REDACTION=false`, which
   lets unrecognised fields reach the provider unredacted. Message text of every shape
   listed above, tool definitions in `tools`, `functions` and Bedrock Converse `toolConfig`, Cohere v1
