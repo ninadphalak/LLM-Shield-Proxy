@@ -308,7 +308,7 @@ def run_presidio(records: Sequence[corpus.Record]) -> Dict[str, Any]:
     findings, median_ms = _timed(records, detect)
     return {
         "tool": "presidio",
-        "name": "Microsoft Presidio Analyzer",
+        "name": "Presidio Analyzer",
         "version": version("presidio-analyzer"),
         "configuration": f"AnalyzerEngine() with its default recognizers and spaCy {version('spacy')} "
         "en_core_web_lg, English. Two readings of the same run: every finding (the engine's "
@@ -509,7 +509,7 @@ def render_page(results: List[Dict[str, Any]]) -> str:
     w("")
     w(
         "This page shows how often LLM-Shield-Proxy finds each kind of personal data and secret, and how "
-        "often what it finds is real. The same labeled test set was run through Microsoft Presidio and "
+        "often what it finds is real. The same labeled test set was run through Presidio and "
         "LLM Guard, so you can compare. Where another tool does better, the table says so."
     )
     w("")
