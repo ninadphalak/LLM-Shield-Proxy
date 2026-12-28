@@ -23,16 +23,8 @@ logger = logging.getLogger(__name__)
 _FIELDS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...], Optional[str]]] = {
     "openai": (("prompt_tokens",), ("completion_tokens",), "total_tokens"),
     "responses": (("input_tokens",), ("output_tokens",), "total_tokens"),
-    "anthropic": (
-        ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
-        ("output_tokens",),
-        None,
-    ),
-    "gemini": (
-        ("promptTokenCount", "toolUsePromptTokenCount"),
-        ("candidatesTokenCount", "thoughtsTokenCount"),
-        "totalTokenCount",
-    ),
+    "anthropic": (("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"), ("output_tokens",), None),
+    "gemini": (("promptTokenCount", "toolUsePromptTokenCount"), ("candidatesTokenCount", "thoughtsTokenCount"), "totalTokenCount"),
     "ollama": (("prompt_eval_count",), ("eval_count",), None),
 }
 
@@ -56,9 +48,7 @@ def _sum(usage: Dict[str, Any], names: Tuple[str, ...]) -> Optional[int]:
 class UsageMeter:
     """The usage of one reply: `read` each event (or the whole reply), then `write` once."""
 
-    def __init__(
-        self, fmt: str, virtual_key_id: str, session_id: Optional[str], applied_role_name: str = "global_env"
-    ) -> None:
+    def __init__(self, fmt: str, virtual_key_id: str, session_id: Optional[str], applied_role_name: str = "global_env") -> None:
         self._fmt = fmt
         self._who = (session_id, virtual_key_id)
         self._role = applied_role_name
@@ -113,9 +103,7 @@ class UsageMeter:
             logger.error("Failed to record token metrics (%s)", type(e).__name__)
         from llm_shield_proxy.observability.audit import AuditLogger
 
-        AuditLogger.log_finops_metered(
-            session_id, key, self._model, prompt, completion, total, applied_role_name=self._role
-        )
+        AuditLogger.log_finops_metered(session_id, key, self._model, prompt, completion, total, applied_role_name=self._role)
 
     def stream_ended(self) -> None:
         """Writes what the stream reported, off the event loop. For a stream cut short, what came until then."""

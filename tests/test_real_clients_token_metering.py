@@ -1,9 +1,6 @@
 """The real OpenAI and Anthropic SDKs through a running proxy: `/metrics` counts the tokens that the
-provider reported, under each SHIELD_PROFILE.
-
-The stand-in reports new, random counts in every reply. The SDK reads them from the reply, and the
-proxy's own `/metrics` must have grown by the same numbers. SDKs, seed and skip rules are those of
-test_real_clients_under_each_profile.py.
+provider reported, new and random in every reply, under each SHIELD_PROFILE. SDKs, seed and skip
+rules are those of test_real_clients_under_each_profile.py.
 """
 
 from __future__ import annotations
@@ -17,8 +14,8 @@ from typing import Any, Iterator
 import pytest
 
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
-from tests.recipe_harness import CLIENT_KEY, MODEL, Stub, StubHandler, running_proxy, running_stub
-from tests.test_real_clients_under_each_profile import PROFILES, SEED, _needs_anthropic, _openai_client, anthropic, whole_and_streamed
+from tests import test_real_clients_under_each_profile as clients
+from tests.recipe_harness import CLIENT_KEY, MODEL, StubHandler, running_proxy, running_stub
 
 ROUNDS = 20
 METRICS_KEY = "metrics-" + "reader"
@@ -60,11 +57,10 @@ class Counting(StubHandler):
         super()._sse(self._real(events), named)
 
 
-@pytest.fixture(scope="module", params=PROFILES)
+@pytest.fixture(scope="module", params=clients.PROFILES)
 def shield(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     folder = tmp_path_factory.mktemp(request.param)
     with running_stub(Counting) as stub:
-        assert isinstance(stub, Stub)
         with running_proxy(stub.url, folder, SHIELD_PROFILE=request.param, METRICS_BEARER_TOKEN=METRICS_KEY) as url:
             yield url
 
@@ -80,7 +76,7 @@ def _counted(url: str) -> tuple[int, int]:
 
 
 def _ask_anthropic(url: str, stream: bool) -> tuple[int, int]:
-    client = anthropic.Anthropic(base_url=url, api_key=CLIENT_KEY, max_retries=0, timeout=30)
+    client = clients.anthropic.Anthropic(base_url=url, api_key=CLIENT_KEY, max_retries=0, timeout=30)
     question = {"model": MODEL, "max_tokens": 200, "messages": SAY}
     if stream:
         with client.messages.stream(**question) as events:
@@ -91,15 +87,15 @@ def _ask_anthropic(url: str, stream: bool) -> tuple[int, int]:
 
 
 def _ask_responses(url: str, stream: bool) -> tuple[int, int]:
-    reply = _openai_client(url).responses.create(model=MODEL, input=SAY, stream=stream)
+    reply = clients._openai_client(url).responses.create(model=MODEL, input=SAY, stream=stream)
     usage = (list(reply)[-1].response if stream else reply).usage
     return usage.input_tokens, usage.output_tokens
 
 
-@pytest.mark.parametrize("ask", [_ask_responses, pytest.param(_ask_anthropic, marks=_needs_anthropic)], ids=["responses", "anthropic"])
-@whole_and_streamed
+@pytest.mark.parametrize("ask", [_ask_responses, pytest.param(_ask_anthropic, marks=clients._needs_anthropic)], ids=["responses", "anthropic"])
+@clients.whole_and_streamed
 def test_metrics_grow_by_what_the_provider_reported(shield, ask, stream, request):
-    Counting.rng = random.Random(f"{SEED} {request.node.name}")
+    Counting.rng = random.Random(f"{clients.SEED} {request.node.name}")
     for number in range(ROUNDS):
         before = _counted(shield)
         assert ask(shield, stream) == Counting.reported, "the client did not read the provider's counts"
@@ -107,4 +103,4 @@ def test_metrics_grow_by_what_the_provider_reported(shield, ask, stream, request
         deadline = time.monotonic() + 10  # counted after the reply has gone out
         while (now := _counted(shield)) != expected and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert now == expected, f"round {number} (seed {SEED}): /metrics went from {before} to {now}"
+        assert now == expected, f"round {number} (seed {clients.SEED}): /metrics went from {before} to {now}"

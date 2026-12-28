@@ -1074,17 +1074,12 @@ async def rehydrate_sse_stream(
     sent it without the request: no usage-only chunk and no `"usage": null` on a chunk
     that carries choices.
 
-    `finish` is applied to each piece of output, last (see `json_rpc.py`).
-
-    `meter` reads the usage the provider reports. Without one, and with metering on, the stream
-    makes its own from the path and the vault.
+    `finish` is applied to each piece of output, last (see `json_rpc.py`). `meter` reads the usage
+    the provider reports; without one, and with metering on, it is made from the path and the vault.
     """
     if meter is None and settings.ENABLE_FINOPS_METERING:
-        meter = UsageMeter(
-            usage_format(client_format, path),
-            getattr(vault, "virtual_key_id", "default-tenant"),
-            getattr(vault, "session_id", None),
-        )
+        key = getattr(vault, "virtual_key_id", "default-tenant")
+        meter = UsageMeter(usage_format(client_format, path), key, getattr(vault, "session_id", None))
     native_anthropic = client_format == "anthropic"
     abort_frames = _MESSAGES_ABORT_FRAMES if native_anthropic else _ABORT_FRAMES
     from llm_shield_proxy.security.attestation import StreamDigestReceipt

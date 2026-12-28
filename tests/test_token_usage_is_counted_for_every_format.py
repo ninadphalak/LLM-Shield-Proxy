@@ -18,7 +18,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.observability import metrics
 from llm_shield_proxy.observability.audit import AuditLogger
-from llm_shield_proxy.observability.usage_meter import UsageMeter, usage_format
+from llm_shield_proxy.observability.usage_meter import UsageMeter
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
 
 CLIENT_KEY = "sk-proj-mock-key"
@@ -26,6 +26,7 @@ OPENAI, ANTHROPIC = "https://api.openai.com", "https://api.anthropic.com"
 CHAT, MESSAGES, RESPONSES = "/v1/chat/completions", "/v1/messages", "/v1/responses"
 GEMINI = "/v1beta/models/gemini-2.5-flash:"
 SAY = [{"role": "user", "content": "hello"}]
+USAGE_FIELDS = ("usage", "usageMetadata", "prompt_eval_count", "eval_count")
 
 CLAUDE = {"input_tokens": 11, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000, "output_tokens": 1}
 CLAUDE_REPLY = {
@@ -42,7 +43,6 @@ CLAUDE_STREAM = [
     {"type": "message_stop"},
 ]
 COUNTED_CLAUDE = ("claude-sonnet-4-5", 3211, 40, 3251)
-
 RESPONSE = {
     "id": "resp_1", "object": "response", "status": "completed", "model": "gpt-5", "output": [],
     "usage": {"input_tokens": 12, "input_tokens_details": {"cached_tokens": 5}, "output_tokens": 7, "total_tokens": 19},
@@ -69,7 +69,6 @@ COUNTED_GEMINI = ("gemini-2.5-flash", 9, 36, 45)
 
 OLLAMA_LINE = {"model": "llama3.2", "message": {"role": "assistant", "content": "ok"}, "done": False}
 OLLAMA_DONE = {**OLLAMA_LINE, "done": True, "prompt_eval_count": 8, "eval_count": 4}
-
 CHAT_CHUNK = {"id": "c", "model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": "ok"}}]}
 
 
@@ -80,10 +79,8 @@ def _running_total(completion):
 @pytest.fixture
 def metered(monkeypatch, httpx_mock):
     """`metered(...)` sends one request and returns (reply, audit records, counts in the metric)."""
-    registry = CollectorRegistry()
-    counter = metrics._TokensCounter(
-        "llm_shield_tokens_total", "tokens", ["virtual_key_id", "model", "type"], registry=registry
-    )
+    names = ["virtual_key_id", "model", "type"]
+    counter = metrics._TokensCounter("llm_shield_tokens_total", "tokens", names, registry=CollectorRegistry())
     records = []
     monkeypatch.setattr(metrics, "llm_shield_tokens_total", counter)
     monkeypatch.setattr(AuditLogger, "log_finops_metered", lambda *args, **role: records.append((*args, role)))
@@ -91,21 +88,16 @@ def metered(monkeypatch, httpx_mock):
     def send(path, reply, upstream=OPENAI, expect=True, on=True, headers=None):
         monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", on)
         monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", upstream)
-        lines = isinstance(reply, list) and "api/chat" in path
-        sse = isinstance(reply, list) and not lines and not path.endswith(":streamGenerateContent")
-        if sse:
-            named = "type" in reply[0]
-            body = "".join((f"event: {e['type']}\n" if named else "") + f"data: {json.dumps(e)}\n\n" for e in reply)
+        stream = isinstance(reply, list) and not path.endswith(":streamGenerateContent")
+        if stream:
+            before, after = ("", "\n") if "api/chat" in path else ("data: ", "\n\n")
+            body = "".join(before + json.dumps(event) + after for event in reply)
             httpx_mock.add_response(headers={"content-type": "text/event-stream"}, content=body.encode())
-        elif lines:
-            body = "".join(json.dumps(line) + "\n" for line in reply)
-            httpx_mock.add_response(headers={"content-type": "application/x-ndjson"}, content=body.encode())
         else:
             httpx_mock.add_response(json=reply)
         with TestClient(app) as client:  # one event loop, so the counting task outlives its request
             body = {"model": "claude-sonnet-4-5", "max_tokens": 9, "messages": SAY, "input": "hello", "contents": [{"parts": [{"text": "hello"}]}]}
-            sent = {"Authorization": f"Bearer {CLIENT_KEY}", **(headers or {})}
-            answer = client.post(path, headers=sent, json={**body, "stream": sse or lines})
+            answer = client.post(path, headers={"Authorization": f"Bearer {CLIENT_KEY}", **(headers or {})}, json={**body, "stream": stream})
             assert answer.status_code == 200, answer.text
             deadline = time.monotonic() + (10 if expect else 0.3)
             while not records and time.monotonic() < deadline:
@@ -123,6 +115,7 @@ CASES = {
     "converted-streamed": (CHAT, CLAUDE_STREAM, ANTHROPIC, COUNTED_CLAUDE),
     "responses": (RESPONSES, RESPONSE, OPENAI, ("gpt-5", 12, 7, 19)),
     "responses-streamed": (RESPONSES, RESPONSE_STREAM, OPENAI, ("gpt-5", 12, 7, 19)),
+    "responses-compact": (RESPONSES + "/compact", RESPONSE, OPENAI, ("gpt-5", 12, 7, 19)),
     "gemini": (GEMINI + "generateContent", GEMINI_STREAM[-1], OPENAI, COUNTED_GEMINI),
     "gemini-sse": (GEMINI + "streamGenerateContent?alt=sse", GEMINI_STREAM, OPENAI, COUNTED_GEMINI),
     "gemini-array": (GEMINI + "streamGenerateContent", GEMINI_STREAM, OPENAI, COUNTED_GEMINI),
@@ -145,8 +138,7 @@ def test_the_reported_tokens_are_counted_once(metered, path, reply, upstream, co
 def _without_usage(reply):
     if isinstance(reply, list):
         return [_without_usage(event) for event in reply]
-    names = ("usage", "usageMetadata", "prompt_eval_count", "eval_count")
-    return {k: _without_usage(v) if isinstance(v, dict) else v for k, v in reply.items() if k not in names}
+    return {k: _without_usage(v) if isinstance(v, dict) else v for k, v in reply.items() if k not in USAGE_FIELDS}
 
 
 @pytest.mark.parametrize("path, reply, upstream, _counted", CASES.values(), ids=CASES)
@@ -158,10 +150,9 @@ def test_a_reply_without_usage_counts_nothing(metered, path, reply, upstream, _c
 
 @pytest.mark.parametrize("name", ["messages-streamed", "responses-streamed", "gemini-sse", "ollama"])
 def test_metering_changes_no_byte_and_off_means_off(metered, name):
-    path, reply, upstream, _ = CASES[name]
-    metering_on, records, _ = metered(path, reply, upstream)
+    metering_on, records, _ = metered(*CASES[name][:3])
     records.clear()
-    metering_off, records, _ = metered(path, reply, upstream, expect=False, on=False)
+    metering_off, records, _ = metered(*CASES[name][:3], expect=False, on=False)
 
     assert metering_on.content == metering_off.content
     assert records == []
@@ -184,8 +175,7 @@ def test_the_record_names_the_callers_role(metered, monkeypatch, name):
         return outcome
 
     monkeypatch.setattr(main, "enforce_key_policy", as_team_a)
-    path, reply, upstream, _ = CASES[name]
-    _, [record], _ = metered(path, reply, upstream)
+    _, [record], _ = metered(*CASES[name][:3])
 
     assert record[-1] == {"applied_role_name": "team-a"}
 
@@ -194,27 +184,6 @@ def test_the_record_names_the_callers_role(metered, monkeypatch, name):
 def test_a_value_that_is_no_count_is_ignored(bad):
     meter = UsageMeter("anthropic", "k", None)
     meter.read(CLAUDE_STREAM[0])
+    assert meter._counts() == (3211, 1, 3212)  # what a stream that is cut here reports
     meter.read({"type": "message_delta", "usage": {"input_tokens": bad, "cache_read_input_tokens": bad, "output_tokens": 40}})
     assert meter._counts() == (3211, 40, 3251)  # the good counts stay
-
-
-def test_a_cut_stream_reports_what_the_provider_had_sent():
-    meter = UsageMeter("anthropic", "k", None)
-    for event in CLAUDE_STREAM[:3]:
-        meter.read(event)
-    assert meter._counts() == (3211, 1, 3212)
-
-
-@pytest.mark.parametrize(
-    "client_format, path, converted, fmt",
-    [
-        ("openai", "v1/responses", False, "responses"),
-        ("openai", "v1/responses/compact", False, "responses"),
-        ("openai", "v1/chat/completions", False, "openai"),
-        ("openai", "v1/chat/completions", True, "anthropic"),
-        ("anthropic", "v1/messages", False, "anthropic"),
-        ("gemini", GEMINI + "generateContent", False, "gemini"),
-    ],
-)
-def test_the_route_decides_the_format(client_format, path, converted, fmt):
-    assert usage_format(client_format, path, converted) == fmt
