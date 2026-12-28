@@ -28,6 +28,34 @@ rely on it.
 **Names of people are not replaced unless you configure a
 [name model or a name service](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).**
 
+## Try it in one command
+
+**With Claude Code or Codex CLI installed.** This starts the proxy on your machine for that run and
+points the agent at it, with nothing else to configure:
+
+```bash
+pip install llm-shield-proxy
+export ANTHROPIC_API_KEY=your-anthropic-key
+llm-shield-proxy agent claude
+```
+
+For Codex, set `OPENAI_API_KEY` and run `llm-shield-proxy agent codex`. Non-interactive runs work
+too: `llm-shield-proxy agent claude -p "explain this repo"` or
+`llm-shield-proxy agent codex exec "fix the failing test"`. You need an API key: a claude.ai login
+cannot be used. [What the command does](website/docs/coding-agents.md).
+
+**Let your coding agent set it up in your project.** A skill asks a few questions, shows a plan and
+waits for your yes:
+
+```bash
+npx skills add ninadphalak/LLM-Shield-Proxy --skill llm-shield-proxy-setup
+```
+
+The `skills` command is a separate project and needs Node.js.
+[What the skill does and other ways to install it](website/docs/for-agents.md#a-skill-that-does-the-set-up).
+
+**With no key at all.** Run the `demo` command above, or [try it with no API key](#try-it-with-no-api-key).
+
 ## Quick start
 
 Start the proxy with your provider's key, then point the SDK at it. With these commands, names of
