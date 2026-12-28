@@ -81,8 +81,10 @@ llm-shield-proxy subscribe you@example.org
 | `PAYLOAD_MAX_SCAN_CHARS` | The most characters of request text one request may scan. More gets HTTP 413. |
 | `AIR_GAPPED_MODE` | Upstream calls go through `EGRESS_GATEWAY_URL`, which must then be set. Failover to another host is off, and a client may not choose the destination with `X-Upstream-Base-Url` or `X-Shield-Fallback-Url`. |
 
-Every setting is in [Deployment and configuration](deployment.md). What the proxy does not
-detect is in [Limitations](limitations.md). Tell the person about the limitations that apply to
+[Deployment and configuration](deployment.md) covers the settings most set-ups need. The full
+list of settings is in the code, in
+[`config.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/llm_shield_proxy/core/config.py).
+What the proxy does not detect is in [Limitations](limitations.md). Tell the person about the limitations that apply to
 their use.
 
 ## Check that it works

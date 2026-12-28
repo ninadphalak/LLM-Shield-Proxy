@@ -22,5 +22,7 @@ For Amazon Bedrock without a Bedrock API key, let the proxy sign with its AWS ro
 | Open WebUI | [`open-webui/values.yaml`](open-webui/values.yaml), [`open-webui/docker-compose.yml`](open-webui/docker-compose.yml) | Open WebUI's OpenAI connection points at the proxy |
 | LangChain | [`langchain/shielded_chat.py`](langchain/shielded_chat.py) | `ChatOpenAI` with the proxy as `base_url`, per-conversation `X-Session-ID` |
 
-Before production: pin image and package versions, and run the conformance suite against
-the exact versions you deploy (`llm-shield-proxy conformance --help`).
+Before production: pin image and package versions, and run the conformance check against
+the exact versions you deploy. It is a separate package: `pip install pii-leak-benchmark`,
+then `pii-leak-benchmark selfcheck --help`. See
+[Conformance](../../website/docs/conformance/index.md).
