@@ -31,8 +31,22 @@ The proxy keeps speaking HTTP. Then these things matter:
 
 In Kubernetes, point the person's own Ingress or Gateway at the Service `llm-shield-llm-shield-proxy`, port 8000. The
 chart makes none. With `networkPolicy.enabled`, name the namespace of the Ingress in
-`networkPolicy.ingressNamespaceSelector`. Do not set `TLS_CERT_FILE` with the chart: its health checks use HTTP, so the
-pod would never be ready. If the way inside the cluster must be encrypted too, use the cluster's service mesh.
+`networkPolicy.ingressNamespaceSelector`. That also shuts out the applications in the cluster, those in the proxy's own
+namespace too. To let them in, add this for each of their namespaces:
+
+```yaml
+networkPolicy:
+  extraIngress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: <application namespace>
+      ports:
+        - port: http
+```
+
+Do not set `TLS_CERT_FILE` with the chart: its health checks use HTTP, so the pod would never be ready. If
+the way inside the cluster must be encrypted too, use the cluster's service mesh.
 
 ## On the proxy itself
 
@@ -42,7 +56,7 @@ pod would never be ready. If the way inside the cluster must be encrypted too, u
 | Its private key, without a password | `TLS_KEY_FILE` | not set |
 | Let in only clients with a certificate of this authority | `CLIENT_CA_FILE` | not set |
 
-Set the first two together. With only one of them the proxy serves plain HTTP.
+Set the first two together. HTTPS needs both. The start-up log must say `Listen address: https://`.
 
 **For a trial only,** this makes a certificate that nobody trusts yet. In Git Bash on Windows, put
 `MSYS2_ARG_CONV_EXCL=/CN=` in front of `openssl`.
@@ -138,7 +152,7 @@ python -c "import socket, ssl, sys; h, f = sys.argv[1:]; ssl.create_default_cont
   gateway.example.internal ca-bundle.pem
 ```
 
-Run it with the Python that runs the proxy. The proxy's log does not give the reason of a refusal, this does:
+For another port, change `443`. Run it with the Python that runs the proxy. It gives the reason of a refusal:
 
 | Message | What to do |
 | :--- | :--- |
@@ -176,6 +190,9 @@ extraVolumeMounts:
     mountPath: /etc/llm-shield-ca
     readOnly: true
 ```
+
+With `networkPolicy.enabled`, a gateway on a port other than 443 also needs a rule in
+`networkPolicy.extraEgress`.
 
 Restart the proxy after a change to the file. To check, send one request through the proxy, as in
 [part 4](check-it-works.md#4-the-application-goes-through-the-proxy). Redis has a way of its own: see

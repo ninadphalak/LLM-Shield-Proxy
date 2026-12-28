@@ -109,7 +109,8 @@ ONNX_MODEL_PATH=/srv/llm-shield/names/model.onnx
 ```
 
 - If a file or the extra is missing, the proxy does not start and says why.
-- It also takes names of places and companies for names, and puts a made-up name of a person in their place.
+- It also finds names of organizations and places, and these are replaced too. Look at the result with text like the
+  project's own.
 - A very long text gets HTTP 413 that names `ONNX_MAX_WINDOWS_PER_TEXT`. A higher value lets it through and takes longer.
 - For a container, the person builds an image of their own from the published one. The same page has the options.
 

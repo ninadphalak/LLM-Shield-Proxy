@@ -118,6 +118,7 @@ name a server with the header `X-Shield-Upstream-URL`, but only one with a publi
 After the start, the log must show the server on the line `MCP:`, and the number of roles and keys on the line
 `Policies file:`. A line that says that roles have no `allowed_tools` entries names a role that can use no tool, or,
 with `BLOCKLIST_ONLY`, nearly every tool. A later change to the file applies within a few seconds, without a restart.
+In Kubernetes it can take a minute or two.
 
 ## 4. Check it
 

@@ -62,19 +62,18 @@ NOT_SETTINGS = {
     "PROJECT_NAME",
     # Values of settings, and audit records.
     "STATELESS_CRYPTO",
-    "RFC6902_DIFF",
     "BLOCKLIST_ONLY",
     "REQUEST_HEADER_PII",
     "REQUEST_PATH_PII",
     "QUERY_PARAMETER_DROPPED",
 }
-# Pages under website/docs/features/ about something that the proxy does not do as they describe it, with the reason.
-NOT_IN_CODE = {
-    "enterprise-auditing-compliance/grc-webhook-sidecar-file-transport.md": "two classes that nothing in the proxy uses",
-    "enterprise-auditing-compliance/universal-decision-trace-exporter.md": "works only with code of the person's own",
-    "pluggable-tool-call-rbac-mcp-governance.md": "tool calls in a model's reply are not checked; /v1/mcp has its own page",
+# Feature pages that the skill does not link, with the reason.
+NOT_LINKED = {
+    "enterprise-auditing-compliance/grc-webhook-sidecar-file-transport.md": "library classes, for code of your own",
+    "enterprise-auditing-compliance/universal-decision-trace-exporter.md": "a library class, for code of your own",
+    "pluggable-tool-call-rbac-mcp-governance.md": "the pages on /v1/mcp cover it",
     "ultra-low-latency-streaming-traffic-engineering/context-aware-mcp-discovery-pruner.md": (
-        "the cache it describes is not part of the app; the filter of /v1/mcp is on the tool policy pages"
+        "the pages on /v1/mcp cover it"
     ),
 }
 # Results the leak check and audit-verify print, and other words in capitals that stand in backticks.
@@ -449,14 +448,14 @@ def test_every_feature_page_is_linked_from_the_skill() -> None:
     links = {link.partition("#")[0] for path in FILES for link in LINK.findall(_text(path))}
     linked = {routes.get(link.removeprefix("https://llmshieldproxy.com/docs")) for link in links}
     names = {p.relative_to(DOCS / "features").as_posix() for p in linked if p and DOCS / "features" in p.parents}
-    missing = pages - names - set(NOT_IN_CODE)
+    missing = pages - names - set(NOT_LINKED)
     assert not missing, (
         f"{sorted(missing)}: no file of the setup skill links to these feature pages. Add a row to "
-        f"{INDEX.relative_to(REPO_ROOT).as_posix()} with the settings that turn the feature on. Only if the code does "
-        "not have what the page describes, add the page to NOT_IN_CODE here, with the reason."
+        f"{INDEX.relative_to(REPO_ROOT).as_posix()} with the settings that turn the feature on. If the skill should "
+        "not link the page, add it to NOT_LINKED here, with the reason."
     )
-    assert not set(NOT_IN_CODE) - pages, "NOT_IN_CODE names a page that does not exist. Remove it."
-    assert not set(NOT_IN_CODE) & names, "The skill links to a page that is in NOT_IN_CODE. Remove one of the two."
+    assert not set(NOT_LINKED) - pages, "NOT_LINKED names a page that does not exist. Remove it."
+    assert not set(NOT_LINKED) & names, "The skill links to a page that is in NOT_LINKED. Remove one of the two."
 
 
 def test_every_subcommand_is_in_the_skill() -> None:
