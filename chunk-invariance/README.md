@@ -26,7 +26,7 @@ chunk_invariance.core.ChunkInvarianceError: stream filter is not chunk-invariant
   split:    ['use s', 'k-AbCd1234 now'] (cut at 5)
   whole:    'use [KEY] now'
   streamed: 'use sk-AbCd1234 now'
-  split #6 in the order tried; generated splits run fewest parts first
+  split #6 in the order tried; the whole input and single cuts run first
 ```
 
 ```bash

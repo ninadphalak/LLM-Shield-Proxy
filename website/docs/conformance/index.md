@@ -38,8 +38,9 @@ pip install pii-leak-benchmark
 pii-leak-benchmark selfcheck --target-base-url http://127.0.0.1:4000/v1
 ```
 
-Add `--target-api-key` if your gateway wants a key. `selfcheck` prints `CLEAN`, `LEAK`,
-`CHECK FAILED` or `NOT MEASURED` per data type and needs no vendor claim; the flat
+Add `--target-api-key` if your gateway wants a key. `selfcheck` prints one overall result: `CLEAN`,
+`LEAK`, `CHECK FAILED` or `NOT MEASURED`. The row for each data type says `contained`, `LEAK` or
+`not measured`. `selfcheck` needs no vendor claim. The flat
 `pii-leak-benchmark` command takes the claim flags and writes the publishable report
 ([reproducing](./reproducing.md)).
 
