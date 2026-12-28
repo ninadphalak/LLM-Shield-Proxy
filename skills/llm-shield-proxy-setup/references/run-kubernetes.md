@@ -101,7 +101,7 @@ How to make the key is in [choose-settings.md](choose-settings.md#from-a-need-to
 run need a restart, see [Later](#later). Read
 [More than one replica](https://llmshieldproxy.com/docs/deployment#more-than-one-replica).
 
-For an autoscaler use `autoscaling.enabled`. It also needs the Redis above.
+For an autoscaler, which also needs the Redis above, see [kubernetes-production.md](kubernetes-production.md#autoscaler).
 
 ## 4. Install
 
@@ -152,11 +152,13 @@ in [wire-clients.md](wire-clients.md).
 
 ## Later
 
+- For production, read [kubernetes-production.md](kubernetes-production.md): spreading the pods, resources, a network
+  policy, alerts, keys from a secret store, upgrades and going back.
 - Upgrade: read the [upgrade notes](https://llmshieldproxy.com/docs/upgrading), then run the install
   command with `helm upgrade` and the new version.
 - After a change to a key in the Secret, restart the pods:
   `kubectl -n <namespace> rollout restart deployment/llm-shield-llm-shield-proxy`.
 - Remove: `helm uninstall llm-shield -n <namespace>`. The Secrets stay.
-- `networkPolicy.enabled`, files, disks and metrics are in the
+- Files, disks and all other values are in the
   [chart README](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/deploy/helm/llm-shield-proxy/README.md)
   and the [deployment guide](https://llmshieldproxy.com/docs/deployment#kubernetes-helm).

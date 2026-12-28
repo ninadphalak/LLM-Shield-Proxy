@@ -33,6 +33,9 @@ INDEX = SKILL / "references" / "all-features.md"
 TOOLS = SKILL / "references" / "tool-rules.md"
 HTTPS = SKILL / "references" / "https.md"
 NAMES = SKILL / "references" / "names.md"
+PRODUCTION = SKILL / "references" / "kubernetes-production.md"
+FAILOVER = SKILL / "references" / "failover.md"
+ENVOY = SKILL / "references" / "envoy.md"
 CUSTOM_RULES = DOCS / "features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md"
 
 # Names in capitals that are not settings of the proxy: values, a log event, other programs' variables.
@@ -66,6 +69,10 @@ NOT_SETTINGS = {
     "REQUEST_HEADER_PII",
     "REQUEST_PATH_PII",
     "QUERY_PARAMETER_DROPPED",
+    "UPSTREAM_RETRY_ATTEMPT",
+    "PROVIDER_FAILOVER_TRIGGERED",
+    # The group that the Envoy image runs in.
+    "ENVOY_GID",
 }
 # Feature pages that the skill does not link, with the reason.
 NOT_LINKED = {
@@ -77,7 +84,7 @@ NOT_LINKED = {
     ),
 }
 # Results the leak check and audit-verify print, and other words in capitals that stand in backticks.
-NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID", "PHONE", "SYNTHETIC", "SCRUB", "TRIPPED"}
+NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID", "PHONE", "SYNTHETIC", "SCRUB", "TRIPPED", "POST", "UP", "TARGETS"}
 
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
@@ -139,7 +146,14 @@ def test_every_setting_exists(path: Path) -> None:
 
 @pytest.mark.parametrize(
     "name, at_least",
-    [("choose-settings.md", 16), ("audit-ready.md", 7), ("tune-detection.md", 3), ("https.md", 3), ("names.md", 4)],
+    [
+        ("choose-settings.md", 16),
+        ("audit-ready.md", 7),
+        ("tune-detection.md", 3),
+        ("https.md", 3),
+        ("names.md", 4),
+        ("failover.md", 10),
+    ],
 )
 def test_the_defaults_in_the_tables_are_the_defaults(name: str, at_least: int) -> None:
     checked = 0
@@ -198,9 +212,15 @@ def _missing_values(given: object, known: object, at: str = "") -> list[str]:
         (_text(KUBERNETES), True),
         (_section(AUDIT, "Kubernetes"), True),
         (_text(INDEX), False),
-        *((_text(path), True) for path in (TOOLS, HTTPS, NAMES)),
+        *((_text(path), True) for path in (TOOLS, HTTPS, NAMES, PRODUCTION)),
+        *((_text(path), False) for path in (FAILOVER, ENVOY)),
     ],
-    ids=["run-kubernetes.md", "audit-ready.md", "all-features.md", "tool-rules.md", "https.md", "names.md"],
+    ids=[
+        "run-kubernetes.md",
+        "audit-ready.md",
+        "all-features.md",
+        *("tool-rules.md", "https.md", "names.md", "kubernetes-production.md", "failover.md", "envoy.md"),
+    ],
 )
 def test_every_chart_value_exists(text: str, has_yaml: bool) -> None:
     blocks = [yaml.safe_load(body) for language, body in FENCE.findall(text) if language == "yaml"]
@@ -209,7 +229,7 @@ def test_every_chart_value_exists(text: str, has_yaml: bool) -> None:
     missing = [name for block in blocks for name in _missing_values(block, VALUES)]
     # In this text a dotted or camelCase name in backticks is a chart value.
     paths = {c for c in _inline_code(text) if re.fullmatch(r"[a-z]+[A-Za-z]*(\.[A-Za-z]+)+|[a-z]+[A-Z]\w*|resources", c)}
-    paths = {path for path in paths if not path.endswith((".yaml", ".json", ".onnx"))} - {"ghcr.io"}
+    paths = {path for path in paths if not path.endswith((".yaml", ".json", ".onnx"))} - {"ghcr.io", "api.openai.com"}
     assert paths
     for name in paths:
         node: object = VALUES
@@ -385,6 +405,47 @@ def test_https_and_names_keep_their_hard_rules() -> None:
     assert "They do not look at the tool calls in a model's reply." in " ".join(_text(TOOLS).split("\n## 1.")[0].split())
 
 
+def test_the_production_values_match_what_the_chart_makes() -> None:
+    blocks = [yaml.safe_load(body) for language, body in FENCE.findall(_text(PRODUCTION)) if language == "yaml"]
+    (spread,) = next(b for b in blocks if "topologySpreadConstraints" in b)["topologySpreadConstraints"]
+    chart_name = yaml.safe_load(_text(REPO_ROOT / "deploy/helm/llm-shield-proxy/Chart.yaml"))["name"]
+    # Without a selector the rule counts no pods.
+    assert spread["labelSelector"]["matchLabels"] == {"app.kubernetes.io/name": chart_name}
+    # The chart's NetworkPolicy opens the port by the name that its Service has.
+    (ingress,) = next(b for b in blocks if "extraIngress" in b.get("networkPolicy", {}))["networkPolicy"]["extraIngress"]
+    assert ingress["ports"] == [{"port": "http"}]
+    assert "--atomic" in FENCE.findall(_text(PRODUCTION))[0][1]
+
+
+def test_the_two_providers_do_what_the_page_says() -> None:
+    (code,) = [body for language, body in FENCE.findall(_text(FAILOVER)) if language == "python"]
+    assert compile(code, "two_providers.py", "exec")
+    (docker,) = [body for _, body in FENCE.findall(_text(FAILOVER)) if body.startswith("docker run")]
+    for address in ("UPSTREAM_BASE_URL=http://127.0.0.1:9101", "FALLBACK_BASE_URL=http://127.0.0.1:9102"):
+        assert address in docker and address.rpartition(":")[2] in code
+    section = " ".join(_section(FAILOVER, "A second provider").split())
+    assert section.startswith("**This is the person's decision.**") and "neither" in section
+
+
+def test_the_envoy_example_is_the_sample_that_ci_runs() -> None:
+    top = " ".join(_text(ENVOY).split("\n## ")[0].split())
+    assert "**This is experimental.**" in top
+    sample = _text(REPO_ROOT / "examples/integrations/envoy/envoy.yaml")
+    for name in ("failure_mode_allow: false", "timeout: 0s", "transport_socket", "llm_upstream", "llm_shield_ext_proc"):
+        assert name in sample and f"`{name}`" in _text(ENVOY), name
+    assert "sni: api.openai.com" in sample
+    services = yaml.safe_load(next(body for language, body in FENCE.findall(_text(ENVOY)) if language == "yaml"))["services"]
+    tested = re.search(r'ENVOY_IMAGE = "(\S+)@', _text(REPO_ROOT / "scripts/verify_envoy.py"))
+    assert tested and services["envoy"]["image"] == tested[1] and _text(ENVOY).count(tested[1]) == 2
+    # Both containers see the socket at the default path, which is the one in the sample.
+    socket = Settings.model_fields["EXT_PROC_SOCK_PATH"].default
+    assert f"path: {socket}" in sample
+    for service in services.values():
+        assert f"shield-socket:{Path(socket).parent.as_posix()}" in service["volumes"]
+    assert services["llm-shield"]["environment"] == {"ENABLE_EXT_PROC": "true"}
+    assert services["envoy"]["environment"] == {"ENVOY_GID": str(VALUES["podSecurityContext"]["runAsGroup"])}
+
+
 def test_the_first_question_routes_and_there_are_at_most_six() -> None:
     section = _section(SKILL / "SKILL.md", "Step 2: ask what is left")
     questions = re.split(r"^\d\. \*\*", section, flags=re.MULTILINE)[1:]
@@ -401,6 +462,8 @@ def test_the_first_question_routes_and_there_are_at_most_six() -> None:
     ):
         assert f"(references/{target})" in questions[0], target
     assert "(references/https.md#" in questions[2] and "(references/https.md)" in questions[3]
+    assert "(references/kubernetes-production.md)" in questions[1] and "(references/envoy.md)" in questions[1]
+    assert "(references/failover.md)" in questions[2]
 
 
 def test_what_sends_more_to_the_provider_is_the_persons_decision() -> None:

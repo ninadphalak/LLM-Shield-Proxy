@@ -81,10 +81,13 @@ message, with the options and your recommendation. Skip each question the projec
    as the application.* In Kubernetes there are two ways: one shared Deployment from the Helm chart, or a
    sidecar, which is a second container in the application's own pod.
    [When it fits](references/run-sidecar.md#when-it-fits) compares them. *Recommended: the shared Deployment,
-   or a sidecar if one application calls the model.*
+   or a sidecar if one application calls the model.* If it must stay up in production, read also
+   [kubernetes-production.md](references/kubernetes-production.md). If all model calls go through their own Envoy, read
+   [envoy.md](references/envoy.md), which is experimental.
 3. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
    project uses now.* If its certificate comes from the company's own authority, read
-   [https.md](references/https.md#a-provider-or-gateway-with-a-private-certificate).
+   [https.md](references/https.md#a-provider-or-gateway-with-a-private-certificate). If they want a second provider
+   for when the first is down, or answers take minutes, read [failover.md](references/failover.md).
 4. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
    machine.* For Kubernetes ask instead: only applications in this cluster, or callers outside it too.
    *Recommended: only this cluster.* For others, read [https.md](references/https.md). A sidecar answers this question: only its own pod.

@@ -65,7 +65,7 @@ volumes:
 ```
 
 - `ENABLE_EXT_PROC` is on by default. Set it all the same: then a listener that cannot start stops the proxy, with the
-  reason in the log. With pip, install `llm-shield-proxy[ext-proc]`. It needs Linux or macOS.
+  reason in the log. With pip, install `llm-shield-proxy[ext-proc]`. It does not run on Windows.
 - `VALID_VIRTUAL_KEYS` stays out here. Envoy does not use it, and without it the proxy refuses every direct call.
 - The application's base URL becomes `http://envoy:8080/v1`, or without `/v1` for the Anthropic SDK. It keeps its provider
   key. Do not publish port 8080 to other machines: this Envoy asks nobody for a key.
