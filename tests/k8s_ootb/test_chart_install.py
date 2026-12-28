@@ -208,7 +208,7 @@ def test_a_default_install_becomes_ready_and_answers_through_its_service():
 def test_the_files_and_disks_example_of_the_deployment_guide_works(tmp_path):
     guide = DEPLOYMENT_GUIDE.read_text(encoding="utf-8")
     (claim,) = re.findall(r"<<'YAML'\n(.*?)\nYAML\n", guide, re.S)
-    (values,) = [block for block in re.findall(r"```yaml\n(.*?)```", guide, re.S) if "extraVolumeMounts:" in block]
+    (values,) = [block for block in re.findall(r"```yaml\n(.*?)```", guide, re.S) if "extraVolumeMounts:" in block and "audit" in block]
     settings = yaml.safe_load(values)
     settings["extraEnv"].append({"name": "UPSTREAM_BASE_URL", "value": "http://provider:8080"})
     values_file = tmp_path / "values-files.yaml"

@@ -547,7 +547,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
 
     if settings.SHIELD_FAILURE_MODE == "FAIL_OPEN":
-        source = "SHIELD_PROFILE=permissive" if settings.SHIELD_PROFILE == "permissive" else "SHIELD_FAILURE_MODE"
+        from_profile = "SHIELD_FAILURE_MODE" not in settings.model_fields_set
+        source = f"SHIELD_PROFILE={settings.SHIELD_PROFILE}" if from_profile else "SHIELD_FAILURE_MODE"
         logger.warning(
             "WARNING: FAIL_OPEN is on (%s). When the scan of a request fails, the request gets one simpler scan "
             "and is forwarded. If that scan fails too, the request is refused with HTTP 503. When the scan of a "
