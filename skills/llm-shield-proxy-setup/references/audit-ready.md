@@ -61,8 +61,9 @@ after the last use), so use TLS and a password: `rediss://:<password>@<host>:637
 `SHIELD_ENCRYPTION_KEY` does not encrypt these values.
 
 Values of an OpenAI Responses request without a session id are kept there too, for the same time, so that the next turn
-gets them back. Without Redis they are in the proxy's memory. If nothing may be kept, set
-`KEEP_VALUES_FOR_NEXT_TURN=false`. A request with `"store": false` keeps nothing.
+gets them back. Without Redis they are in the proxy's memory. A request with
+`"store": false` and no session id keeps nothing. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off for all requests
+without a session id. The values of requests with `X-Session-ID` are still kept, for as long as their session lasts.
 
 If the certificate of that Redis comes from a private authority, mount the authority's certificate and add its
 path to the URL: `rediss://:<password>@<host>:6379/0?ssl_ca_certs=/etc/redis-ca/ca.pem`. `CA_BUNDLE_FILE` does

@@ -54,7 +54,7 @@ class StorePaused(Exception):
 
 class ReplyCopies(VaultStore):
     """Copies in memory. Each rides on an empty vault of the store, for its count and its lifetime.
-    Past `max_bytes` the least recently used go first."""
+    Past `max_bytes` the least recently used go first. A copy larger than that is not kept."""
 
     def __init__(self, max_bytes: int = MEMORY_LIMIT_BYTES, **limits: Any) -> None:
         super().__init__(**limits)
@@ -62,6 +62,8 @@ class ReplyCopies(VaultStore):
         self._copies: Dict[str, bytes] = {}
 
     def put(self, name: str, virtual_key_id: str, copy: bytes) -> None:
+        if _SLOT_BYTES + len(copy) > self.max_bytes:
+            return
         self.get_vault(name, virtual_key_id)
         place = f"{virtual_key_id}:{name}"
         with self._lock:

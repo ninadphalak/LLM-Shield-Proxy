@@ -162,7 +162,7 @@ def test_a_session_that_starts_later_is_told_that_it_lacks_the_values(talk):
     assert talk(f"mail {ADA}", "resp_10", **with_session)[1] is None
 
 
-@pytest.mark.xfail(strict=True, reason="STRUCTURAL_TAG numbers start again after an earlier turn that is not known")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="STRUCTURAL_TAG numbers start again after an earlier turn that is not known")
 def test_a_tag_of_an_unknown_turn_is_not_read_as_a_new_one(talk, store):
     tag = {"headers": {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"}}
     talk(f"mail {ADA}", store=False, **tag)
@@ -238,12 +238,37 @@ def test_the_copies_in_memory_have_a_limit_in_bytes():
     assert [bool(copies.read(name, "k")) for name in "abcd"] == [True, False, True, True]
     copies.put("d", "k", b"")  # in its own place
     assert copies.held_bytes == 3 * previous_turns._SLOT_BYTES + 2000
-    copies.put("e", "k", b"x" * 1_000_000)  # larger than the limit: nothing is held
-    assert copies.held_bytes == 0 and not copies._sessions and not copies._copies
-    copies.put("f", "k", b"x")
+    copies.put("e", "k", b"x" * 1_000_000)  # larger than the limit: not kept, the others stay
+    assert [bool(copies.read(name, "k")) for name in "ace"] == [True, True, False]
+    assert copies.held_bytes == 3 * previous_turns._SLOT_BYTES + 2000 and len(copies._sessions) == 3
     copies.ttl_seconds = -1
     copies._evict_expired()
     assert copies.held_bytes == 0 and not copies._copies
+
+
+def test_a_running_proxy_drops_old_copies_that_nobody_asks_for(store, monkeypatch):
+    if store.fake:
+        pytest.skip("Redis expires the key itself")
+    copies = previous_turns.memory_store
+    copies.put("a", "k", b"x")
+    copies.ttl_seconds = -1
+    monkeypatch.setattr(settings, "POLICIES_RELOAD_INTERVAL_SECONDS", 0.05)
+    with TestClient(proxy_main.app):
+        deadline = time.monotonic() + 5
+        while copies._copies and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert not copies._copies and copies.held_bytes == 0
+
+
+def test_a_copy_made_in_a_session_holds_no_values(talk, store):
+    talk(f"mail {ADA}")
+    talk(f"mail {BOB}", "resp_1", headers={"X-Session-ID": "s1"})
+    if store.fake:
+        copies = [value for key, value in store.fake.strings.items() if key.startswith("vault:reply:")]
+    else:
+        copies = [copy.decode() for copy in previous_turns.memory_store._copies.values()]
+    assert len(copies) == 2 and sum(ADA in copy for copy in copies) == 1
+    assert not any(BOB in copy for copy in copies)
 
 
 def test_the_copies_in_memory_are_bounded(talk, store, monkeypatch):
