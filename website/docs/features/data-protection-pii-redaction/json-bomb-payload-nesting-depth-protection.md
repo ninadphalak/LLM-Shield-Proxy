@@ -9,13 +9,13 @@ The **JSON Depth Limit** protects the proxy from deeply nested JSON payloads ("J
 The proxy inspects JSON payloads to locate strings that require redaction (e.g., within `messages` arrays or `tool_calls`). 
 
 1. **Depth Tracking:** After Python's `json` module has parsed the payload, the proxy tracks the recursive depth of the Abstract Syntax Tree (AST).
-2. **Hard-Capped Traversal:** The engine enforces a strict recursive depth limit (default: 40).
+2. **Hard-Capped Traversal:** The engine enforces a strict recursive depth limit. It depends on the kind of request, see [the limits](#configuration-flags).
 3. **Bounded Rejection:** If the parser detects nesting that exceeds this limit, traversal halts immediately and the proxy returns an HTTP `400 Bad Request`.
 
 ```mermaid
 flowchart TD
     A[Inbound JSON Payload] --> B(AST Depth Tracker)
-    B --> C{Depth > 40?}
+    B --> C{Deeper than the limit?}
     C -->|Yes| D[Drop Socket & Return HTTP 400]
     C -->|No| E[Continue Redaction Traversal]
 ```
@@ -26,18 +26,20 @@ flowchart TD
 
 ## Configuration Flags
 
-| Internal Constant | Description |
+| Request | Limit |
 | :--- | :--- |
-| `AST_MAX_DEPTH` | Maximum allowed recursive JSON depth (default: 40). |
+| Ordinary requests, such as `/v1/chat/completions` and `/v1/messages` | 20 levels. Fixed: no setting changes it. The levels are counted from the body or from a part of it, such as a tool schema. |
+| MCP requests on `/v1/mcp` | 20 levels. Fixed: no setting changes it. |
+| JSON-RPC 2.0 bodies sent to a provider route | `AST_MAX_DEPTH` levels (default: 40). `AST_BRACKET_MULTIPLIER` (default: 10) also bounds the total number of brackets, to `AST_MAX_DEPTH` times that number. |
 
 ## Implementation Details & Edge Cases
-* **Legitimate Nesting:** Complex agentic workflows (like MCP tool arguments) can produce deeply nested schemas. Always test the depth limit against your specific clients and models; a depth of 40 is a reasonable default, but may not accommodate all valid use cases.
-* **Rejection Point:** If a payload exceeds the limit, the proxy returns a 400 error *before* forwarding the request upstream. However, remember that the underlying ASGI server and middleware have already consumed some resources to receive the payload.
+* **Legitimate Nesting:** Complex agentic workflows (like MCP tool arguments) can produce deeply nested schemas. Always test the depth limit against your specific clients and models; 20 levels are enough for most, but may not accommodate all valid use cases.
+* **Rejection Point:** If a payload exceeds the limit, the proxy returns a 400 error *before* forwarding the request upstream. On `/v1/mcp` it returns a JSON-RPC error instead. However, remember that the underlying ASGI server and middleware have already consumed some resources to receive the payload.
 
 ## FAQ
 
-**Q: Have legitimate LangChain or MCP payloads hit the depth limit of 40?**
-A: It is possible depending on how deeply the client nests tool schemas. We strongly recommend measuring the maximum depth of your production payloads and adjusting `AST_MAX_DEPTH` with ample headroom for future schema expansions.
+**Q: Have legitimate LangChain or MCP payloads hit the depth limit?**
+A: It is possible depending on how deeply the client nests tool schemas. We strongly recommend measuring the maximum depth of your production payloads. The limit of 20 for ordinary and MCP requests cannot be raised, so a deeper tool schema has to be made flatter. `AST_MAX_DEPTH` changes the limit only for JSON-RPC 2.0 bodies sent to a provider route.
 
 **Q: Does this feature also block massive strings (e.g., megabytes of text)?**
 A: No. Depth protection strictly addresses JSON nesting. You must implement separate limits for body size, connection timeouts, and concurrency to fully protect the gateway.

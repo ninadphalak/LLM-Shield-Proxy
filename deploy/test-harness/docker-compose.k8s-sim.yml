@@ -37,7 +37,7 @@ services:
     container_name: llm-shield-proxy
     environment:
       - REDIS_URL=redis://redis:6379/0
-      - UPSTREAM_URL=http://mock-upstream:8080
+      - UPSTREAM_BASE_URL=http://mock-upstream:8080
       - PORT=8000
     ports:
       # Local only: the tests call localhost.

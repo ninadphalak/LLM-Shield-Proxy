@@ -94,7 +94,7 @@ The proxy preserves supported request paths, such as `/v1/chat/completions`, whe
 No, if `FORWARD_CLIENT_AUTH` is disabled and the egress gateway handles the authentication, LLM-Shield does not need to possess the upstream API keys.
 
 **Q: Can I use this with TLS termination?**
-Set `EGRESS_GATEWAY_URL` to an `https://` URL and configure `SSL_CA_BUNDLE_PATH` for the internal
+Set `EGRESS_GATEWAY_URL` to an `https://` URL and configure `CA_BUNDLE_FILE` for the internal
 certificate authority. The connection uses the resolved IP, but certificate verification uses the
 configured gateway hostname through SNI. Test this with the exact HTTP client version and
 certificate chain used in production.

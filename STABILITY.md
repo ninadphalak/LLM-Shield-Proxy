@@ -103,7 +103,7 @@ operator configuration.
 - Stateless mutation engine (requires an operator-supplied `SHIELD_ENCRYPTION_KEY`)
 - In-band stateless cryptographic masking (requires an operator-supplied `SHIELD_ENCRYPTION_KEY`)
 - Granular entity policy scopes
-- 4-mode per-request masking pipeline (the `STATELESS_CRYPTO` mode requires an operator-supplied key)
+- 5-mode per-request masking pipeline (the `STATELESS_CRYPTO` mode requires an operator-supplied key)
 - Bring-your-own-regex custom rules (requires an operator-supplied YAML rules file)
 - Provider failover with per-request override
 - FinOps `stream_options` injection
