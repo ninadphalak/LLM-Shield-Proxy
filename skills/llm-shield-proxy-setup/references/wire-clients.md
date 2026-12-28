@@ -1,7 +1,7 @@
 # Point the clients at the proxy
 
 Each client needs two things: the proxy's address in place of the provider's, and a client key in
-place of the provider key. Nothing else in the application changes.
+place of the provider key. Nothing else in the application changes. [LiteLLM](#litellm) is the exception.
 
 **Address.** Use the one that is right from where the client runs:
 
@@ -61,7 +61,8 @@ plain name, such as `'openai/gpt-4o'`, goes past the proxy. More:
 
 LiteLLM keeps its models and provider keys. It calls the proxy to redact each request and to restore
 each reply. This needs LiteLLM 1.106.0 or later. **An older LiteLLM starts anyway and sends everything
-unredacted.** Check the version first.
+unredacted.** Check the version first with `litellm --version`, in its container if it has one
+(`docker compose exec litellm litellm --version`).
 
 Add to LiteLLM's `config.yaml`:
 
@@ -79,7 +80,8 @@ guardrails:
 - `LLM_SHIELD_PROXY_API_KEY` holds the client key, where LiteLLM runs.
 - `api_base` is the address as LiteLLM sees it, without `/v1`.
 - The proxy needs no provider key on this route. `Provider key set: no` in its log is expected.
-- LiteLLM's Gemini-native and pass-through routes are not covered. Read
+- LiteLLM keeps its provider keys. Do not put the client key in their place.
+- The guardrail does not cover every LiteLLM route. Compare the routes the clients call with
   [which routes it covers](https://llmshieldproxy.com/docs/features/litellm-integration#turn-it-on).
 
 ## Open WebUI

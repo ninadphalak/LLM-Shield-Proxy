@@ -3,12 +3,15 @@
 Set only what the person needs. Each setting left out keeps its default, and the defaults are the
 safe choice. Settings are environment variables.
 
-## Always set these two
+## The keys
 
 | Setting | Value |
 | :--- | :--- |
 | `VALID_VIRTUAL_KEYS` | The keys clients send to the proxy, separated by commas. With none, every request gets HTTP 401. |
 | The provider key | See the next table. The proxy holds it. The application no longer does. |
+
+**LiteLLM is different.** With its guardrail, set only `VALID_VIRTUAL_KEYS`. LiteLLM calls the provider
+itself, so it keeps the provider key. The proxy needs no provider key and no `UPSTREAM_BASE_URL`.
 
 The person makes a client key with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"` and stores it where the project keeps

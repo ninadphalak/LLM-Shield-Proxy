@@ -61,7 +61,15 @@ curl -s http://127.0.0.1:8000/readyz
 It answers with HTTP 200 when the proxy can serve. In Compose with no published port,
 `docker compose ps` shows whether the service is healthy.
 
-Then redact one invented text with the running settings. This calls no provider. It runs in a shell
+Then redact one invented text with the running settings. This calls no provider.
+
+In Compose with no published port, run it in the container. It needs no key:
+
+```bash
+docker compose exec llm-shield llm-shield-proxy redact "Email sarah@example.com about card 4111 1111 1111 1111."
+```
+
+Otherwise ask the proxy itself, which checks the client key too. It runs in a shell
 that has the client key in `SHIELD_CLIENT_KEY`, so the person may have to run it:
 
 ```bash
@@ -87,8 +95,8 @@ kubectl -n <namespace> logs deployment/llm-shield-llm-shield-proxy | grep -o '"e
 ```
 
 Use the one line that fits. With pip, look at the terminal of the proxy. Expect
-`"entity_breakdown": {"EMAIL": 1}`. The log holds the type and the count, not the value. The check in
-part 3 also writes such a line, so compare before and after. No new line means that the application does
+`"entity_breakdown": {"EMAIL": 1}`. The log holds the type and the count, not the value. The `curl`
+check in part 3 also writes such a line, so compare before and after. No new line means that the application does
 not go through the proxy.
 
 With the LiteLLM guardrail, look instead for one `guard/redact` line and one `guard/rehydrate` line for

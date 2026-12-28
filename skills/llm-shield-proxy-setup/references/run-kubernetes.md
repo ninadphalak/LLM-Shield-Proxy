@@ -29,7 +29,8 @@ kubectl -n <namespace> create secret generic llm-shield-keys \
 ```
 
 The name of the provider key depends on the provider:
-see [choose-settings.md](choose-settings.md#provider).
+see [choose-settings.md](choose-settings.md#provider). With the LiteLLM guardrail, leave the provider key
+out of this Secret: LiteLLM keeps it.
 
 If the cluster gets its secrets from the External Secrets Operator or the Vault Agent Injector, use
 `externalSecret.enabled` or `vaultAgent.enabled` instead. The comments in
@@ -83,7 +84,7 @@ config:
 
 With `config.sharedStateCheck` on `refuse`, a pod without Redis stops at the start. The person also adds
 `SHIELD_ENCRYPTION_KEY` to the first Secret, so that all pods give the same value the same stand-in.
-Redis cluster mode does not work. Read
+Read
 [More than one replica](https://llmshieldproxy.com/docs/deployment#more-than-one-replica).
 
 For an autoscaler use `autoscaling.enabled`. It also needs the Redis above.
@@ -121,8 +122,15 @@ http://llm-shield-llm-shield-proxy.<namespace>.svc:8000/v1
 ```
 
 Leave out `/v1` for the Anthropic SDK. Go on with [wire-clients.md](wire-clients.md). Each application
-gets the client key from a Secret of its own, not the whole `llm-shield-keys`, which also holds the
-provider key.
+gets the client key from a Secret of its own, not from `llm-shield-keys`, which can hold the provider
+key. The person creates it in the application's namespace:
+
+```bash
+kubectl -n <application namespace> create secret generic llm-shield-client \
+  --from-literal=SHIELD_CLIENT_KEY='<client key>'
+```
+
+Show the change to the application's manifest that reads this Secret into its environment.
 
 ## Later
 

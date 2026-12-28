@@ -12,7 +12,7 @@ key: see [choose-settings.md](choose-settings.md#provider).
 ## Keys
 
 The person sets both keys in the shell that starts the proxy, or lets their secret store do it. You do
-not handle the values:
+not handle the values. With the LiteLLM guardrail, leave the provider key out: LiteLLM keeps it.
 
 ```bash
 export VALID_VIRTUAL_KEYS=<client key>
@@ -77,7 +77,7 @@ The log has a start-up summary. Check these lines:
 
 - `Forwarding to:` is the provider the person chose.
 - `Client keys accepted:` is 1 or more.
-- `Provider key set:` is `yes`.
+- `Provider key set:` is `yes`. With the LiteLLM guardrail it is `no`, and that is right.
 - `Failure mode:` is `FAIL_CLOSED`.
 
 The summary never shows a key. Then go on with [wire-clients.md](wire-clients.md).

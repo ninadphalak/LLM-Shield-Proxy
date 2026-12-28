@@ -16,7 +16,8 @@ Work through the six steps in order. Read a reference file only when a step name
 
 - **Keys are named, never shown.** Do not print a key, copy it into the chat or write its value
   into a file. Do not open a `.env` file or a Kubernetes Secret to look. List the names only:
-  `grep -oE '^(export )?[A-Za-z_][A-Za-z0-9_]*=' .env`. Where a command needs a key's value, give
+  `grep -oE '^(export )?[A-Za-z_][A-Za-z0-9_]*=' .env`, or in PowerShell
+  `Select-String '^(export )?\w+=' .env | ForEach-Object { $_.Matches.Value }`. Where a command needs a key's value, give
   the person the command to run.
 - **Ask before you change.** Show each change to an application file, a Compose file or a cluster,
   and wait for a yes. A yes to the plan covers what the plan shows and nothing more.

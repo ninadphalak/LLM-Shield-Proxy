@@ -27,7 +27,18 @@ services:
   `"127.0.0.1:8000:8000"` under `ports`.
 - The image has a health check.
 
-## The application
+## LiteLLM
+
+If LiteLLM calls the model, its service keeps its provider keys. Do not make the changes of the next
+section to it. Instead:
+
+1. Leave `OPENAI_API_KEY` out of the `llm-shield` service above.
+2. Add `LLM_SHIELD_PROXY_API_KEY: ${SHIELD_CLIENT_KEY:?Set SHIELD_CLIENT_KEY}` and the `depends_on`
+   block below to LiteLLM's service.
+3. Add the guardrail from [wire-clients.md](wire-clients.md#litellm), with
+   `api_base: http://llm-shield:8000`.
+
+## An application that calls the provider itself
 
 In the application's service, change three things:
 
