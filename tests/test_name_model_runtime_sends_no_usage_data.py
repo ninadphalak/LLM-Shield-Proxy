@@ -20,6 +20,8 @@ RUNTIME = """
 import os
 AT_IMPORT = os.environ.get("ORT_DISABLE_TELEMETRY")
 CALLS = []
+class SessionOptions(dict):
+    add_session_config_entry = dict.__setitem__
 def InferenceSession(*_args, **_kwargs):
     CALLS.append("session")
     raise ValueError("a stand-in has no model")

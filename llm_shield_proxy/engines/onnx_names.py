@@ -22,10 +22,6 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
-# How many worker processes the llm-shield-proxy command starts. It sets this for the workers,
-# which are processes of their own and do not see its --workers option.
-WORKER_PROCESSES = "_LLM_SHIELD_WORKER_PROCESSES"
-
 Offsets = Tuple[int, int]
 
 # The most tokens a BERT-family model reads at once, the tokenizer's own tokens included.
@@ -66,12 +62,10 @@ def import_runtime() -> Any:
 def open_session(ort: Any, path: str, allow_spinning: Optional[bool] = None) -> Any:
     """The model at `path`, ready to run.
 
-    The runtime's idle threads spin for a short time after each text, waiting for the next one, and
-    then sleep. Several processes on one machine take the cores from each other that way, so with
-    more than one worker the threads sleep at once. `allow_spinning` (ONNX_ALLOW_SPINNING) decides when it is set.
+    Left to itself, the runtime lets idle threads spin for a short time after each text, waiting for the
+    next one, before they sleep. That takes processor time from other requests and other workers, so the
+    threads sleep at once unless `allow_spinning` (ONNX_ALLOW_SPINNING) is true.
     """
-    if allow_spinning is None:
-        allow_spinning = int(os.environ.get(WORKER_PROCESSES) or 1) <= 1
     if allow_spinning:
         return ort.InferenceSession(path, providers=["CPUExecutionProvider"])
     options = ort.SessionOptions()

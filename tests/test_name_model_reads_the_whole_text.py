@@ -465,7 +465,9 @@ def test_a_model_is_tried_once_when_it_is_loaded(monkeypatch, tmp_path, fault):
 
     if fault == "a third input":
         model.run = run
-    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=lambda *_a, **_k: model))
+    options = types.SimpleNamespace(add_session_config_entry=lambda *_a: None)
+    runtime = types.SimpleNamespace(InferenceSession=lambda *_a, **_k: model, SessionOptions=lambda: options)
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
     monkeypatch.setitem(
         sys.modules, "tokenizers", types.SimpleNamespace(Tokenizer=types.SimpleNamespace(from_file=tokenizer))
     )
