@@ -1,0 +1,403 @@
+"""Reply scanning (ENABLE_RESPONSE_PII_REDACTION) keeps the provider's ids, embeddings and pictures.
+
+A client sends an id such as `call_id` back on its next request. To the detector for long random
+strings it looks like a key. Every other detector still reads it, because JSON the model wrote can
+have the shape of a provider's object. An embedding, and a picture of the images endpoint, is kept
+by the route the client called.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+import string
+import uuid
+from typing import Any, Callable, Dict
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api.grpc_service import _restore_whole_reply
+from llm_shield_proxy.api.main import _redact_v3_model_originated_tree, app
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.streaming import (
+    SSERehydrationBuffer,
+    _redact_sibling_strings,
+    _SiblingPathTails,
+    redact_model_originated_text,
+    redact_model_originated_tree,
+)
+
+GATEWAY = "https://llm-gateway.example.net"
+EMAIL = "marta.kowalczyk@example.org"
+# 256 numbers of 32 bits. By chance long base64 also holds the shape of a known key, and readable text.
+VECTOR = base64.b64encode(random.Random(5).randbytes(1024)).decode()
+VECTOR = VECTOR[:400] + "/" + "AK" + "IA" + "Q7RZ" * 4 + "/" + VECTOR[400:]
+
+
+def _id_that_looks_like_a_key(prefix: str, length: int) -> str:
+    """The detectors take about one id in three for a key: the first such one."""
+    letters = random.Random(11)
+    while True:
+        made = prefix + "".join(letters.choices(string.ascii_letters + string.digits, k=length))
+        if redact_model_originated_text(made, Vault()) != made:
+            return made
+
+
+UUID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+CALL = _id_that_looks_like_a_key("call_", 24)
+SERVER_CALL = _id_that_looks_like_a_key("srvtoolu_01", 22)
+SAMPLES = (CALL, SERVER_CALL)
+
+INDEX = base64.b64encode(random.Random(5).randbytes(150)).decode()
+
+# One reply object for each place of an id, around the field's value.
+FIELDS: Dict[str, Callable[[str], Any]] = {
+    "function_call.call_id": lambda v: {"output": [{"type": "function_call", "call_id": v}]},
+    "function_call_output.call_id": lambda v: {"data": [{"type": "function_call_output", "call_id": v}]},
+    "computer_call.call_id": lambda v: {"output": [{"type": "computer_call", "call_id": v}]},
+    "item_id": lambda v: {"type": "response.output_text.done", "item_id": v, "text": "ok"},
+    "tool_call_id": lambda v: {"data": [{"role": "tool", "tool_call_id": v}]},
+    "tool_use_id": lambda v: {"content": [{"type": "web_search_tool_result", "tool_use_id": v}]},
+    "caller.tool_id": lambda v: {"caller": {"type": "code_execution_20250825", "tool_id": v}},
+    "encrypted_index": lambda v: {"citations": [{"type": "web_search_result_location", "encrypted_index": v}]},
+    "toolUse.toolUseId": lambda v: {"content": [{"toolUse": {"toolUseId": v, "name": "f"}}]},
+    "batch files": lambda v: {"object": "batch", "input_file_id": v, "output_file_id": v, "error_file_id": v},
+    "fine-tuning files": lambda v: {
+        "object": "fine_tuning.job", "training_file": v, "validation_file": v, "result_files": [v]
+    },
+    "run ids": lambda v: {"object": "thread.run", "thread_id": v, "assistant_id": v},
+    "run step ids": lambda v: {
+        "object": "thread.run.step", "thread_id": v, "assistant_id": v, "run_id": v,
+        "step_details": {"type": "message_creation", "message_creation": {"message_id": v}},
+    },
+    "thread message ids": lambda v: {
+        "object": "thread.message", "thread_id": v, "assistant_id": v, "run_id": v,
+        "attachments": [{"file_id": v}], "content": [{"type": "image_file", "image_file": {"file_id": v}}],
+    },
+    "vector store files": lambda v: {"data": [{"object": "vector_store.file", "vector_store_id": v}]},
+    "vector store file batch": lambda v: {"object": "vector_store.file_batch", "vector_store_id": v},
+    "page ends": lambda v: {"data": [], "has_more": True, "first_id": v, "last_id": v},
+    "file citation": lambda v: {"annotations": [{"type": "file_citation", "file_id": v}]},
+    "assistants citation": lambda v: {"annotations": [
+        {"type": "file_citation", "file_citation": {"file_id": v}}, {"type": "file_path", "file_path": {"file_id": v}},
+    ]},
+    "container file": lambda v: {"annotations": [{"type": "container_file_citation", "container_id": v, "file_id": v}]},
+    "file search result": lambda v: {"output": [{"type": "file_search_call", "results": [{"file_id": v, "score": 1}]}]},
+    "code execution file": lambda v: {"content": [
+        {"type": "code_execution_output", "file_id": v}, {"type": "bash_code_execution_output", "file_id": v},
+    ]},
+}
+# The keys that hold JSON the model or a tool wrote, written out: a key taken from the code fails here.
+WRITTEN = (
+    "input", "args", "arguments", "parameters", "partialArgs", "parsed", "structuredContent", "json",
+    "functionResponse", "function_response", "metadata",
+)
+# Other places where JSON the model wrote can arrive decoded. No list of keys can name them all.
+DECODED: Dict[str, Callable[[Any], Any]] = {
+    "root": lambda o: o,
+    "content": lambda o: {"choices": [{"index": 0, "message": {"role": "assistant", "content": o}}]},
+    "result": lambda o: {"jsonrpc": "2.0", "id": 1, "result": o},
+    "result.response": lambda o: {"success": True, "result": {"response": o}},
+    "output": lambda o: {"id": "p", "status": "succeeded", "output": o},
+    "data part": lambda o: {"result": {"artifacts": [{"parts": [{"kind": "data", "data": o}]}]}},
+    "env": lambda o: {"output": [{"type": "local_shell_call", "action": {"type": "exec", "env": o}}]},
+    "outputs": lambda o: {"tool_results": [{"outputs": [o]}]},
+}
+# (what the model wrote, the part of it that must not be in the reply)
+VALUES = {
+    "e-mail": (EMAIL, EMAIL),
+    "phone": ("+1 415 555 0132", "555 0132"),
+    "ssn": ("536-22-8145", "22-8145"),
+    "card": ("4111 1111 1111 1111", "1111 1111"),
+    "sentence": (f"write to {EMAIL} please", EMAIL),
+    "key": ("sk-proj-" + "aB3dE5fG7hJ9" * 3, "aB3dE5fG7hJ9"),
+    "encoded text": (base64.b64encode(f"Write to {EMAIL} about it. ".encode() * 5).decode(), "V3JpdGUgdG8g"),
+    "beside a UUID": (f"{UUID} {EMAIL}", EMAIL),
+    "e-mail with a UUID": (f"reply+{UUID}@example.com", "@example.com"),
+    "host with a UUID": (f"anna@{UUID}.example.com", "anna@"),
+    "password": (f"password: {UUID}", UUID),
+    "api key": (f"api_key={UUID}", UUID),
+    "UUID of digits": ("12345678-1234-1234-1234-123456789012", "1234-123456789012"),
+    "not UTF-8": (base64.b64encode(f"Write to {EMAIL} about it. ".encode() * 5 + b"\xff").decode(), "V3JpdGUgdG8g"),
+    "digit run": ("4155550132" * 13, "4155550132"),
+}
+fields = pytest.mark.parametrize("reply_with", FIELDS.values(), ids=FIELDS)
+
+
+def _swept(event: Any, tails: Any = None) -> Any:
+    return _redact_sibling_strings(event, SSERehydrationBuffer(Vault()), skip_content=False, tails=tails)
+
+
+WALKS: Dict[str, Callable[[Any], Any]] = {
+    "whole": lambda reply: redact_model_originated_tree(reply, Vault()),
+    "streamed": _swept,
+    "json-rpc": lambda reply: _redact_v3_model_originated_tree(reply, Vault()),
+}
+
+
+def test_the_samples_look_like_keys_to_the_detectors():
+    assert all(redact_model_originated_text(sample, Vault()) != sample for sample in SAMPLES)
+
+
+@fields
+@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS)
+def test_a_provider_field_comes_back_as_sent(reply_with, walk):
+    for sample in SAMPLES:
+        reply = reply_with(sample)
+        assert walk(reply) == reply
+
+
+@fields
+def test_a_provider_field_comes_back_as_sent_in_every_event_of_a_stream(reply_with):
+    tails = _SiblingPathTails()
+    for sample in SAMPLES * 2:
+        event = reply_with(sample)
+        assert _swept(event, tails) == event
+
+
+@fields
+@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS)
+def test_the_same_field_in_arguments_the_model_wrote_is_scanned(reply_with, walk):
+    """The whole object, type and all, as the arguments of a call: nothing in it is the provider's."""
+    for key in WRITTEN:
+        out = json.dumps(walk({"type": "tool_use", "name": "f", key: reply_with(EMAIL)}))
+        assert EMAIL not in out and "EMAIL_REDACTED" in out
+        # Nor is a value the detectors take for a key.
+        assert CALL not in json.dumps(walk({key: [reply_with(CALL)]}))
+
+
+@fields
+@pytest.mark.parametrize("place", DECODED.values(), ids=DECODED)
+def test_a_value_the_model_wrote_in_the_shape_of_a_provider_field_is_scanned(reply_with, place):
+    for walk in WALKS.values():
+        for value, private in VALUES.values():
+            assert private not in json.dumps(walk(place(reply_with(value))))
+
+
+@fields
+@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS)
+def test_an_id_with_a_uuid_comes_back_as_sent(reply_with, walk):
+    """The digits of some UUIDs read as a phone number."""
+    numbers = random.Random(2)
+    for prefix in ("", "call_", "chatcmpl-tool-"):
+        for _ in range(15):
+            reply = reply_with(prefix + str(uuid.UUID(int=numbers.getrandbits(128))))
+            assert walk(reply) == reply
+
+
+@pytest.mark.parametrize("walk", WALKS.values(), ids=WALKS)
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"call_id": EMAIL}, {"embedding": EMAIL}, {"data": EMAIL}, {"result": EMAIL}, {"file_id": EMAIL},
+        {"thread_id": EMAIL}, {"type": "text", "tool_use_id": EMAIL}, {"role": "assistant", "tool_call_id": EMAIL},
+        {"type": "image", "mimeType": "image/png", "data": EMAIL}, {"b64_json": EMAIL},
+        {"type": "image_generation_call", "revised_prompt": EMAIL}, {"audio": {"transcript": EMAIL}},
+        {"type": "function_call", "call_id": {"a": EMAIL}},
+    ],
+    ids=lambda node: json.dumps(node)[:40],
+)
+def test_the_same_name_in_another_place_is_scanned(node, walk):
+    assert EMAIL not in json.dumps(walk(node))
+
+
+# Through the proxy, with a stand-in for the provider.
+
+client = TestClient(app)
+
+
+@pytest.fixture
+def vk(monkeypatch):
+    key = "vk-provider-values"
+    for name, value in {
+        "VALID_VIRTUAL_KEYS": key, "_valid_virtual_keys_set": frozenset({key}), "UPSTREAM_BASE_URL": GATEWAY,
+        "UPSTREAM_API_KEY": "sk-proxy-global-key", "OPENAI_API_KEY": None, "DEFAULT_UPSTREAM_PROVIDER": "openai",
+        "SHIELD_FAILURE_MODE": "FAIL_CLOSED", "ENABLE_FINOPS_METERING": False, "ENABLE_RESPONSE_PII_REDACTION": True,
+        "ENABLE_TIER2_ENTROPY": True, "ENABLE_RETRY_FAILOVER": False, "ENABLE_BLAST_RADIUS_LIMITS": False,
+        "ENABLE_CANARY_TRIPWIRE": False, "ENABLE_WATERMARKING": False,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _post(httpx_mock, vk, path: str, reply: Any, body: dict) -> Any:
+    """The client's reply: the JSON of a whole one, or the events of a stream (`reply` is a list)."""
+    if not isinstance(reply, list):
+        httpx_mock.add_response(method="POST", url=f"{GATEWAY}{path}", json=reply)
+        response = client.post(path, headers=vk, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+    stream = "".join(f"data: {json.dumps(event)}\n\n" for event in reply).encode()
+    httpx_mock.add_response(
+        method="POST", url=f"{GATEWAY}{path}", content=stream, headers={"content-type": "text/event-stream"}
+    )
+    response = client.post(path, headers=vk, json=body)
+    assert response.status_code == 200, response.text
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_a_responses_tool_call_makes_the_round_trip(httpx_mock, vk, streamed):
+    call = {"type": "function_call", "id": "fc_1", "call_id": CALL, "name": "f", "arguments": '{"q": "ok"}'}
+    whole = {"id": "resp_1", "object": "response", "status": "completed", "output": [call]}
+    events = [
+        {"type": "response.output_item.added", "output_index": 0, "item": {**call, "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "item_id": CALL, "output_index": 0, "delta": '{"q": "ok"}'},
+        {"type": "response.function_call_arguments.done", "item_id": CALL, "output_index": 0, "arguments": '{"q": "ok"}'},
+        {"type": "response.output_item.done", "output_index": 0, "item": call},
+        {"type": "response.completed", "response": whole},
+    ]
+    reply = events if streamed else whole
+    body = {"model": "m", "input": "hi", "stream": streamed}
+    got = _post(httpx_mock, vk, "/v1/responses", reply, body)
+    if streamed:  # the arguments may be cut into more events than the provider sent
+        got = [event for event in got if not event["type"].endswith("arguments.delta")]
+        reply = [event for event in reply if not event["type"].endswith("arguments.delta")]
+    assert got == reply
+
+    seen = (got[-1]["response"] if streamed else got)["output"][0]["call_id"]
+    turn = {"type": "function_call_output", "call_id": seen, "output": "done"}
+    _post(httpx_mock, vk, "/v1/responses", whole, {"model": "m", "previous_response_id": "resp_1", "input": [turn]})
+    assert json.loads(httpx_mock.get_requests()[-1].content)["input"][0]["call_id"] == CALL
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_an_anthropic_web_search_turn_comes_back_as_sent(httpx_mock, vk, streamed):
+    result = {"type": "web_search_tool_result", "tool_use_id": SERVER_CALL, "content": []}
+    citation = {"type": "web_search_result_location", "url": "https://example.org/", "encrypted_index": INDEX}
+    events = [
+        {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "content": []}},
+        {"type": "content_block_start", "index": 0, "content_block": result},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "citations_delta", "citation": citation}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "message_stop"},
+    ]
+    whole = {"id": "msg_1", "type": "message", "content": [result, {"type": "text", "text": "ok", "citations": [citation]}]}
+    reply = events if streamed else whole
+    body = {"model": "claude-x", "stream": streamed, "messages": [{"role": "user", "content": "hi"}]}
+    assert _post(httpx_mock, vk, "/v1/messages", reply, body) == reply
+
+
+def test_a_retrieved_batch_keeps_its_file_ids(httpx_mock, vk):
+    batch = {"id": "batch_1", "object": "batch", "input_file_id": CALL, "output_file_id": CALL}
+    httpx_mock.add_response(method="GET", url=f"{GATEWAY}/v1/batches/batch_1", json=batch)
+    assert client.get("/v1/batches/batch_1", headers=vk).json() == batch
+
+
+PHONE = "+1 415 555 0132"
+KEY = VALUES["key"][0]
+MADE_BY_THE_MODEL = {
+    "attachments": [{"file_id": EMAIL}, {"file_id": KEY}],
+    "picture": {"type": "image", "mimeType": "image/png", "data": EMAIL},
+    "contacts": [{"type": "phone_call", "call_id": PHONE}],
+    "turn": {"role": "tool", "tool_call_id": EMAIL},
+}
+
+
+def _assert_scanned(got: Any) -> None:
+    text = json.dumps(got)
+    assert not [value for value in (EMAIL, KEY, PHONE) if value in text]
+    assert text.count("_REDACTED]") == 5
+
+
+@pytest.mark.parametrize("path", ["/v1/containers/cntr_1/files/cfile_1/content", "/v1/files/file-1/content"])
+def test_a_json_file_the_model_made_is_scanned(httpx_mock, vk, path):
+    httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=MADE_BY_THE_MODEL)
+    _assert_scanned(client.get(path, headers=vk).json())
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_an_answer_that_is_an_object_is_scanned(httpx_mock, vk, streamed):
+    message = {"role": "assistant", "content": MADE_BY_THE_MODEL}
+    reply: Any = {"choices": [{"index": 0, "delta" if streamed else "message": message}]}
+    body = {"model": "m", "stream": streamed, "messages": [{"role": "user", "content": "hi"}]}
+    _assert_scanned(_post(httpx_mock, vk, "/v1/chat/completions", [reply] if streamed else reply, body))
+
+
+def test_an_answer_under_a_key_of_its_own_is_scanned(httpx_mock, vk):
+    reply = {"success": True, "result": {"response": MADE_BY_THE_MODEL}}
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    _assert_scanned(_post(httpx_mock, vk, "/v1/chat/completions", reply, body))
+
+
+def test_the_data_part_of_an_agents_answer_is_scanned(httpx_mock, vk, monkeypatch):
+    monkeypatch.setattr("llm_shield_proxy.engines.crypto_vault.get_crypto_dek", lambda: b"k" * 32)
+    parts = [{"kind": "data", "data": MADE_BY_THE_MODEL}]
+    reply = {"jsonrpc": "2.0", "id": 1, "result": {"kind": "task", "artifacts": [{"parts": parts}]}}
+    params = {"message": {"role": "user", "parts": [{"kind": "text", "text": "hi"}]}}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": params}
+    _assert_scanned(_post(httpx_mock, vk, "/v1/a2a", reply, body))
+
+
+EMBEDDINGS = {"object": "list", "model": "m", "data": [{"object": "embedding", "index": 0, "embedding": VECTOR}]}
+PICTURES = {"created": 1, "data": [{"b64_json": VECTOR}, {"b64_json": VECTOR, "url": "https://example.org/1"}]}
+# (a path, the reply to it): the route the client called, with any prefix.
+ENCODED = [
+    ("/v1/embeddings", EMBEDDINGS), ("/openrouter/api/v1/embeddings", EMBEDDINGS), ("/openai/deployments/e/embeddings", EMBEDDINGS),
+    ("/v1/images/generations", PICTURES), ("/v1/images/edits", PICTURES), ("/openai/v1/images/variations", PICTURES),
+]
+encoded = pytest.mark.parametrize(("path", "reply"), ENCODED, ids=[path for path, _ in ENCODED])
+
+
+@encoded
+def test_encoded_data_of_its_own_route_comes_back_as_sent(httpx_mock, vk, path, reply):
+    assert _post(httpx_mock, vk, path, reply, {"model": "m", "input": "hi", "prompt": "hi"}) == reply
+    body = json.dumps(reply).encode()
+    assert json.loads(_restore_whole_reply(body, Vault(), path + "?api-version=1")) == reply  # the Envoy listener
+
+
+@encoded
+def test_encoded_data_of_another_route_is_scanned(httpx_mock, vk, path, reply):
+    chat = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    assert VECTOR not in json.dumps(_post(httpx_mock, vk, "/v1/chat/completions", reply, chat))
+    assert VECTOR not in json.dumps(_post(httpx_mock, vk, "/v1/chat/completions", [reply], {**chat, "stream": True}))
+    httpx_mock.add_response(method="GET", url=f"{GATEWAY}/v1/files/file-1/content", json=reply)
+    assert VECTOR not in client.get("/v1/files/file-1/content", headers=vk).text
+    for known in ("/v1/chat/completions", "/v1/my-embeddings", "/v1/embeddings/x", "/v1/images", None):
+        assert VECTOR.encode() not in (_restore_whole_reply(json.dumps(reply).encode(), Vault(), known) or b"")
+    # Its own name in the JSON is not the route.
+    for name in ("embeddings", "images"):
+        for walk in WALKS.values():
+            assert VECTOR not in json.dumps(walk({"type": name, "object": name, "route": name, **reply}))
+
+
+@encoded
+def test_every_other_field_of_such_a_reply_is_scanned(httpx_mock, vk, path, reply):
+    """An images reply holds the prompt as a model wrote it again."""
+    entry = {"revised_prompt": f"A card for {EMAIL}", "embeddings": EMAIL, "b64": EMAIL}
+    deeper = [{"data": [{"embedding": EMAIL, "b64_json": EMAIL}]}, {"arguments": {"embedding": EMAIL, "b64_json": EMAIL}}]
+    odd = [{"embedding": {"a": EMAIL}, "b64_json": [EMAIL]}]
+    sent = {**reply, "data": [*reply["data"], entry, *deeper, *odd], "embedding": EMAIL, "b64_json": EMAIL}
+    sent["other"] = {"data": [{"embedding": EMAIL, "b64_json": EMAIL}]}
+    got = _post(httpx_mock, vk, path, sent, {"model": "m", "input": "hi", "prompt": "hi"})
+    assert got["data"][: len(reply["data"])] == reply["data"]
+    assert EMAIL not in json.dumps(got)
+
+
+@fields
+@pytest.mark.parametrize("streamed", [False, True], ids=["whole", "streamed"])
+def test_the_same_field_in_text_the_model_wrote_is_scanned(httpx_mock, vk, reply_with, streamed):
+    """As the text of the answer and as the arguments of a tool call, both JSON the model wrote."""
+    text = json.dumps(reply_with(EMAIL))
+    pieces = [text[i : i + 9] for i in range(0, len(text), 9)] if streamed else [text]
+    events = []
+    for piece in pieces:
+        call = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": piece}}
+        message = {"role": "assistant", "content": piece, "tool_calls": [call]}
+        events.append({"id": "c", "choices": [{"index": 0, "delta" if streamed else "message": message}]})
+    events.append({"id": "c", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    body = {"model": "m", "stream": streamed, "messages": [{"role": "user", "content": "hi"}]}
+    got = _post(httpx_mock, vk, "/v1/chat/completions", events if streamed else events[0], body)
+    answer = arguments = ""
+    for event in got if streamed else [got]:
+        for choice in event["choices"]:
+            message = choice["delta" if streamed else "message"]
+            answer += message.get("content") or ""
+            arguments += "".join(call["function"]["arguments"] for call in message.get("tool_calls") or [])
+    assert EMAIL not in answer and "EMAIL_REDACTED" in answer
+    assert EMAIL not in arguments and "EMAIL_REDACTED" in arguments
