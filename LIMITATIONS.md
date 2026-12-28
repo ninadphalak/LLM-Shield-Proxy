@@ -771,7 +771,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   performance claim here requires a versioned runner committed to the repository, run end to end
   against every gateway compared, with its raw output published beside it.
 - There is no universal latency, throughput, availability, or memory guarantee. Rate limits,
-  retries, failover, load shedding, connection pools, and graceful shutdown reduce selected risks
+  retries, failover, connection pools, and graceful shutdown reduce selected risks
   but can still reject, duplicate, delay, or interrupt work.
 
 ## Compliance and certification are outside the package

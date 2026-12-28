@@ -22,13 +22,14 @@ Traffic passes through a 3-Tier detection cascade:
 Streaming responses often split replaced tokens across multiple Server-Sent Event (SSE) chunks. The `SSERehydrationBuffer` holds a precise lookahead buffer to reconstruct these fragmented tokens before sending them to the client, preserving both the data and the SSE protocol framing.
 
 ## 3. MCP Governance Plane
-The proxy implements a streaming JSON parser that extracts tool execution keys (`name` or `method`) from MCP requests. These are evaluated against a Role-Based Access Control (RBAC) policy. Unauthorized tool calls are blocked at the proxy layer, preventing the LLM from executing them.
+On `/v1/mcp` the proxy reads the method and the tool name from each MCP request. These are evaluated against a Role-Based Access Control (RBAC) policy. An unauthorized tool call is refused and does not reach the tool server. Tool calls in a model's reply on the provider routes are not checked against this policy.
 
 ## 4. Audit and Compliance Evidence
 The proxy emits verifiable audit records:
 - **Hash Chaining:** Every event contains the SHA-256 hash of the previous event.
 - **Digital Signatures:** Events are signed using an Ed25519 private key.
-- **OSCAL Artifacts:** Emits NIST OSCAL 1.2 assessment results.
+
+The `llm-shield-proxy assess` command writes NIST OSCAL 1.2 assessment results for a file of recorded traffic. The running proxy does not emit them.
 
 *Note: While these records are tamper-evident, achieving full WORM (Write Once, Read Many) compliance requires shipping these logs to an immutable storage backend (e.g., AWS S3 Object Lock).*
 

@@ -10,8 +10,8 @@
 | **LLM02: Insecure Output Handling** | Limits JSON/SSE parsing depth. Shows a placeholder for a value inside a URL of a reply, unless the caller sent that URL. |
 | **LLM04: Model Denial of Service** | Buffer, recursion, and payload size limits mitigate basic resource exhaustion attacks. |
 | **LLM06: Sensitive Information Disclosure** | 3-tier detection cascade redacts recognized PII before egress. |
-| **LLM07: Insecure Plugin Design** | Enforces JWT/DPoP authentication and RBAC policies on tool calls. |
-| **LLM08: Excessive Agency** | MCP tool allowlist policies. Agent loop circuit breaker stops repetitive polling. |
+| **LLM07: Insecure Plugin Design** | Enforces JWT/DPoP authentication and RBAC policies on tool calls sent to `/v1/mcp`. |
+| **LLM08: Excessive Agency** | MCP tool allowlist policies on `/v1/mcp`. Agent loop circuit breaker stops repetitive polling. |
 
 ## 22-Vector Threat Matrix Verification
 
@@ -27,7 +27,7 @@ The project includes automated adversarial testing for specific threat vectors.
 | **Markdown Image Exfiltration** | A stand-in inside a URL of a reply is not restored: the URL shows a placeholder such as `[EMAIL_1]` or `[EMAIL_REDACTED]`. So a client that loads an image or opens a link does not send the value to the server of that URL. The exceptions are a URL the caller sent, and a host that is the caller's own IP address. This covers images in the usual written forms, links and HTML, whole and streamed, in every mode that restores. The address of an inline `http(s)` image that holds a value or its stand-in is also replaced with `[IMAGE_EXFILTRATION_BLOCKED]`, except in `STATELESS_CRYPTO` mode. Other images are shown. What the rule does not read is in [LIMITATIONS.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/LIMITATIONS.md). |
 | **JSON Recursion Bomb** | Strict parsing depth limit (`max_depth=20`). |
 | **Slowloris Memory Exhaustion** | 64KB buffer limit and 1MB SSE line limit. |
-| **SSRF / DNS Rebinding** | Resolves all domains in tool calls and rejects loopback, link-local, and cloud metadata IPs. |
+| **SSRF / DNS Rebinding** | Resolves the domains in tool calls sent to `/v1/mcp` and rejects loopback, link-local, and cloud metadata IPs. |
 | **Audit Log Tampering** | SHA-256 hash chaining and Ed25519 digital signatures. |
 | **DPoP Proof Replay** | RFC 9449 `jti` replay cache rejects reused cryptographic proofs. |
 

@@ -6,8 +6,8 @@ the application, cryptographic module, deployment, or organization.
 
 ## OSCAL assessment output
 
-The offline assessment and decision-trace components can create OSCAL 1.2
-`assessment-results` artifacts. OSCAL is a machine-readable exchange format. The output records
+The offline `llm-shield-proxy assess` command creates OSCAL 1.2 `assessment-results` artifacts. The
+running proxy does not create them from its own decisions. OSCAL is a machine-readable exchange format. The output records
 selected observations; it does not prove that a control is effective or complete.
 
 The default assessment-plan reference is a placeholder. Replace it with the plan used by the

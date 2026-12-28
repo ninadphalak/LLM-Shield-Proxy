@@ -3,12 +3,12 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-The proxy generates privacy-safe, machine-readable OSCAL 1.2 `assessment-results` artifacts from runtime governance decisions and offline pilot assessments. This standardizes evidence transfer to GRC tools, but it is not a formal auditor attestation.
+The `llm-shield-proxy assess` command generates privacy-safe, machine-readable OSCAL 1.2 `assessment-results` artifacts from an offline pilot assessment. The running proxy does not generate them from its own decisions. This standardizes evidence transfer to GRC tools, but it is not a formal auditor attestation.
 
 ## How It Works
-Artifacts contain metadata about proxy observations (e.g., decision type, hashes, counts) but strictly omit the actual prompt text, detected PII values, or sensitive redaction tokens.
+Artifacts contain metadata about the observations (e.g., hashes, counts) but strictly omit the actual prompt text, detected PII values, or sensitive redaction tokens.
 
-* **Runtime Exporter:** The `DecisionTraceExporter` retains privacy-safe decision metadata in memory and serializes the observations into OSCAL format when requested.
+* **Library class:** `DecisionTraceExporter` can keep decision metadata in memory and serialize it into OSCAL format. No proxy route calls it. It records something only when your own Python code [calls it](universal-decision-trace-exporter.md).
 * **Offline Assessment:** The CLI command `llm-shield-proxy assess` generates OSCAL files without persisting source records, using deterministic UUIDs derived from the input fingerprint so assessments are reproducible.
 
 ## OSCAL 1.2 Compatibility Notice (Breaking Changes)
@@ -20,7 +20,7 @@ Artifacts contain metadata about proxy observations (e.g., decision type, hashes
 
 ## Implementation Details & Edge Cases
 * **Assessment Plan Placeholder:** The generated OSCAL artifacts use a placeholder `import-ap` value. You must replace this with your actual assessment-plan URN before treating the artifact as formal audit evidence.
-* **Delivery:** Delivery, retention, and downstream validation remain your responsibility. The proxy simply generates the artifact.
+* **Delivery:** Delivery, retention, and downstream validation remain your responsibility. The command simply generates the artifact.
 
 ## FAQ
 
@@ -28,7 +28,7 @@ Artifacts contain metadata about proxy observations (e.g., decision type, hashes
 A: No. They are designed to be privacy-safe and only contain structural metadata, hashes, and control outcomes.
 
 ## Practical Effect
-This feature provides a standardized, machine-readable format for security observations, making it easier to integrate proxy decisions into automated GRC pipelines and auditor reviews.
+This feature provides a standardized, machine-readable format for security observations, making it easier to bring assessment results into automated GRC pipelines and auditor reviews.
 
 ## Related Tests
 Tests: 
