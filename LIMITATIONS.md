@@ -683,8 +683,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   are not told apart, so nothing is kept for them. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off.
 - When the values of that earlier turn are not known (too old, another process without Redis, a restart),
   its stand-ins are not restored. The reply has the header `X-Shield-Previous-Response: unknown`. The proxy
-  cannot mark the stand-in in the text, because an invented value looks like any other value.
-- Not restored without the text being sent again: values of a `conversation` object, of a stored reply read
+  cannot mark the stand-in in the text, because an invented value looks like any other value. In
+  `STRUCTURAL_TAG` mode a tag of that turn can come back as a real value of the new turn, because the
+  numbers of the tags start again.
+- Not restored without the text being sent again: values of a `conversation` object, of an
+  `item_reference`, of a stored reply read
   with `GET /v1/responses/{id}`, and of an Assistants API thread.
 - Give each user or tenant who must not see another's values a virtual key of its own.
 - Keep the proxy's port on localhost or a private network. The example compose files in this

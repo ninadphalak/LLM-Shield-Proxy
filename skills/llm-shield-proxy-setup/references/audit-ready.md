@@ -56,8 +56,13 @@ that the file holds no key. Check the file with `llm-shield-proxy check-policies
 
 ### Redis
 
-Only if the plan has Redis. It holds the real values in plain text for as long as a session lasts, so use TLS
-and a password: `rediss://:<password>@<host>:6379/0`. The whole URL is a secret.
+Only if the plan has Redis. It holds the real values in plain text for as long as a session lasts (`SESSION_TTL_SECONDS`
+after the last use), so use TLS and a password: `rediss://:<password>@<host>:6379/0`. The whole URL is a secret.
+`SHIELD_ENCRYPTION_KEY` does not encrypt these values.
+
+Values of an OpenAI Responses request without a session id are kept there too, for the same time, so that the next turn
+gets them back. Without Redis they are in the proxy's memory. If nothing may be kept, set
+`KEEP_VALUES_FOR_NEXT_TURN=false`. A request with `"store": false` keeps nothing.
 
 If the certificate of that Redis comes from a private authority, mount the authority's certificate and add its
 path to the URL: `rediss://:<password>@<host>:6379/0?ssl_ca_certs=/etc/redis-ca/ca.pem`. `CA_BUNDLE_FILE` does

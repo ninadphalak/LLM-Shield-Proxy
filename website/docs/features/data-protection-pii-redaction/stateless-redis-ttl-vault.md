@@ -30,22 +30,34 @@ In the OpenAI Responses API a client can send only its new question and name the
 The proxy restores such a value without `X-Session-ID`. It keeps the values of each Responses request under the id of
 the reply, and the next request that names this id gets them back, over any number of turns.
 
-- **How long:** `SESSION_TTL_SECONDS` after the last use, one hour by default. In memory the proxy keeps the newest
-  `MAX_SESSION_VAULTS` replies.
+- **What is kept:** the real values with their stand-ins, in clear text, like a session. `SHIELD_ENCRYPTION_KEY` does
+  not encrypt them.
+- **How long:** `SESSION_TTL_SECONDS` after the last use, one hour by default. In memory each process keeps at most
+  `MAX_SESSION_VAULTS` replies and 32 MiB in all. Past that the least recently used one is dropped. The values of
+  all turns of one conversation count together toward `VAULT_MAX_ENTRIES_PER_SESSION`.
 - **More than one process or replica:** set `REDIS_URL`. Without it only the process that handled the earlier turn
   knows its values, and a restart forgets them.
 - **For whom:** only for the same client key in the same role. It does not work for callers who send no key at all.
 - **When the earlier turn is not known:** the request is still answered. The reply has the header
-  `X-Shield-Previous-Response: unknown`, and the proxy logs a warning. A value of an earlier turn then stays the
-  stand-in in the text. In the default masking mode a stand-in looks like a real address or number, so an application
-  that uses `previous_response_id` should check this header. All later turns of that conversation have it too. To go
-  on, start a new conversation and send the text again.
-- **To turn it off:** set `KEEP_VALUES_FOR_NEXT_TURN` to `false`. Nothing is kept for a request with `"store": false`.
+  `X-Shield-Previous-Response: unknown`, and the proxy logs a warning. The text of such a reply can be wrong where it
+  repeats a value of an earlier turn:
+  - In the default mode, `SYNTHETIC`, the stand-in stays. It looks like a real address or number.
+  - In `STRUCTURAL_TAG` the numbers of the tags start again. A tag of the earlier turn, such as `[EMAIL_1]`, can then
+    come back as the real address of the new turn, so as the wrong person's.
+
+  An application that uses `previous_response_id` should check this header. All later turns of that conversation have
+  it too. To go on, start a new conversation and send the text again.
+- **When Redis fails or takes over a second:** the earlier turn counts as not known, and the proxy logs a warning. It
+  then does not ask Redis for these values for 10 seconds, so not every request waits.
+- **To turn it off:** set `KEEP_VALUES_FOR_NEXT_TURN` to `false`. Values kept before are then not used any more, and
+  expire on their own. Nothing is kept for a request with `"store": false`.
 
 A request with `X-Session-ID` uses its session instead. Send the header on every turn of a conversation or on none.
+Values of a turn without the header are not restored in a turn with it. That reply has
+`X-Shield-Previous-Response: unknown` too, for as long as the proxy still knows the turn without the header.
 
 This covers `previous_response_id` in the masking modes `SYNTHETIC` and `STRUCTURAL_TAG`. `STATELESS_CRYPTO` needs no
-stored values. Not covered are the `conversation` field, a stored reply read again with
+stored values. Not covered are the `conversation` field, an `item_reference` in the input, a stored reply read again with
 `GET /v1/responses/{id}` (also the result of a request with `"background": true`), and the Assistants API.
 
 ## Performance Profile
