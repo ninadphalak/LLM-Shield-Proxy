@@ -39,7 +39,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
-from llm_shield_proxy.api import bedrock_sigv4, file_upload, session_vaults, upstream_io
+from llm_shield_proxy.api import bedrock_sigv4, file_upload, previous_turns, session_vaults, upstream_io
 from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
@@ -623,8 +623,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Move in-memory vault eviction off the request hot path.
     vault_eviction_task = None
     if isinstance(vault_store, VaultStore) and shutdown_ev is not None:
-        vault_eviction_task = asyncio.create_task(
-            vault_store.run_eviction_loop(settings.POLICIES_RELOAD_INTERVAL_SECONDS, shutdown_ev)
+        vault_eviction_task = asyncio.gather(
+            vault_store.run_eviction_loop(settings.POLICIES_RELOAD_INTERVAL_SECONDS, shutdown_ev),
+            previous_turns.memory_store.run_eviction_loop(settings.POLICIES_RELOAD_INTERVAL_SECONDS, shutdown_ev),
         )
 
     # Start gRPC ext_proc server in background
@@ -2311,6 +2312,16 @@ async def _proxy_catch_all_internal(
     )
     breaker_key = await digest_key() if breaker_on else None
 
+    # The values of the earlier turn that a Responses request names (without a session id).
+    turn: Optional[previous_turns.Turn] = None
+    if (
+        request.method == "POST"
+        and masking_mode in (MaskingMode.SYNTHETIC, MaskingMode.STRUCTURAL_TAG)
+        and previous_turns.applies_to(path)
+    ):
+        turn = previous_turns.Turn(vault_store, virtual_key_id, applied_role_name, vault, bool(x_session_id))  # type: ignore[arg-type]
+        await turn.load(body_bytes)
+
     # The one request scan: headers (control headers removed, the rest scanned) and the
     # body, before anything below reads, edits, logs or audits the request. Every branch
     # below forwards copies of what it returns.
@@ -2335,6 +2346,8 @@ async def _proxy_catch_all_internal(
     except request_scan.RequestRefused as refusal:
         setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
+    if turn is not None:
+        turn.scanned(scanned.body)
     headers = scanned.headers
     session_ref = scanned.session_ref
     # From here on the path is the scanned one: forwarded, retried, logged and audited.
@@ -2653,7 +2666,7 @@ async def _proxy_catch_all_internal(
             async def whole_reply(upstream_res: httpx.Response, upstream_body: bytes) -> Response:
                 """The client's reply to a whole body: of a request that asked for no stream, or of a
                 stream request the provider answered with one."""
-                res_headers = _without_framing_headers(upstream_res.headers)
+                res_headers = _without_framing_headers(upstream_res.headers) | (turn.headers if turn else {})
                 upstream_text = upstream_body.decode(upstream_res.encoding or "utf-8", errors="replace")
 
                 try:
@@ -2747,6 +2760,8 @@ async def _proxy_catch_all_internal(
                     if upstream_res.is_success and not (isinstance(res_json, dict) and res_json.get("error")):
                         # A reply of status 200 that holds an error is no answer.
                         await record_step_answered(breaker_ticket)
+                    if turn is not None:
+                        await turn.keep(res_json)
                     return JSONResponse(
                         content=rehydrated_res,
                         status_code=upstream_res.status_code,
@@ -2946,7 +2961,9 @@ async def _proxy_catch_all_internal(
                 if one_reply:
                     return await whole_reply(upstream_res, upstream_body)
 
-                res_headers = _without_framing_headers(upstream_res.headers)
+                res_headers = _without_framing_headers(upstream_res.headers) | (turn.headers if turn else {})
+                if turn is not None:
+                    provider_bytes = turn.watch(provider_bytes)
 
                 async def wrapped_stream() -> AsyncGenerator[bytes, None]:
                     if upstream_res is None:
