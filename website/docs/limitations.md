@@ -43,6 +43,31 @@ Canadian phone number.
 Personal data that the model writes on its own is not redacted, unless you set
 `ENABLE_RESPONSE_PII_REDACTION=true`.
 
+## Requests it does not handle
+
+"Directly" below means that the client calls the provider itself. Nothing in such a request is
+scanned or replaced.
+
+- **File uploads** (`/v1/files`), **audio transcription** and **image edits** are sent as
+  `multipart/form-data`. Each is refused with HTTP 400, `Invalid JSON body`, and nothing reaches the
+  provider. Call the provider directly for these.
+- **Gemini file uploads** are refused with HTTP 400. Put the text in the request itself, or upload
+  the file directly.
+- **The OpenAI Batch API** starts with a file upload, so the input file is refused with HTTP 400. Send
+  the requests one by one through the proxy, or run the batch directly.
+- **Anthropic Message Batches.** Creating a batch and reading its status go through the proxy. The
+  results do not: the SDK fetches them from Anthropic's own address, and the stand-ins in them are not
+  replaced with the real values. Send the requests one by one through the proxy when you need the real
+  values back.
+- **The Realtime API** (websocket). The proxy has no websocket route, so a session does not open
+  through it. Connect that client directly.
+
+## Can I exclude a request?
+
+No switch turns the proxy off for a single request. An app or job can get its own rules: give it its
+own proxy key, and give that key a role that keeps some types or values as they are. One request can
+also choose how values are replaced. See [Can I exclude a request?](policies.md#can-i-exclude-a-request).
+
 ## What it does not promise
 
 - It sees only the traffic you send through it. A client that calls the provider directly is not covered.
