@@ -1,12 +1,12 @@
 ---
 title: "Presidio for LLM calls: library or proxy?"
-sidebar_label: Migrating from Microsoft Presidio
-description: When Microsoft Presidio is enough, when a proxy in front of the LLM API saves work, and what each one finds on the same test set.
+sidebar_label: Migrating from Presidio
+description: When Presidio is enough, when a proxy in front of the LLM API saves work, and what each one finds on the same test set.
 ---
 
-# Migrating from Microsoft Presidio
+# Migrating from Presidio
 
-Microsoft Presidio finds and masks personal data. You use it as a Python library or run it as a
+Presidio finds and masks personal data. You use it as a Python library or run it as a
 service. It is not an LLM gateway. For LLM calls, something has to call it for each request and, if
 you want the real values back, restore them in the reply. Your own code can do that. So can a
 gateway: LiteLLM, for example, ships a
@@ -41,7 +41,7 @@ The proxy does better on others, such as secrets. See the scorecard for the figu
 
 ## Comparison
 
-| Feature | Microsoft Presidio | LLM-Shield-Proxy |
+| Feature | Presidio | LLM-Shield-Proxy |
 | :--- | :--- | :--- |
 | **Architecture** | Python library or HTTP services | Standalone reverse proxy / sidecar |
 | **Streaming (SSE)** | Your code, or a gateway that calls Presidio, handles the stream | Restores values in the streamed reply, including a value split across events |
