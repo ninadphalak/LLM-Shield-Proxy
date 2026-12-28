@@ -70,8 +70,8 @@ SESSION_HEADER = "X-Session-ID"
 # Carries the client key when Claude Code's own login takes the Authorization header.
 CLIENT_KEY_HEADER = "X-Shield-Virtual-Key"
 LOGIN_NOTE = (
-    "No ANTHROPIC_API_KEY is set, so Claude Code must be signed in with a claude.ai account. "
-    "A Claude Console account needs ANTHROPIC_API_KEY."
+    "No ANTHROPIC_API_KEY is set. A Claude Console account needs one, "
+    "so this run uses Claude Code's own claude.ai sign-in."
 )
 
 # The proxy's settings with a name other programs use too. Each holds no key, address or path,
