@@ -2274,15 +2274,14 @@ async def _proxy_catch_all_internal(
     )
     breaker_key = await digest_key() if breaker_on else None
 
-    # Without a session id, the values of the earlier turn that a Responses request names.
+    # The values of the earlier turn that a Responses request names (without a session id).
     turn: Optional[previous_turns.Turn] = None
     if (
         request.method == "POST"
-        and not x_session_id
         and masking_mode in (MaskingMode.SYNTHETIC, MaskingMode.STRUCTURAL_TAG)
         and previous_turns.applies_to(path)
     ):
-        turn = previous_turns.Turn(vault_store, virtual_key_id, applied_role_name, vault)  # type: ignore[arg-type]
+        turn = previous_turns.Turn(vault_store, virtual_key_id, applied_role_name, vault, bool(x_session_id))  # type: ignore[arg-type]
         await turn.load(body_bytes)
 
     # The one request scan: headers (control headers removed, the rest scanned) and the
