@@ -216,6 +216,12 @@ jobs:
         run: |
           pytest -v tests/test_real_clients_under_each_profile.py
 
+      - name: Run follow-up turns through the proxy with the real OpenAI SDK
+        env:
+          SHIELD_REQUIRE_SDKS: "1"
+        run: |
+          pytest -v tests/test_real_clients_follow_up_turns.py
+
   envoy-listener:
     runs-on: ubuntu-latest
     timeout-minutes: 20
