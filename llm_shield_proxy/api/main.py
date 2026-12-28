@@ -67,6 +67,7 @@ from llm_shield_proxy.core.startup_checks import (
     StartupRefusal,
     StartupRefusalReporter,
     check_before_serving,
+    extra_providers_refusal,
     on_egress_gateway,
     startup_summary,
 )
@@ -580,6 +581,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 f"Could not load the secrets from Vault at start-up ({reason}). "
                 "Fix the VAULT_ settings, or set ENABLE_VAULT_SECRETS=false if Vault is not used."
             ) from e
+        refusal = extra_providers_refusal(settings, vault_was_read=True)
+        if refusal:
+            raise StartupRefusal(refusal)
 
     # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
     # which can supply the key).
@@ -955,7 +959,7 @@ def _sent_credentials(sent_headers: Optional[Dict[str, Any]]) -> List[str]:
     # signs with are removed instead (the signature itself is good for that one request only).
     for configured in (settings.UPSTREAM_API_KEY, settings.FALLBACK_API_KEY, settings.OPENAI_API_KEY,
                        settings.GEMINI_API_KEY, settings.ANTHROPIC_API_KEY, getattr(settings, "DEEPSEEK_API_KEY", None),
-                       *bedrock_sigv4.secrets_in_use()):
+                       *provider_routes.named_provider_keys(), *bedrock_sigv4.secrets_in_use()):
         if isinstance(configured, str) and configured.strip():
             values.append(configured.strip())
     return sorted({v for v in values if len(v) >= 4}, key=len, reverse=True)
@@ -1899,9 +1903,12 @@ async def proxy_catch_all(
             route = provider_routes.choose_route(path, request.headers)
             logger.debug("Route rule: %s", route.rule)
             route_rule_ctx.set(route.rule if route.recorded else None)
+            # Here and nowhere else the name of an EXTRA_PROVIDERS entry is taken off the path.
+            path, raw_path = provider_routes.without_prefix(path, request.scope.get("raw_path"), route.name)
             response = await _proxy_catch_all_internal(
                 request,
                 path,
+                raw_path,
                 route,
                 x_session_id,
                 x_upstream_base_url,
@@ -1953,6 +1960,8 @@ def _record_traffic(request: Request, path: str, x_session_id: Optional[str], st
 async def _proxy_catch_all_internal(
     request: Request,
     path: str,
+    # An encoded `/` in a model ID (a Bedrock ARN) stays encoded on the way out.
+    raw_path: Optional[bytes],
     route: Union[provider_routes.Route, provider_routes.RouteRefused],
     x_session_id: Optional[str],
     x_upstream_base_url: Optional[str],
@@ -1960,14 +1969,12 @@ async def _proxy_catch_all_internal(
     background_tasks: Optional[BackgroundTasks] = None,
     policy_resolver: Optional[BasePolicyResolver] = None,
 ) -> Response:
-    # An encoded `/` in a model ID (a Bedrock ARN) stays encoded on the way out.
-    raw_path = request.scope.get("raw_path")
-
     # CORS Preflight
     if request.method == "OPTIONS":
         return preflight_response(request)
 
-    if _is_own_path(path):
+    # The full path as called: /ollama/v1/mcp is refused, a local server's own /ollama/health is not.
+    if _is_own_path(f"{route.name}/{path}"):
         return JSONResponse(
             status_code=404, content={"error": {"message": _NO_ROUTE_MESSAGE, "type": "not_found_error"}}
         )
@@ -2103,7 +2110,8 @@ async def _proxy_catch_all_internal(
 
     # Only now: the message says which providers this proxy has, so it is for a known caller.
     if isinstance(route, provider_routes.RouteRefused):
-        return _route_refused(400, route.message, "invalid_request_error", "no_provider_for_path")
+        error_type = "security_error" if route.status == 403 else "invalid_request_error"
+        return _route_refused(route.status, route.message, error_type, route.code)
     # The key of the provider the path named, for this caller's role. None when the path did not decide.
     routed_key = route.key()
     # The header the provider reads a key from (see upstream_credential).
@@ -2150,6 +2158,11 @@ async def _proxy_catch_all_internal(
         return _route_refused(
             403, provider_routes.role_key_message(route, path), "security_error", "role_key_is_for_openai"
         )
+    if route.named and client_has_provider_key and not settings.OVERRIDE_CLIENT_AUTH:
+        # ENABLE_OPEN_BYOK_PASSTHROUGH: nothing of such a caller was checked, and the entry's key is not for it.
+        return _route_refused(
+            403, provider_routes.callers_own_key_message(route), "security_error", "proxy_key_required"
+        )
 
     if client_chosen_host:
         # The key's policy is known now: the base URL's path is scanned before it is used.
@@ -2172,6 +2185,7 @@ async def _proxy_catch_all_internal(
     # `shield_key` matched a configured key by now, or its request has no Authorization left.
     login_in_use = bool(
         shield_key
+        and not route.named
         and not client_chosen_host
         and not role_upstream_key
         and carries_claude_login(headers, target_url)
@@ -2182,9 +2196,19 @@ async def _proxy_catch_all_internal(
     # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
     # operator's Bedrock runtime host, is signed with the proxy's AWS credentials as it goes
     # out (see bedrock_sigv4), so no provider key is added and the client's key is removed.
-    # A host the client picked is never signed for.
-    aws_sign = (is_virtual_key or settings.OVERRIDE_CLIENT_AUTH) and bedrock_sigv4.enabled()
-    if aws_sign and bedrock_sigv4.signs_for(upstream_host, urlparse(upstream_base).scheme):
+    # A host the client picked is never signed for, and no entry of EXTRA_PROVIDERS is.
+    aws_sign = (is_virtual_key or settings.OVERRIDE_CLIENT_AUTH) and bedrock_sigv4.enabled() and not route.named
+    if route.named:
+        # Its own key or none. Not the caller's, not one of the proxy's settings, not a role's.
+        for credential_header in KEY_HEADERS:
+            headers.pop(credential_header, None)
+        if routed_key:
+            put_provider_key(headers, routed_key, key_header)
+        elif route.named.key_name:
+            return _route_refused(
+                400, provider_routes.missing_key_message(route, path), "invalid_request_error", "provider_key_missing"
+            )
+    elif aws_sign and bedrock_sigv4.signs_for(upstream_host, urlparse(upstream_base).scheme):
         for credential_header in KEY_HEADERS:
             headers.pop(credential_header, None)
     elif login_in_use:
@@ -2516,6 +2540,8 @@ async def _proxy_catch_all_internal(
 
                     # target_provider is refined with payload
                     target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
+                    if route.named and not route.key_header and not request.headers.get("x-shield-provider"):
+                        target_provider = "openai"  # DEFAULT_UPSTREAM_PROVIDER is about UPSTREAM_BASE_URL
                     converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
 
                     # Inject the canary after PII redaction, so redaction cannot rewrite it. The

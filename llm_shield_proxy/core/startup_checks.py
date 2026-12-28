@@ -107,6 +107,26 @@ def url_setting_problems(settings: Any) -> List[str]:
     return [problem for problem in problems if problem]
 
 
+def extra_providers_refusal(settings: Any, vault_was_read: bool = False) -> str:
+    """The refusal line for EXTRA_PROVIDERS next to other settings and the environment, or "".
+
+    Its own form is checked when it is read (core/extra_providers.py)."""
+    from llm_shield_proxy.core import extra_providers
+
+    entries = extra_providers.configured(settings)
+    if entries and settings.AIR_GAPPED_MODE:
+        return (
+            "EXTRA_PROVIDERS cannot be used with AIR_GAPPED_MODE: its requests would not go through the egress gateway. "
+            "Unset one of them."
+        )
+    if settings.ENABLE_VAULT_SECRETS and not vault_was_read:
+        return ""  # the key can come from there
+    for entry in entries.values():
+        if entry.key_name and not extra_providers.key_of(entry, settings.ENABLE_VAULT_SECRETS):
+            return extra_providers.missing_key_text(entry)
+    return ""
+
+
 # Ends a refusal for processes without a shared store: the setting that starts anyway.
 SHARED_STATE_WARN_HINT = "Or set SHARED_STATE_CHECK=warn to start anyway."
 
@@ -246,6 +266,7 @@ def _check_before_workers(settings: Any) -> None:
         or (bedrock_sigv4_check(settings)[0] if find_spec("botocore") is None else "")
         or name_service_problem
         or query_forward_refusal(settings)
+        or extra_providers_refusal(settings)
         # With Vault on the key can come from there, so only a worker knows it.
         or ("" if settings.ENABLE_VAULT_SECRETS else weak_key_refusal(settings.SHIELD_ENCRYPTION_KEY, settings.removed_settings_text()))
     )
@@ -399,7 +420,7 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(ner_plugin_refusal)
     if ner_plugin_warning:
         server_log.warning("%s", ner_plugin_warning)
-    refusal = query_forward_refusal(settings)
+    refusal = query_forward_refusal(settings) or extra_providers_refusal(settings)
     if refusal:
         raise StartupRefusal(refusal)
     refusal, warning = redaction_choices_check(settings, pii_engine)
