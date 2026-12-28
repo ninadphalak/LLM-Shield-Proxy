@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import _WORDS_BEFORE_A_VERSION, pii_engine
+from llm_shield_proxy.engines.pii_engine import _WORDS_BEFORE_A_VERSION, PIIEngine, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
 client = TestClient(app)
@@ -121,6 +121,14 @@ def test_a_version_leaves_with_the_type_of_an_address_when_that_is_off(monkeypat
     monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "IP_ADDRESS")
     text = "version 4.18.2.1 on 10.2.0.7"
     assert _sent(text) == text
+
+
+def test_a_custom_pattern_may_be_named_version_number(monkeypatch, tmp_path):
+    path = tmp_path / "patterns.yaml"
+    path.write_text("custom_patterns:\n  - name: VERSION_NUMBER\n    pattern: 'BLD-[0-9]{6}'\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "CUSTOM_REGEX_PATH", str(path))
+    sent = PIIEngine().redact_text("ship BLD-123456 as version 4.18.2.1", Vault())
+    assert sent == "ship [VERSION_NUMBER_1] as version 4.18.2.1"
 
 
 BESIDE = [

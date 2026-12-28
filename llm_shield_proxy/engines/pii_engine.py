@@ -2899,8 +2899,9 @@ _VERSION_BEFORE_CHARS = max(map(len, _WORDS_BEFORE_A_VERSION)) + 3
 # netstat print it ("10.0.0.5.443"), and what stands before it is an address.
 _PARTS_AFTER = re.compile(r"\.[0-9](?![0-9]{1,4}(?![0-9]|\.[0-9]))")
 _PART_BEFORE = re.compile(r"[0-9]\.\Z")
-# The type of a version number until _resolve_overlaps drops it. No finding has it.
-_VERSION = "VERSION_NUMBER"
+# The type of a version number until _resolve_overlaps drops it. No finding has it. The name of a custom
+# pattern is free text, so this is one that nobody writes.
+_VERSION = "\0version"
 
 
 def _part_of_a_version(text: str, span: _Span) -> bool:
