@@ -32,6 +32,9 @@ them, so no code changes, unless the code passes an address of its own. The Open
       key: SHIELD_CLIENT_KEY
 ```
 
+Streamed replies and tool calls need no setting. The proxy puts the values back in both. Calls to an MCP server
+go another way: see [MCP tools](https://llmshieldproxy.com/docs/guides/mcp-tool-governance).
+
 Change every place that you found in step 1. A client that still calls the provider directly goes past
 the proxy.
 
@@ -49,6 +52,49 @@ if the project uses one.
 ```python
 client = Anthropic(base_url="http://127.0.0.1:8000", api_key=os.environ["SHIELD_CLIENT_KEY"])
 ```
+
+## Azure OpenAI
+
+```python
+client = AzureOpenAI(azure_endpoint="http://127.0.0.1:8000", api_key=os.environ["SHIELD_CLIENT_KEY"], api_version="2024-10-21")
+```
+
+The address has no `/v1`. Keep the project's own `api_version` and deployment names. If the project sets
+`AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, change only those two values.
+
+A project that uses the plain `OpenAI` client with an address ending in `/openai/v1` keeps that ending:
+`http://127.0.0.1:8000/openai/v1`.
+
+The proxy holds an Azure key. If the project signs in to Azure without a key, tell the person that this
+set-up needs one.
+
+## Gemini
+
+```python
+client = genai.Client(api_key=os.environ["SHIELD_CLIENT_KEY"], http_options={"base_url": "http://127.0.0.1:8000"})
+```
+
+This is Google's own SDK, `google-genai`. The address has no `/v1`. A project that calls Gemini with an OpenAI
+SDK follows [OpenAI SDK](#openai-sdk). The proxy's `UPSTREAM_BASE_URL` is not the same for the two: see
+[choose-settings.md](choose-settings.md#provider).
+
+## Amazon Bedrock
+
+With an OpenAI SDK, on Bedrock's OpenAI-compatible route:
+
+```python
+client = OpenAI(base_url="http://127.0.0.1:8000/openai/v1", api_key=os.environ["SHIELD_CLIENT_KEY"])
+```
+
+With boto3, the client key goes in the variable `AWS_BEARER_TOKEN_BEDROCK`. The AWS SDK sends such a key over
+HTTPS only, so the proxy needs [TLS](https://llmshieldproxy.com/docs/deployment#tlshttps-deployment) first:
+
+```python
+client = boto3.client("bedrock-runtime", region_name="us-east-1", endpoint_url="https://<proxy>:8000")
+```
+
+For the proxy with an AWS role in place of a Bedrock key:
+[Bedrock with an AWS role](https://llmshieldproxy.com/docs/deployment#bedrock-with-an-aws-role).
 
 ## LangChain and LlamaIndex
 

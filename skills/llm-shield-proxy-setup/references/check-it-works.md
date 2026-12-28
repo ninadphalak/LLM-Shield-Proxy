@@ -93,6 +93,9 @@ curl -s http://127.0.0.1:8000/v1/guard/redact \
 
 The answer holds a made-up address and a made-up card number. This is what the provider would see.
 
+Then do the same with invented text shaped like the project's own, with its ids and names in it. Show the person
+what is replaced and what is not. [tune-detection.md](tune-detection.md) has the commands and the settings.
+
 ## 4. The application goes through the proxy
 
 This makes one real call to the provider, which can cost a little. Tell the person first.
@@ -124,9 +127,17 @@ README, that still describe the old way.
 | What you see | What to do |
 | :--- | :--- |
 | `401`, `Invalid Proxy API Key` | The client's key is not in `VALID_VIRTUAL_KEYS`. Compare where both come from, not the values. |
+| `403`, `Unauthorized virtual key` | A policies file is in force and gives this key no role. See [different rules](choose-settings.md#different-rules-for-each-team-or-application). |
+| `413` | The request is over a size limit. The message names it: `MAX_PAYLOAD_SIZE_BYTES` for "payload exceeds", `PAYLOAD_MAX_SCAN_CHARS` for "more text than the proxy scans". Send less, or raise that setting. |
+| `400`, `Invalid JSON body` on a file upload | The proxy refuses form uploads, such as to `/v1/files`. Send the file inside the message. |
 | `500`, `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
 | `Upstream provider answered HTTP 401` | The provider refused the provider key. The person checks it. |
 | `503` with `REDIS_URL` set | The proxy cannot reach Redis. |
+| `503`, `Could not connect to the upstream provider` | The proxy cannot reach `UPSTREAM_BASE_URL`, or does not trust its certificate. For a certificate of the company's own, set `CA_BUNDLE_FILE`. |
+| A value was replaced that should have stayed | See [tune-detection.md](tune-detection.md#a-value-was-replaced-that-should-have-stayed). The person decides: what stays is sent to the provider. |
+| A value reached the provider that is an id, project or client of their own | Add a pattern: [tune-detection.md](tune-detection.md#their-own-ids-project-names-and-client-names). |
+| A reply shows a made-up value, or a tag such as `[EMAIL_1]` | See [tune-detection.md](tune-detection.md#a-reply-shows-a-made-up-value-or-a-stand-in). |
+| Long conversations are slow | Each turn scans the whole conversation. Set `SCAN_CACHE_ENABLED` to `true` and send an `X-Session-ID` header. A name model or name service adds time too. |
 | The proxy does not start | Its last log line names the setting. |
 | LiteLLM: no `guard/` lines | LiteLLM did not call the proxy. Check its version and `default_on: true`. |
 | LiteLLM: `404` for each call | `api_base` must not end in `/v1`. |

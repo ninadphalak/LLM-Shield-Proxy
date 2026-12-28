@@ -17,13 +17,20 @@ The person makes a client key with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"` and stores it where the project keeps
 its other secrets.
 
+To add or remove a client key, the person changes the list. The proxy reads its environment only at the
+start, so restart it, or start the container again with the new list. Keys in a settings file in the proxy's own
+folder [are read again without a restart](https://llmshieldproxy.com/docs/deployment#changing-the-files-while-the-proxy-runs).
+
 ## Provider
 
 | Provider | `UPSTREAM_BASE_URL` | Key setting |
 | :--- | :--- | :--- |
 | OpenAI | leave unset (`https://api.openai.com`) | `OPENAI_API_KEY` |
 | Anthropic | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
-| Gemini API | `https://generativelanguage.googleapis.com` | `GEMINI_API_KEY` |
+| Gemini API, called with Google's own SDK | `https://generativelanguage.googleapis.com` | `GEMINI_API_KEY` |
+| Gemini API, called with an OpenAI SDK | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
+| Azure OpenAI | `https://<resource>.openai.azure.com` | `UPSTREAM_API_KEY` |
+| Amazon Bedrock with a Bedrock API key | `https://bedrock-runtime.<region>.amazonaws.com` | `UPSTREAM_API_KEY` |
 | DeepSeek | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
 | Groq | `https://api.groq.com/openai/v1` | `UPSTREAM_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `UPSTREAM_API_KEY` |
@@ -53,6 +60,9 @@ For Amazon Bedrock with an AWS role, read
 | Read PDF and Word files in requests | `DOCUMENT_SCAN` set to `redact` or `block` | `off` | The project sends no such files. |
 | Long conversations of a coding agent | `SCAN_CACHE_ENABLED` set to `true`, and an `X-Session-ID` header from the client | `false` | Short requests. |
 | Names of people | `NER_PLUGIN_URL`, a name service the person runs | not set | The person accepts that names reach the provider. |
+| Their own ids, project names or client names | `CUSTOM_REGEX_PATH`, a file the person writes: see [tune-detection.md](tune-detection.md#their-own-ids-project-names-and-client-names) | not set | The text holds none. |
+| Replies for people to read, such as chat, summaries and e-mail | `SHIELD_DEFAULT_MASKING_MODE` set to `STRUCTURAL_TAG` | `SYNTHETIC` | An agent's tool calls must carry the values. |
+| The provider's certificate comes from the company's own authority | `CA_BUNDLE_FILE`, the path of a PEM file | not set | The provider has a public certificate. For the provider the file replaces the public list, so it must hold every authority the proxy needs. |
 
 Notes:
 
@@ -80,6 +90,48 @@ Notes:
   has the steps. The service sees the text before it is redacted, so it must run in the person's own
   network.
 
+## Customer or patient data
+
+- **Names of people are sent as written with the default settings.** Ask whether to set up a name service
+  with `NER_PLUGIN_URL` (1.13.0 or later), and say what it costs: one more service to run, and more time for
+  each request.
+- **Some other details are not found either,** such as a city or a ZIP code on its own and most dates. Read the
+  [limitations page](https://llmshieldproxy.com/docs/limitations) and name the ones that matter for this text.
+- **Files.** PDF and Word files are sent unread until `DOCUMENT_SCAN` is on. Text inside pictures is not read.
+- **Their own ids,** such as a customer or case number, need a pattern:
+  [tune-detection.md](tune-detection.md#their-own-ids-project-names-and-client-names).
+- **The proxy does not make anybody HIPAA or GDPR compliant.** It can support a program that the person runs. Say so
+  under "Not covered" in the plan.
+
+For health data follow [Using it with patient data](https://llmshieldproxy.com/docs/compliance/patient-data). More:
+[HIPAA](https://llmshieldproxy.com/docs/compliance/hipaa) and [GDPR](https://llmshieldproxy.com/docs/compliance/gdpr).
+
+## Different rules for each team or application
+
+Each team or application gets a client key of its own, and a policies file gives that key a role. A role can
+hold settings such as these:
+
+```yaml
+roles:
+  support_app:
+    SHIELD_DEFAULT_MASKING_MODE: STRUCTURAL_TAG
+  build_agent:
+    REDACTION_DISABLED_TYPES: [PHONE]
+virtual_keys:
+  "<client key of the support app>": "support_app"
+  "<client key of the build agent>": "build_agent"
+```
+
+- The file holds client keys. You write the roles, the person puts the keys in, and git ignores the file.
+- Each key must also be in `VALID_VIRTUAL_KEYS`. A key with no role gets HTTP 403, unless the file sets a
+  `default_role`.
+- `POLICIES_FILE_PATH` is the path of the file. The default is `policies.yaml` in the folder where the proxy starts.
+- The person checks the file before the start with `llm-shield-proxy check-policies policies.yaml` (1.14.0 or
+  later). It shows no key.
+- A role that turns a type off sends that type to the provider. Ask first.
+
+The [policies page](https://llmshieldproxy.com/docs/policies) has every name a role can hold.
+
 ## Leave these as they are
 
 | Setting | Default | Why |
@@ -92,6 +144,6 @@ Notes:
 
 For an audit or a customer's security review, read [audit-ready.md](audit-ready.md).
 
-Rate limits, audit log files, roles per client key, TLS, Vault, air-gapped networks and time limits
+Rate limits, audit log files, TLS, Vault, air-gapped networks and time limits
 are in the [deployment guide](https://llmshieldproxy.com/docs/deployment) and on the
 [policies page](https://llmshieldproxy.com/docs/policies). Bring them up only if the person asks.
