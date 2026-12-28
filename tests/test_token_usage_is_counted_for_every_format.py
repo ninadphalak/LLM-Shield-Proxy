@@ -6,6 +6,7 @@ nothing to llm_shield_tokens_total, and a stream that repeats its running total 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -14,12 +15,14 @@ from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 
 from llm_shield_proxy.api import main
-from llm_shield_proxy.api.main import app
+from llm_shield_proxy.api.main import app, app_state
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.observability import metrics
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.usage_meter import UsageMeter
 from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+from llm_shield_proxy.streaming.streaming import rehydrate_sse_stream
 
 CLIENT_KEY = "sk-proj-mock-key"
 OPENAI, ANTHROPIC = "https://api.openai.com", "https://api.anthropic.com"
@@ -121,6 +124,7 @@ CASES = {
     "gemini-array": (GEMINI + "streamGenerateContent", GEMINI_STREAM, OPENAI, COUNTED_GEMINI),
     "ollama": ("/api/chat", [OLLAMA_LINE, OLLAMA_DONE], OPENAI, ("llama3.2", 8, 4, 12)),
     "chat": (CHAT, {**CHAT_CHUNK, "usage": _running_total(5)["usage"]}, OPENAI, ("gpt-4o", 10, 5, 15)),
+    "gemini-path-openai-reply": (GEMINI + "generateContent", {**CHAT_CHUNK, "usage": _running_total(5)["usage"]}, OPENAI, ("gpt-4o", 10, 5, 15)),
     # Some servers send the running total on every chunk.
     "chat-running-totals": (CHAT, [_running_total(n) for n in (1, 3, 5)], OPENAI, ("gpt-4o", 10, 5, 15)),
 }
@@ -148,7 +152,7 @@ def test_a_reply_without_usage_counts_nothing(metered, path, reply, upstream, _c
     assert records == [] and metric == {}
 
 
-@pytest.mark.parametrize("name", ["messages-streamed", "responses-streamed", "gemini-sse", "ollama"])
+@pytest.mark.parametrize("name", ["messages", "chat", "messages-streamed", "responses-streamed", "gemini-sse", "ollama"])
 def test_metering_changes_no_byte_and_off_means_off(metered, name):
     metering_on, records, _ = metered(*CASES[name][:3])
     records.clear()
@@ -187,3 +191,42 @@ def test_a_value_that_is_no_count_is_ignored(bad):
     assert meter._counts() == (3211, 1, 3212)  # what a stream that is cut here reports
     meter.read({"type": "message_delta", "usage": {"input_tokens": bad, "cache_read_input_tokens": bad, "output_tokens": 40}})
     assert meter._counts() == (3211, 40, 3251)  # the good counts stay
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_stream_through_the_envoy_listener_is_counted_for_the_vaults_key(monkeypatch, on):
+    """The listener gives the stream reader no meter, so the reader makes one."""
+    records, tasks = [], []
+    monkeypatch.setattr(settings, "ENABLE_FINOPS_METERING", on)
+    monkeypatch.setattr(AuditLogger, "log_finops_metered", lambda *args, **role: records.append(args))
+    monkeypatch.setattr(app_state, "spawn_background_task", tasks.append)
+
+    async def read():
+        async def events():
+            for event in CLAUDE_STREAM:
+                yield f"data: {json.dumps(event)}\n\n".encode()
+
+        async for _ in rehydrate_sse_stream(events(), Vault(virtual_key_id="k"), path="v1/messages", client_format="anthropic"):
+            pass
+        for task in tasks:
+            await task
+
+    asyncio.run(read())
+    assert [record[1:] for record in records] == ([("k", *COUNTED_CLAUDE)] if on else [])
+
+
+@pytest.mark.parametrize("part", [1, "usage", None, [CLAUDE_REPLY], {"usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}], ids=repr)
+def test_a_part_that_is_no_object_and_a_total_of_zero_count_nothing(part):
+    meter = UsageMeter("openai", "k", None)
+    meter.read(part)
+    assert not meter.has_usage
+
+
+def test_the_record_is_written_when_the_metric_fails(monkeypatch):
+    records = []
+    monkeypatch.setattr(AuditLogger, "log_finops_metered", lambda *args, **role: records.append(args[2:]))
+    monkeypatch.setattr(metrics, "llm_shield_tokens_total", None)
+    meter = UsageMeter("responses", "k", None)
+    meter.read(RESPONSE)
+    meter.write()
+    assert records == [("gpt-5", 12, 7, 19)]

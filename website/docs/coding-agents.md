@@ -366,7 +366,12 @@ Other providers were not tested.
   proxy's key (the file then reaches Google unscanned), and name its `uri` in the request you
   send through the proxy.
 - **FinOps metering counts tokens, not money.** The tokens of these agents are counted for each
-  proxy key and model, streamed or not. There is no price, budget or spending cap. See
+  proxy key and model, streamed or not. There is no price, budget or spending cap. A reply you
+  stop early, for example with Esc in Claude Code, counts its input and only the output the
+  provider had reported until then, which is almost none. Not counted: Claude on Vertex AI,
+  Bedrock's own routes, a Responses API reply fetched later (background mode), and the tokens
+  Anthropic spends on compacting a conversation on its side. Through the Envoy listener, only
+  streamed OpenAI and Anthropic replies are counted. See
   [FinOps stream_options injection](features/ultra-low-latency-streaming-traffic-engineering/automatic-finops-stream-options-injection.md).
 
 ## Added time
