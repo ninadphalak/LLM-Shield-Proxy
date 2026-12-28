@@ -549,7 +549,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   by the path the client called; a reply on such a path without that format's own fields is
   restored like a reply on any other route. With `ENABLE_WATERMARKING` on, no watermark is
   added to these replies (1.8.0 appended one to an Ollama stream in a shape the ollama client
-  cannot read). FinOps metering does not count them. An error the proxy answers itself on these
+  cannot read). An error the proxy answers itself on these
   routes keeps the OpenAI error shape.
 - On the Anthropic Messages API, values are restored in text, tool-call input, thinking and
   citations (`cited_text`, `document_title`, `title`, and the `source` of a search result). The

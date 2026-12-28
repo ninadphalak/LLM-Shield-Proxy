@@ -47,6 +47,8 @@ from llm_shield_proxy.api.mcp_router import mcp_router, warn_if_mcp_policy_is_em
 from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
     VIRTUAL_KEY_HEADER,
+    carries_claude_login,
+    no_usable_login_message,
     provider_key_header,
     put_provider_key,
 )
@@ -80,10 +82,10 @@ from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
     llm_shield_sse_active_streams,
-    token_count,
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import framework_telemetry_off, propagator, tracer
+from llm_shield_proxy.observability.usage_meter import UsageMeter, usage_format
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
@@ -1278,20 +1280,29 @@ def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
     return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
 
 
-def _prepare_native_anthropic_headers(headers: Dict[str, Any], target_provider: Optional[str]) -> None:
+def _move_bearer_to_x_api_key(headers: Dict[str, Any]) -> None:
+    """Moves a bearer credential into `x-api-key`. A caller's own `x-api-key` stays when there is none."""
+    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
+    if bearer:
+        headers["x-api-key"] = bearer
+    headers.pop("authorization", None)
+
+
+def _prepare_native_anthropic_headers(
+    headers: Dict[str, Any], target_provider: Optional[str], keep_bearer: bool = False
+) -> None:
     """Credential and version headers for a native Messages request bound for Anthropic.
 
     A bearer credential (the proxy's injected key, or a caller's own) moves into
     `x-api-key`, as on the converted route. The client's own `anthropic-version` is kept,
     since its body is written for that version; ANTHROPIC_API_VERSION fills in a missing one.
-    Any other provider's headers are left as they are.
+    Any other provider's headers are left as they are. `keep_bearer` is for a claude.ai login,
+    which Anthropic reads from `Authorization` only.
     """
     if target_provider != "anthropic":
         return
-    bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-    if bearer:
-        headers["x-api-key"] = bearer
-    headers.pop("authorization", None)
+    if not keep_bearer:
+        _move_bearer_to_x_api_key(headers)
     if not headers.get("anthropic-version"):
         headers["anthropic-version"] = settings.ANTHROPIC_API_VERSION
 
@@ -2130,6 +2141,19 @@ async def _proxy_catch_all_internal(
             return _refusal_response(refusal)
         target_url = _upstream_target(upstream_base, path, raw_path)
 
+    # ANTHROPIC_LOGIN_PASSTHROUGH: the caller proved itself with a proxy key in
+    # X-Shield-Virtual-Key, and its own claude.ai login goes to Anthropic as it was sent. Any
+    # other destination, route or caller takes the branches below, which never forward it.
+    # `shield_key` matched a configured key by now, or its request has no Authorization left.
+    login_in_use = bool(
+        shield_key
+        and not client_chosen_host
+        and not role_upstream_key
+        and carries_claude_login(headers, target_url)
+        # A proxy key is never sent on, also when it stands where the login should be.
+        and not match_configured_key(headers["authorization"].removeprefix("Bearer ").strip(), valid_keys)
+    )
+
     # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
     # operator's Bedrock runtime host, is signed with the proxy's AWS credentials as it goes
     # out (see bedrock_sigv4), so no provider key is added and the client's key is removed.
@@ -2138,6 +2162,9 @@ async def _proxy_catch_all_internal(
     if aws_sign and bedrock_sigv4.signs_for(upstream_host, urlparse(upstream_base).scheme):
         for credential_header in KEY_HEADERS:
             headers.pop(credential_header, None)
+    elif login_in_use:
+        for key_name in KEY_HEADERS[1:]:
+            headers.pop(key_name, None)
     # Centralized Virtual Key Swapping
     elif is_virtual_key:
         parsed_url = urlparse(upstream_base)
@@ -2164,6 +2191,17 @@ async def _proxy_catch_all_internal(
                             "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
                             "it. Leave X-Shield-Virtual-Key out to use your own provider key."
                         ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+        elif shield_key and settings.ANTHROPIC_LOGIN_PASSTHROUGH:
+            # 400, not 500: Claude Code retries a 500 for minutes before it shows the message.
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": no_usable_login_message(headers, PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY")),
                         "type": "invalid_request_error",
                     }
                 },
@@ -2469,14 +2507,12 @@ async def _proxy_catch_all_internal(
                         # Move a bearer credential into x-api-key. An Anthropic SDK caller sends
                         # x-api-key and no Authorization; overwriting it unconditionally replaced
                         # the caller's own key with "" and every such request answered 401.
-                        bearer = headers.get("authorization", "").replace("Bearer ", "").strip()
-                        if bearer:
-                            headers["x-api-key"] = bearer
-                        headers.pop("authorization", None)
+                        if not login_in_use:
+                            _move_bearer_to_x_api_key(headers)
                     else:
                         # A native Messages call keeps its body, path and reply shape; only the
                         # credential and version headers are made right for Anthropic.
-                        _prepare_native_anthropic_headers(headers, target_provider)
+                        _prepare_native_anthropic_headers(headers, target_provider, keep_bearer=login_in_use)
                         redacted_bytes = jsonio.dumps(redacted_payload)
             except ToolConversionError as e:
                 # A tool call or tool message the conversion cannot carry faithfully. The
@@ -2622,6 +2658,11 @@ async def _proxy_catch_all_internal(
                     applied_role_name=applied_role_name,
                 )
 
+            def reply_meter(reply_format: str) -> UsageMeter:
+                """Counts the tokens the provider reports for this request's reply."""
+                fmt = usage_format(reply_format, path, converted_to_anthropic)
+                return UsageMeter(fmt, virtual_key_id, session_ref, applied_role_name)
+
             async def whole_reply(upstream_res: httpx.Response, upstream_body: bytes) -> Response:
                 """The client's reply to a whole body: of a request that asked for no stream, or of a
                 stream request the provider answered with one."""
@@ -2682,26 +2723,15 @@ async def _proxy_catch_all_internal(
                     if watermark_text and isinstance(rehydrated_res, dict):
                         _append_watermark(rehydrated_res, watermark_text)
 
-                    # FinOps Usage Metering for REST (an array reply carries no usage object)
-                    if enable_finops_metering and background_tasks is not None and isinstance(res_json, dict):
-                        usage = res_json.get("usage", {})
-                        if usage and isinstance(usage, dict):
-                            prompt_tokens = usage.get("prompt_tokens", 0)
-                            completion_tokens = usage.get("completion_tokens", 0)
-                            total_tokens = usage.get("total_tokens", 0)
-                            model = res_json.get("model", "unknown")
-
-                            def _record_metrics(v_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, s_id: Optional[str]) -> None:
-                                try:
-                                    from llm_shield_proxy.observability.metrics import llm_shield_tokens_total
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
-                                except Exception as e:
-                                    logger.error("Failed to record token metrics (%s)", type(e).__name__)
-                                AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
-
-                            if token_count(total_tokens) != 0:
-                                background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
+                    # FinOps Usage Metering for REST
+                    if enable_finops_metering and background_tasks is not None:
+                        # A native path's reply without that format's own shape is read as OpenAI's.
+                        shape = native_format if native_format and native_reply_shaped(native_format, res_json) else None
+                        meter = reply_meter(shape or client_api_format(path))
+                        for part in res_json if isinstance(res_json, list) else [res_json]:
+                            meter.read(part)
+                        if meter.has_usage:
+                            background_tasks.add_task(meter.write)
 
                     # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.
                     if (
@@ -2940,12 +2970,13 @@ async def _proxy_catch_all_internal(
                         raise RuntimeError("Expected upstream_res to be initialized")
                     llm_shield_sse_active_streams.inc()
                     client_format = native_format or client_api_format(path)
+                    meter = reply_meter(client_format) if enable_finops_metering else None
                     try:
                         # The values of a JSON-RPC body travel in the body itself (see json_rpc).
                         finish = json_rpc_restorer(v3_cipher) if is_v3 and v3_cipher else None
                         if native_format:
                             reader = rehydrate_native_stream(
-                                provider_bytes, vault, native_format, path, request_id, finish=finish
+                                provider_bytes, vault, native_format, path, request_id, finish=finish, meter=meter
                             )
                         else:
                             reader = rehydrate_sse_stream(
@@ -2958,6 +2989,7 @@ async def _proxy_catch_all_internal(
                                 client_format=client_format,
                                 hide_added_usage=hide_added_usage,
                                 finish=finish,
+                                meter=meter,
                             )
                         answer = StreamAnswer(breaker_ticket, done_line_counts=not converted_to_anthropic)
                         async for b_chunk in reader:

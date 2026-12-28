@@ -813,6 +813,15 @@ class Settings(BaseSettings):
         ),
     )
 
+    ANTHROPIC_LOGIN_PASSTHROUGH: bool = Field(
+        default=False,
+        description=(
+            "Send Claude Code's own claude.ai login to https://api.anthropic.com in the Authorization header it "
+            "came in. Only for a caller with a key of VALID_VIRTUAL_KEYS in X-Shield-Virtual-Key, on /v1/messages "
+            "and /v1/messages/count_tokens. `llm-shield-proxy agent claude` turns it on for a run without an API key."
+        ),
+    )
+
     # Rate Limiting
     ENABLE_RATE_LIMITING: bool = Field(default=False, description="Enable distributed Token Bucket rate limiter")
     RATE_LIMIT_RPM: int = Field(default=6000, description="Requests per minute per virtual key")
