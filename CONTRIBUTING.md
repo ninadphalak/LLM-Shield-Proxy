@@ -43,7 +43,8 @@ To protect the bounded streaming path, pull requests must preserve the published
 Every line in `skills/llm-shield-proxy-setup/` is an instruction that a coding agent follows on somebody's
 machine. So a change to it is reviewed like code. A change is not accepted if it makes an agent:
 
-- send data anywhere, other than the gap report in `SKILL.md`, which the person reads and approves first;
+- send data anywhere;
+- open an issue or a pull request for the person;
 - fetch and run something from the network that the skill did not run before;
 - show or copy a key;
 - weaken a safe default;
