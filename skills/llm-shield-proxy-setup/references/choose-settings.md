@@ -90,6 +90,8 @@ Notes:
 
 ## Everything else
 
+For an audit or a customer's security review, read [audit-ready.md](audit-ready.md).
+
 Rate limits, audit log files, roles per client key, TLS, Vault, air-gapped networks and time limits
 are in the [deployment guide](https://llmshieldproxy.com/docs/deployment) and on the
 [policies page](https://llmshieldproxy.com/docs/policies). Bring them up only if the person asks.

@@ -1,6 +1,6 @@
 ---
 name: llm-shield-proxy-setup
-description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
+description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
 license: Apache-2.0
 ---
 
@@ -26,8 +26,9 @@ the ones that the plan needs.
   always set. The proxy listens on `127.0.0.1` unless other machines must reach it.
   `TELEMETRY_ENABLED` stays off. Never choose the profile `permissive` unless the person asks for it
   and you have told them that personal data can then reach the provider when a scan fails.
-- **Sign nobody up.** Do not subscribe the person to anything, add them to a list of users, or open
-  an issue for them.
+- **Sign nobody up.** Do not subscribe the person to anything, or add them to a list of users. Open
+  no issue for them, except the [gap report](#report-what-this-skill-did-not-cover), and that only after they
+  read its exact text and said yes.
 - **Use invented data only.** Never test with a real person's data or a real key in a message.
 - **Do not guess a setting.** If a setting is not in this skill, look it up in the
   [deployment guide](https://llmshieldproxy.com/docs/deployment).
@@ -81,6 +82,10 @@ message, with the options and your recommendation. Skip each question the projec
    the line is not there, the profile is not active: set the single settings instead.
 5. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
    needs Redis. *Recommended: no, one copy.*
+6. **Is an audit, a compliance deadline or a customer's security review the reason for this set-up?** For
+   example SOC 2, HIPAA, ISO 27001 or a vendor questionnaire. If yes, the plan also needs
+   [audit-ready.md](references/audit-ready.md): a durable signed audit log, a token on the metrics, rate limits.
+   *Recommended: skip it unless one is coming.*
 
 If the person has no preference, take the recommended answers and say so in the plan.
 
@@ -89,7 +94,8 @@ If the person has no preference, take the recommended answers and say so in the 
 Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Read the one
 file for the way of running, [run-local.md](references/run-local.md),
 [run-compose.md](references/run-compose.md) or [run-kubernetes.md](references/run-kubernetes.md), and the
-client's part of [wire-clients.md](references/wire-clients.md). Change nothing yet. Then show a plan with
+client's part of [wire-clients.md](references/wire-clients.md). If the answer to question 6 is yes, also read
+[audit-ready.md](references/audit-ready.md). Change nothing yet. Then show a plan with
 these parts:
 
 ```text
@@ -105,7 +111,8 @@ To undo it:       <put the old base URL and key back, stop the proxy>
 Under "Not covered", always say that names of people are not detected with the default settings and
 that detection is not complete. Add the points of the
 [limitations page](https://llmshieldproxy.com/docs/limitations) that matter for this project, such as
-images or PDF files if it sends them.
+images or PDF files if it sends them. For an audit, also say that the proxy does not make anybody compliant,
+and what stays the person's job.
 
 Do not change anything before the person says yes.
 
@@ -116,6 +123,8 @@ First start the proxy. Follow the file for the way of running that you read in s
 - pip or one Docker container: [run-local.md](references/run-local.md)
 - Docker Compose: [run-compose.md](references/run-compose.md)
 - Kubernetes: [run-kubernetes.md](references/run-kubernetes.md)
+
+For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start.
 
 If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
 that line the profile is not active. Then set the single settings of question 4 and start again.
@@ -128,8 +137,9 @@ If a step fails, stop and show the message. Do not switch a safe default off to 
 
 ## Step 5: prove it works
 
-Follow part 4 of [check-it-works.md](references/check-it-works.md). Report results as they are. Do not say it
-works if a check failed or could not run.
+Follow part 4 of [check-it-works.md](references/check-it-works.md). For an audit, also do
+[Check the records](references/audit-ready.md#check-the-records). Report results as they are. Do not say it works if a
+check failed or could not run.
 
 ## Step 6: close
 
@@ -144,3 +154,31 @@ Tell the person, in a few lines:
   [security announcements page](https://llmshieldproxy.com/docs/security-announcements). They decide
   whether to subscribe, and they do it themselves.
 - How to undo the set-up.
+- For an audit: where the audit files are, who copies them to storage that cannot be changed, and what stays
+  the person's job.
+
+## Report what this skill did not cover
+
+This is for a gap only: the person needed something that this skill and the linked docs had no answer for, or
+a step here was wrong or out of date. If nothing was missing, skip this section.
+
+Offer it once, at the end of the job. Do not bring it up during the job. If the person says no, drop it and do
+not ask again.
+
+1. **Write the report.** Say what the person tried to do, in general words, which step or file of this skill, the
+   proxy's version, how it runs, the client library or tool, and what worked in the end.
+2. **Leave these out, always:** a key, a real value, a host name, an internal URL, the name of a company or a
+   person, the contents of a file, and a log line with data.
+3. **Show all of it,** the title too. Say that the issue is public and shows their GitHub name. Post only
+   after a yes to that exact text. If the text changes, ask again.
+4. **Post it.** If `gh` is signed in, run
+   `gh issue create --repo ninadphalak/LLM-Shield-Proxy --title "Skill gap: <short title>" --body-file <file>`.
+   Otherwise give the person the text and the
+   [form](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=skill-gap.yml) to paste it in.
+
+If data or a key got past the proxy, do not open an issue. Give the person the
+[security policy](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/SECURITY.md), which has the private way.
+
+If the person has a working fix and wants to give it, a pull request to `skills/llm-shield-proxy-setup/` is
+welcome. The same rules hold. See
+[CONTRIBUTING.md](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/CONTRIBUTING.md#changes-to-the-setup-skill).

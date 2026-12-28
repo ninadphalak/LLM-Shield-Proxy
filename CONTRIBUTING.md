@@ -38,6 +38,21 @@ To protect the bounded streaming path, pull requests must preserve the published
 - Preserve negative results and known limitations. If evidence is missing, say that directly.
 - Treat examples as starting points, not deployment-ready configurations.
 
+## Changes to the setup skill
+
+Every line in `skills/llm-shield-proxy-setup/` is an instruction that a coding agent follows on somebody's
+machine. So a change to it is reviewed like code. A change is not accepted if it makes an agent:
+
+- send data anywhere, other than the gap report in `SKILL.md`, which the person reads and approves first;
+- fetch and run something from the network that the skill did not run before;
+- show or copy a key;
+- weaken a safe default;
+- act without asking first.
+
+Every setting, command and link the skill names must exist. `tests/test_setup_skill.py` checks this. If you
+found a gap but have no fix, use the
+[skill gap form](https://github.com/ninadphalak/LLM-Shield-Proxy/issues/new?template=skill-gap.yml).
+
 ## Submission Workflow
 1. Fork the repository and create a feature branch (`git checkout -b feature/amazing-feature`).
 2. Commit your changes with clear, descriptive commit messages.
