@@ -187,6 +187,14 @@ def credential_query_names(configured: Any) -> list[str]:
 # which reads the live settings and so cannot be imported here.
 MASKING_MODES: tuple[str, ...] = ("SYNTHETIC", "STRUCTURAL_TAG", "SCRUB", "STATELESS_CRYPTO", "HMAC")
 
+# What each SHIELD_PROFILE sets, where the operator did not set it. "balanced" is the defaults.
+# The table in website/docs/deployment.md ("How strict: profiles") shows the same values.
+PROFILES: dict[str, dict[str, Any]] = {
+    "strict": {"ENABLE_RESPONSE_PII_REDACTION": True, "UNMAPPED_BLOB_POLICY": "block"},
+    "balanced": {},
+    "permissive": {"SHIELD_FAILURE_MODE": "FAIL_OPEN", "NER_PLUGIN_ON_ERROR": "warn"},
+}
+
 
 def _parse_virtual_keys(value: Optional[str]) -> frozenset[str]:
     return frozenset(k.strip() for k in (value or "").split(",") if k.strip())
@@ -826,6 +834,14 @@ class Settings(BaseSettings):
     )
 
     # Resilience & Failure Modes
+    SHIELD_PROFILE: Literal["strict", "balanced", "permissive"] = Field(
+        default="balanced",
+        description=(
+            "Sets a group of settings at once (see PROFILES). 'strict' refuses the request or removes the "
+            "value when in doubt. 'balanced' is the defaults. 'permissive' keeps the traffic flowing when a "
+            "scan fails, so personal data can then reach the provider. A setting the operator sets wins."
+        ),
+    )
     SHIELD_FAILURE_MODE: Literal["FAIL_CLOSED", "FAIL_OPEN"] = Field(
         default="FAIL_CLOSED", description="Default behavior upon engine failure"
     )
@@ -1500,6 +1516,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @field_validator("SHIELD_PROFILE", mode="before")
+    @classmethod
+    def profile_in_any_case(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
     @field_validator("SHIELD_DEFAULT_MASKING_MODE")
     @classmethod
     def masking_mode_exists(cls, value: str) -> str:
@@ -1508,6 +1529,13 @@ class Settings(BaseSettings):
             words = ", ".join(f"'{mode}'" for mode in MASKING_MODES[:-1])
             raise PydanticCustomError("literal_error", f"Input should be {words} or '{MASKING_MODES[-1]}'")  # type: ignore[arg-type]
         return value
+
+    @model_validator(mode="after")
+    def apply_profile(self) -> "Settings":
+        for name, value in PROFILES[self.SHIELD_PROFILE].items():
+            if name not in self.model_fields_set:
+                self.__dict__[name] = value  # not setattr: that would mark it as set by the operator
+        return self
 
     @model_validator(mode="after")
     def compute_valid_virtual_keys_set(self) -> "Settings":

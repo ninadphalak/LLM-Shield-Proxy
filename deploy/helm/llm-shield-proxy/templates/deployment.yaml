@@ -112,6 +112,10 @@ spec:
               value: {{ .Values.config.expectedReplicas | default $replicas | quote }}
             - name: SHARED_STATE_CHECK
               value: {{ .Values.config.sharedStateCheck | default "warn" | quote }}
+            {{- with .Values.config.profile }}
+            - name: SHIELD_PROFILE
+              value: {{ . | quote }}
+            {{- end }}
             - name: VAULT_ADDR
               value: {{ .Values.config.vaultAddr | quote }}
             - name: ENABLE_MTLS

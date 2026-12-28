@@ -24,6 +24,49 @@ llm-shield-proxy --host 127.0.0.1 --port 8000
 
 At startup the proxy warns if no client could authenticate. Every other setting below is optional.
 
+## How strict: profiles
+
+`SHIELD_PROFILE` sets a group of settings at once. Choose one of three:
+
+| Profile | In one line | What you give up |
+| :--- | :--- | :--- |
+| `strict` | When in doubt, refuse the request or remove the value. | A value the model rephrased can be removed from the reply. Some files and pictures are refused with `HTTP 413`. |
+| `balanced` (default) | The defaults: a request that cannot be scanned is refused. | Personal data the model writes itself reaches the client. Files the proxy cannot read are sent on. |
+| `permissive` | When a scan fails, keep the traffic flowing. | Personal data can reach the provider when a scan fails. |
+
+The values each profile gives:
+
+| Setting | `strict` | `balanced` | `permissive` |
+| :--- | :--- | :--- | :--- |
+| `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` | `FAIL_CLOSED` | `FAIL_OPEN` |
+| `NER_PLUGIN_ON_ERROR` | `refuse` | `refuse` | `warn` |
+| `ENABLE_RESPONSE_PII_REDACTION` | `true` | `false` | `false` |
+| `UNMAPPED_BLOB_POLICY` | `block` | `warn` | `warn` |
+
+A setting you set yourself wins over the profile, also when you set it to its default value. A
+[role](policies.md) wins over both for its keys. The name can be written in any case, with spaces around
+it. Any other value, an empty one included, stops the start with a message that lists the three names.
+The `Profile:` line at start-up names the profile, the settings it changed and the ones you set yourself:
+
+```text
+  Profile: strict (ENABLE_RESPONSE_PII_REDACTION=true); set by you: UNMAPPED_BLOB_POLICY=warn
+```
+
+Before you choose `strict`:
+
+- It refuses ordinary pictures sent as Ollama `images` or as Bedrock Converse images, when the base64 text is
+  longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (8192 characters). If you send such pictures, set
+  `UNMAPPED_BLOB_POLICY=warn` beside `strict`. See
+  [Request field coverage](features/data-protection-pii-redaction/request-field-coverage.md#blobs).
+- It does not read PDF or Word files. To turn that on, see
+  [PDF and Word documents](features/data-protection-pii-redaction/pdf-and-word-documents.md#install).
+
+Before you choose `permissive`, read what `FAIL_OPEN` does in the row for `SHIELD_FAILURE_MODE` under
+[Security & Authentication](#security--authentication).
+
+These profiles are not the detector profiles of the custom patterns file (`profiles:` in the file
+`CUSTOM_REGEX_PATH` names). Those choose which patterns run.
+
 ## Complete Configuration Reference
 
 At start-up the proxy checks the names in the `.env` files and `config.yaml` it read. A name that is likely a misspelling of a setting gets one warning, with the file, the name and "Did you mean ...?"; the line is ignored. Other names that are not settings of this version (names for other programs, or settings only a newer version has) are ignored and listed in one INFO line per file, at most 8 names. An environment variable whose name is likely a misspelling of a setting gets the same warning, and no other environment variable is mentioned. A name that starts as those of a provider's SDK or of the platform do (such as `ANTHROPIC_`, `OPENAI_`, `AWS_` or `OTEL_`) is left alone. The value is never logged.
@@ -114,7 +157,7 @@ one worker per container. `--reload` makes the same check first and exits with s
 Besides the environment, the proxy reads settings from files. When two places set the same
 setting, the later one in this list wins:
 
-1. The default value.
+1. The default value, or the value the [profile](#how-strict-profiles) gives.
 2. A `.env` file inside the installed `llm_shield_proxy` package folder, if there is one.
 3. `.env` in the working folder.
 4. Only when the working folder has no `config.yaml`: the nearest `.env` file in the working
@@ -124,7 +167,7 @@ setting, the later one in this list wins:
    (`max_retries: 0`). A key with no value leaves the setting as the steps above set it.
 
 When every start-up check has passed, the proxy logs one summary at INFO level: where it listens and
-forwards, what it detects, the session store, the failure mode, the Envoy listener and the MCP server.
+forwards, what it detects, the session store, the profile, the failure mode, the Envoy listener and the MCP server.
 `Policies file:` gives the path of the policies file in force, how many roles it holds, how many keys
 it gives a role and the name of its default role, or `none`. The last line, `Settings files read:`, gives the paths of the
 `.env` files and `config.yaml` it read, or `none`. The summary never holds a key or what a settings
@@ -196,6 +239,7 @@ Provide the central API keys the proxy will use to authenticate with upstream pr
 | `OVERRIDE_CLIENT_AUTH` | `False` | Strip the client's API key and replace it with the proxy's configured upstream API key. |
 | `UPSTREAM_KEY_HEADER` | `auto` | The header that carries a provider key the proxy adds: for a virtual key, under `OVERRIDE_CLIENT_AUTH`, and `FALLBACK_API_KEY` on a failover. `auto` sends it in `x-goog-api-key` on the Gemini API, in `api-key` on Azure OpenAI, and as `Authorization: Bearer` everywhere else (an Anthropic Messages request still gets `x-api-key`). The Gemini API is a path ending in `:generateContent` or `:streamGenerateContent` on any host but Vertex AI (a host ending in `aiplatform.googleapis.com`, or a path with `/projects/` and `/locations/` segments), or any path on `generativelanguage.googleapis.com` except the OpenAI-compatible one (`/openai/`). Azure OpenAI is a host ending in `.openai.azure.com` or `.cognitiveservices.azure.com`, a path starting with `/openai/` on a host ending in `.services.ai.azure.com` (Azure AI Foundry), or a path with `/openai/deployments/`. `authorization` sends `Authorization: Bearer` everywhere, as 1.9.x did. A Gemini key sent as `?key=` is not used under either value: send it in the `x-goog-api-key` header. |
 | `CORS_ALLOWED_ORIGINS` | `""` | Comma-separated list of the browser origins (scheme, host and port, such as `https://app.example.com`; one slash at the end is ignored) whose pages may call the proxy and read its replies. An allowed origin is named in `Access-Control-Allow-Origin` on the preflight answer and on every reply of the provider routes, `/v1/guard/*` and `/v1/mcp`, streams and errors included, and those replies carry `Vary: Origin`. The proxy's own pages (`/metrics`, the health checks, `/docs`) never name an origin, so no page of another site can read them. Its preflight answer also allows the request headers the page asks to send, such as the ones the provider SDKs add (at most 50 names; past that it allows none). An origin that is not listed gets no such header. `*` allows every origin. `Access-Control-Allow-Credentials` is never sent, so a page sends its key in a header, not in a cookie. Empty, no page of another origin can read a reply. The provider's own `Access-Control-*` headers are never passed on, whether this is set or empty. |
+| `SHIELD_PROFILE` | `balanced` | Sets a group of settings at once: `strict`, `balanced` or `permissive`. See [How strict: profiles](#how-strict-profiles). |
 | `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` | Security posture on unexpected errors (`FAIL_CLOSED` terminates, `FAIL_OPEN` bypasses). In a streamed reply, an error while one event is handled, or an event that is a JSON list or string, ends the stream under `FAIL_CLOSED`; under `FAIL_OPEN` it concerns that event only, which is scanned (with `ENABLE_RESPONSE_PII_REDACTION`) and restored as a whole, and the next event is handled as usual. A value cut between that event and the one before or after it is not caught. When the scan of a reply itself fails (`ENABLE_RESPONSE_PII_REDACTION`), `FAIL_CLOSED` answers a whole reply with `HTTP 502` (`reply_scan_failed`) and ends a stream with an error event (`shield_stream_aborted`): text the stream sent before stays with the client, and text still held is not sent. `FAIL_OPEN` sends the text not scanned and logs a WARNING. Up to 1.15.0 it was sent in both modes. Each `data:` line is read on its own, and a line that is not JSON is scanned and restored as text in both modes. On the native Gemini and Ollama routes a list or string is scanned and restored as a whole in both modes. When the session store (`REDIS_URL`) cannot be reached, answers too slowly (5 seconds) or fails while a request with `X-Session-ID` loads its vault: `FAIL_CLOSED` refuses the request with `HTTP 503` (`session_store_unavailable`) and forwards nothing; `FAIL_OPEN` redacts the request with a vault kept for that request only (it holds at most `VAULT_MAX_ENTRIES_PER_SESSION` values), restores the reply from it, and saves nothing for the session. When the store fails later in the request, while new values are recorded in it, the request is refused with `HTTP 503` (`session_store_unavailable`) in both modes. Any other check that needs the store, such as the agent loop breaker, answers `HTTP 503` when the store fails, in both modes. Stored session data the proxy cannot read does not block the session: unreadable entries are skipped, a count that is not a whole number is set again from the stored entries, and a session key that is not a Redis hash is removed and a new vault started. |
 | `ENABLE_AGENT_BREAKER` | `True` | Answer 429 when one session sends the same agent step `AGENT_BREAKER_THRESHOLD` times in a row and the provider answered the ones before. Retries after a provider error, plain chat turns and parallel calls do not count. With `False` no breaker state is kept. Settable per role. See [the agent loop breaker](features/advanced-threat-defense-enterprise-resilience/composite-agent-loop-circuit-breaker.md). |
 | `AGENT_BREAKER_THRESHOLD` | `3` | How many times in a row a step may be sent before it is refused. With `3`, a step answered twice is refused the third time. |
