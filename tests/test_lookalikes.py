@@ -3,9 +3,9 @@
 The detection scorecard's clean texts showed which ordinary text the proxy rewrote. These
 rules cover a database URL's user on a private host read as an email, a bare nine-digit run or
 two groups of four digits read as a phone, and a card-shaped number with no issuer prefix that
-fails Luhn. Each number is still replaced next to a word that says what it is. Version and
-build numbers are not covered: "version 10.20.30.40" may name a real host, and a number
-glued to a dotted build number may be a real phone.
+fails Luhn. Each number is still replaced next to a word that says what it is. A number glued
+to a dotted build number may be a real phone, so it is not covered. Version numbers have their
+own file, test_a_number_after_the_word_version_is_not_an_ip_address.py.
 Each rule here has a test that the lookalike reaches the provider unchanged and a test that
 the real value of the same shape is still replaced.
 """
@@ -72,8 +72,6 @@ def test_a_lookalike_reaches_the_provider_unchanged(text, httpx_mock):
 STILL_REPLACED = {
     "an IP address after another word": ("Connect to 10.20.30.40 now.", "10.20.30.40"),
     "an IP address after 'server'": ("server 4.2.1.0 is down", "4.2.1.0"),
-    "an IP address after 'version'": ("the server is running version 10.20.30.40", "10.20.30.40"),
-    "an IP address after 'firmware'": ("The firmware 10.20.30.40 build is stable.", "10.20.30.40"),
     "an email in a URL with no port": ("see https://alice.smith@example.com/x", "alice.smith@example.com"),
     "an email": ("mail alice.smith@example.com today", "alice.smith@example.com"),
     "a phone": ("call 415-555-0134 now", "415-555-0134"),

@@ -2889,10 +2889,44 @@ def _digits(value: str) -> str:
     return "".join(character for character in value if character.isdigit())
 
 
+# The words after which a number in four parts is a version, or a place in a document, not an address.
+# Not a word that also stands before a real address: "ssh -v 10.0.0.5", "release 10.0.0.5 from the DHCP
+# pool", "table 10.0.0.5", "build: 10.0.0.5" (a host).
+_WORDS_BEFORE_A_VERSION = ("version", "ver", "firmware", "section", "clause", "chapter", "figure")
+_VERSION_BEFORE = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(_WORDS_BEFORE_A_VERSION) + r")(?:[:=#] ?| )\Z", re.I)
+_VERSION_BEFORE_CHARS = max(map(len, _WORDS_BEFORE_A_VERSION)) + 3
+_FOUR_PARTS = re.compile(r"[0-9]+(?:\.[0-9]+){3}")
+_ANOTHER_PART = re.compile(r"\.[0-9]")
+
+
+def _without_versions(text: str, spans: List[_Span], left: Optional[List[_Span]]) -> List[_Span]:
+    """`spans` without the numbers in exactly four parts that stand right after a word such as "version".
+
+    The last step, on the findings as they would be replaced: one that took in more than the four parts
+    stays, and no other finding changes. `left` gets the numbers that are sent.
+    REDACT_LOOKALIKES=true keeps them all."""
+    if settings.REDACT_LOOKALIKES:
+        return spans
+    versions = [
+        span
+        for span in spans
+        if span[2] == "IP_ADDRESS"
+        and _FOUR_PARTS.fullmatch(span[3]) is not None
+        and _VERSION_BEFORE.search(text[max(0, span[0] - _VERSION_BEFORE_CHARS) : span[0]]) is not None
+        and _ANOTHER_PART.match(text, span[1]) is None
+    ]
+    if not versions:
+        return spans
+    if left is not None:
+        left += versions
+    places = {span[0] for span in versions}  # no two findings start at one place
+    return [span for span in spans if span[0] not in places]
+
+
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans` without lookalikes: ordinary numbers and the user and private host of a URL with
-    a port. Version and build numbers that look like an IP address or a phone are not covered, since
-    text that looks like one ("version 10.20.30.40", "2024.212555.1234") may hold a real one.
+    a port. A build number that looks like a phone is not covered, since text that looks like one
+    ("2024.212555.1234") may hold a real one. For version numbers see _without_versions.
     REDACT_LOOKALIKES=true keeps them, as earlier versions did."""
     if settings.REDACT_LOOKALIKES:
         return raw_spans
@@ -4491,7 +4525,8 @@ class PIIEngine:
 
         # Request text only: a reply scan reads a held window of a stream, too short for the
         # key-word check, so replies are read as in 1.8.0, streamed or not.
-        if metered and not formats_of_1_8:
+        request_text = metered and not formats_of_1_8
+        if request_text:
             found = raw_spans
             raw_spans = _without_hashes_and_ids(text, raw_spans)
             raw_spans = _without_lookalikes(text, raw_spans)
@@ -4502,7 +4537,8 @@ class PIIEngine:
         disabled = choices.disabled if choices is not None else ()
         repeats = (lambda: iter(())) if formats_of_1_8 else _repeats(text, raw_spans, disabled)
         if choices is None:
-            return _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())
+            spans = _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())
+            return _without_versions(text, spans, left) if request_text else spans
         # The operator's choices, in this one place. A type turned off leaves before the overlap
         # rule, so a detection of another type that overlaps it is kept whole.
         if choices.disabled:
@@ -4515,7 +4551,7 @@ class PIIEngine:
             # Compared as they now are: the space cut from a card is not something it grew past.
             raw_spans = sorted((_at_its_edges(span) for span in raw_spans), key=lambda span: span[0])
             spans = _without_allowed_values(spans, raw_spans, choices.allow, metered)
-        return spans
+        return _without_versions(text, spans, left) if request_text else spans
 
     def redact_text(
         self,
