@@ -43,8 +43,9 @@ AS_WRITTEN = [
     # Right after a word that names a version or a place in a document.
     "version 4.18.2.1",
     "Firmware 10.2.0.7",
+    "v4.18.2.1 is out",
     "Section 3.2.1.4.",
-    "version: 4.18.2.1, build=10.2.0.7, clause#3.2.1.4",
+    "version: 4.18.2.1, firmware=10.2.0.7, clause#3.2.1.4",
     # A date and time.
     "Backup 20261103140509",
     "Backup 20261103140509 done",
@@ -79,6 +80,15 @@ REPLACED = [
     ("ip_table 10.2.0.7", "ip_table [IP_ADDRESS_1]"),
     ("the version on 10.2.0.7", "the version on [IP_ADDRESS_1]"),
     ("version, 10.2.0.7", "version, [IP_ADDRESS_1]"),
+    # Words that also stand before a real address: a flag, a verb, a routing table, a host.
+    ("ssh -v 10.0.0.5", "ssh -v [IP_ADDRESS_1]"),
+    ("ping -v 192.168.1.50", "ping -v [IP_ADDRESS_1]"),
+    ("nmap -v 192.168.1.10", "nmap -v [IP_ADDRESS_1]"),
+    ("curl -v 10.0.0.5:8080/health", "curl -v [IP_ADDRESS_1]:8080/health"),
+    ("nc -v 10.0.0.5 22", "nc -v [IP_ADDRESS_1]"),  # the port goes with the address
+    ("Please release 192.168.1.50 from the DHCP pool", "Please release [IP_ADDRESS_1] from the DHCP pool"),
+    ("ip route show table 10.0.0.5", "ip route show table [IP_ADDRESS_1]"),
+    ("web: 10.0.0.4, build: 10.0.0.5", "web: [IP_ADDRESS_2], build: [IP_ADDRESS_1]"),
     # A full stop after the address, a prefix length, a port.
     ("Connect to 10.2.0.7.", "Connect to [IP_ADDRESS_1]."),
     ("192.168.1.1", "[IP_ADDRESS_1]"),

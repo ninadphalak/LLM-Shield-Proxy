@@ -2890,11 +2890,10 @@ def _digits(value: str) -> str:
 
 
 # The words after which a number in four parts is a version, or a place in a document, not an address.
-_WORDS_BEFORE_A_VERSION = (
-    "version", "ver", "v", "release", "firmware", "build",
-    "section", "clause", "chapter", "figure", "table",
-)
-_VERSION_BEFORE = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(_WORDS_BEFORE_A_VERSION) + r")(?:[:=#] ?| )?\Z", re.I)
+# Not a word that also stands before a real address: "ssh -v 10.0.0.5", "release 10.0.0.5 from the DHCP
+# pool", "table 10.0.0.5", "build: 10.0.0.5" (a host). In "v4.18.2.1" no address is found anyway.
+_WORDS_BEFORE_A_VERSION = ("version", "ver", "firmware", "section", "clause", "chapter", "figure")
+_VERSION_BEFORE = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(_WORDS_BEFORE_A_VERSION) + r")(?:[:=#] ?| )\Z", re.I)
 _VERSION_BEFORE_CHARS = max(map(len, _WORDS_BEFORE_A_VERSION)) + 3
 # More parts after the four. One number of two to five digits alone is a port, as tcpdump and BSD
 # netstat print it ("10.0.0.5.443"), and what stands before it is an address.
