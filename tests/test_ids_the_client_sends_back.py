@@ -25,7 +25,7 @@ from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.vault import Vault
 
 LETTERS = string.ascii_letters + string.digits
-RESPONSES, MESSAGES = "/v1/responses", "/v1/messages"
+RESPONSES, MESSAGES, BATCHES = "/v1/responses", "/v1/messages", "/v1/messages/batches"
 
 
 def _uuid(rng: random.Random) -> str:
@@ -43,6 +43,10 @@ FORMS: Dict[str, Callable[[random.Random], str]] = {
 LONG = FORMS["48 letters and digits"](random.Random(1))
 
 
+def _batch(*items: Dict[str, Any]) -> Dict[str, Any]:
+    return {"requests": [{"custom_id": f"item-{at}", "params": {"messages": [], **item}} for at, item in enumerate(items)]}
+
+
 def _tool(**fields: Any) -> Dict[str, Any]:
     return {"input": "hi", "tools": [fields]}
 
@@ -57,6 +61,8 @@ FIELDS: Dict[str, Any] = {
         RESPONSES, lambda sent: _tool(type="code_interpreter", container={"type": "auto", "file_ids": [sent]})),
     "container": (MESSAGES, lambda sent: {"messages": [], "container": sent}),
     "container.id": (MESSAGES, lambda sent: {"messages": [], "container": {"id": sent}}),
+    "container in a batch": (BATCHES, lambda sent: _batch({"container": sent})),
+    "container.id in a batch": (BATCHES, lambda sent: _batch({"container": {"id": sent}})),
 }
 every_field = pytest.mark.parametrize("name", FIELDS)
 
@@ -127,6 +133,20 @@ def test_a_value_the_request_labels_is_replaced_in_the_field_too(name, where, sa
         # The application's own instructions are one-way: a value there has a stand-in of its own.
         kinds = 2 if where in ("instructions", "system") else 1
         assert value not in sent and (len(stand_ins), len(set(stand_ins))) == (2, kinds), sent
+
+
+@every_label
+@pytest.mark.parametrize("build", [lambda sent: {"container": sent}, lambda sent: {"container": {"id": sent}}],
+                         ids=["container", "container.id"])  # fmt: skip
+def test_a_value_labelled_in_a_batch_is_replaced_in_the_field_too(build, said):
+    """In the same item or in another one: a batch is one request, and its values are known in all of it."""
+    value, label = SAID[said]
+    field, text = build(value), {"messages": [{"role": "user", "content": label.format(value)}]}
+    for items in ([{**field, **text}], [{**text, **field}], [field, text], [text, field]):
+        sent = json.dumps(
+            pii_engine.redact_payload(_batch(*items), Vault(synthetic=False), request_format=request_format(BATCHES)))
+        stand_ins = re.findall(r"\[[A-Z_]+_\d+\]", sent)
+        assert value not in sent and len(stand_ins) == 2 and len(set(stand_ins)) == 1, sent
 
 
 @every_label

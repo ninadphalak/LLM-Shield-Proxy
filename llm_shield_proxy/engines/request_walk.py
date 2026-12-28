@@ -204,6 +204,8 @@ _ANTHROPIC: Rows = (
     (NUMBER, ("max_tokens", "top_k", "thinking.budget_tokens")),
     (SCHEMA, ("output_config.format.schema", "output_format.schema")),
 )
+# Of the Messages API itself: a request, and each one in a batch.
+_ANTHROPIC_IDS = (ID, ("container", "container.id"))
 _GEMINI: Rows = tuple(
     (kind, tuple(f"{config}.{path}" for config in ("generationConfig", "generation_config") for path in paths))
     for kind, paths in (
@@ -244,8 +246,8 @@ FORMAT_PLACES: Dict[str, Rows] = {
     ),
     "openai embeddings": ((NUMBER, ("dimensions", *_TOKEN_IDS[3:])),),
     "llama.cpp completion": ((NUMBER, ("seed", "top_k", *_TOKEN_IDS[:3])), (SCHEMA, ("json_schema",))),
-    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",)), (ID, ("container", "container.id"))),
-    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
+    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",)), _ANTHROPIC_IDS),
+    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)), _ANTHROPIC_IDS)),
     "gemini": (*_GEMINI, (TOOLS, ("tools",)), *_below("generateContentRequest", _GEMINI_NESTED)),
     "gemini batch": (
         *_below("batch.input_config.requests.requests[].request", _GEMINI_NESTED),

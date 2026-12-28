@@ -352,7 +352,8 @@ TRUSTED_PLACES: Dict[str, list[Tuple[str, str]]] = {
     "openai embeddings": _rows(number=["dimensions", "input", "input[]", "input[][]"]),
     "llama.cpp completion": _rows(number=["seed", "top_k", "prompt", "prompt[]", "prompt[][]"], schema=["json_schema"]),
     "anthropic": [*_ANTHROPIC, *_rows(tools=["tools"], id=["container", "container.id"])],
-    "anthropic batch": _in("requests[].params", [*_ANTHROPIC, ("schema", "tools[].input_schema")]),
+    "anthropic batch": _in(
+        "requests[].params", [*_ANTHROPIC, *_rows(schema=["tools[].input_schema"], id=["container", "container.id"])]),
     "gemini": [*_GEMINI, ("tools", "tools"), *_in("generateContentRequest", _GEMINI_NESTED)],
     "gemini batch": [
         *_in("batch.input_config.requests.requests[].request", _GEMINI_NESTED),
