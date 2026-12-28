@@ -64,8 +64,13 @@ custom_patterns:
     pattern: "(?i)PROJECT-(APOLLO|ZEUS|ARES)-\\d+"
     description: "Matches sensitive internal R&D project codes"
   - name: PROPRIETARY_BILLING_ID
-    pattern: "^BILL-[A-Z0-9]{8,12}$"
+    pattern: "\\bBILL-[A-Z0-9]{8,12}\\b"
 ```
+
+Do not put `^` at the start or `$` at the end of a pattern: it then matches only when the whole text
+is the ID, not when the ID stands in a sentence. `\b` marks the edge of a word made of ASCII letters,
+digits and underscores, so leave it out beside an accented letter. Check a pattern with
+`llm-shield-proxy redact "Invoice BILL-ABC12345 is due"`.
 
 ## Implementation Details & Edge Cases
 * **Regex Flavor Compatibility:** The RE2 engine does not support advanced constructs like lookbehinds or backreferences. Always validate your patterns; unsupported patterns will be rejected.

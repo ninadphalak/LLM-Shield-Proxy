@@ -1,6 +1,6 @@
 ---
 name: llm-shield-proxy-setup
-description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
+description: Set up LLM-Shield-Proxy, the self-hosted proxy that replaces personal data and secrets before a request reaches an LLM provider and restores them in the reply. Finds out how the project calls the model, asks a few questions, shows a plan, then runs the proxy with pip, Docker, Docker Compose or Kubernetes (Helm), points the client at it and checks it with invented data. Can also set it up for an audit or a customer's security review (SOC 2, HIPAA, ISO 27001), with a signed audit log, rate limits and evidence files. Use when someone wants to install, configure, deploy or wire up LLM-Shield-Proxy, choose its settings, get a compliance audit log for LLM traffic, tune what it replaces (own ids and project names, a value replaced by mistake, a made-up value in a reply), or keep personal data (PII) out of OpenAI, Anthropic or other LLM API requests.
 license: Apache-2.0
 ---
 
@@ -48,7 +48,7 @@ Read the project before you ask anything. Find:
 | Whether a proxy is there already | The name `llm-shield-proxy` in Compose files, manifests or requirements, or a base URL that is not the provider's. |
 
 If LLM-Shield-Proxy is there already, change that set-up. Do not add a second one. A base URL that is not
-the provider's can also be a company gateway. Then the gateway is the provider of question 2, with its own
+the provider's can also be a company gateway. Then the gateway is the provider of question 3, with its own
 base URL. If you cannot tell which one it is, ask.
 
 If the person only wants a coding agent (Claude Code or Codex CLI) to go through the proxy, one
@@ -59,15 +59,32 @@ command does it, with no server to set up. See [wire-clients.md](references/wire
 Say in two or three lines what you found. Then ask only what you could not find. Ask all of it in one
 message, with the options and your recommendation. Skip each question the project already answers.
 
-1. **Where should the proxy run?** Next to the application, in the way the project already runs: a
+1. **What is this for, and which private things are in your text?** More than one answer is fine:
+   - *Keep customer or patient data from the provider:* read
+     [Customer or patient data](references/choose-settings.md#customer-or-patient-data).
+   - *Keep secrets out of a coding agent's requests:* read
+     [Coding agents](references/wire-clients.md#coding-agents).
+   - *An audit, a compliance deadline or a customer's security review*, such as SOC 2, HIPAA, ISO 27001 or a
+     vendor questionnaire: read [audit-ready.md](references/audit-ready.md). It adds a durable signed audit log, a
+     token on the metrics and rate limits. Leave it out if none is coming.
+   - *Different rules for each team or application:* read
+     [Different rules](references/choose-settings.md#different-rules-for-each-team-or-application).
+   - *Just trying it:* [run-local.md](references/run-local.md) and the default settings are enough.
+
+   Ask also whether the text holds names of people, ids of their own, or names of projects or clients. The
+   default settings do not find these. For names of people read
+   [Customer or patient data](references/choose-settings.md#customer-or-patient-data). For the others read
+   [tune-detection.md](references/tune-detection.md). *Recommended: keep personal data and secrets from the
+   provider, with the default settings.*
+2. **Where should the proxy run?** Next to the application, in the way the project already runs: a
    local process, one Docker container, Docker Compose or Kubernetes. *Recommended: the same way
    as the application.*
-2. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
+3. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
    project uses now.*
-3. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
+4. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
    machine.* For Kubernetes ask instead: only applications in this cluster, or callers outside it too.
    *Recommended: only this cluster.*
-4. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
+5. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
    personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
    `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
    provider. *Recommended: `balanced`, the default.*
@@ -80,12 +97,8 @@ message, with the options and your recommendation. Skip each question the projec
    `permissive`: `SHIELD_FAILURE_MODE=FAIL_OPEN` and `NER_PLUGIN_ON_ERROR=warn`. For `balanced`, set
    nothing. After the start, look for the line `Profile:` with the chosen name in the start-up log. If
    the line is not there, the profile is not active: set the single settings instead.
-5. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
+6. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
    needs Redis. *Recommended: no, one copy.*
-6. **Is an audit, a compliance deadline or a customer's security review the reason for this set-up?** For
-   example SOC 2, HIPAA, ISO 27001 or a vendor questionnaire. If yes, the plan also needs
-   [audit-ready.md](references/audit-ready.md): a durable signed audit log, a token on the metrics, rate limits.
-   *Recommended: skip it unless one is coming.*
 
 If the person has no preference, take the recommended answers and say so in the plan.
 
@@ -94,8 +107,8 @@ If the person has no preference, take the recommended answers and say so in the 
 Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Read the one
 file for the way of running, [run-local.md](references/run-local.md),
 [run-compose.md](references/run-compose.md) or [run-kubernetes.md](references/run-kubernetes.md), and the
-client's part of [wire-clients.md](references/wire-clients.md). If the answer to question 6 is yes, also read
-[audit-ready.md](references/audit-ready.md). Change nothing yet. Then show a plan with
+client's part of [wire-clients.md](references/wire-clients.md). Read also each reference that the
+answer to question 1 named. Change nothing yet. Then show a plan with
 these parts:
 
 ```text
@@ -127,7 +140,7 @@ First start the proxy. Follow the file for the way of running that you read in s
 For an audit, add the settings of [audit-ready.md](references/audit-ready.md) before the first start.
 
 If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
-that line the profile is not active. Then set the single settings of question 4 and start again.
+that line the profile is not active. Then set the single settings of question 5 and start again.
 
 Then do parts 1 to 3 of [check-it-works.md](references/check-it-works.md), while the application still calls
 its provider as before. If one fails, stop there. When they pass, point each client at the proxy:
@@ -153,6 +166,10 @@ Tell the person, in a few lines:
 - That they can hear about security fixes on the
   [security announcements page](https://llmshieldproxy.com/docs/security-announcements). They decide
   whether to subscribe, and they do it themselves.
+- How to see that it is up: `/readyz` for a health check, `/metrics` for alerts. See
+  [operations](https://llmshieldproxy.com/docs/operations).
+- What to do when a value is replaced by mistake or a reply shows a made-up one:
+  [tune-detection.md](references/tune-detection.md).
 - How to undo the set-up.
 - For an audit: where the audit files are, who copies them to storage that cannot be changed, and what stays
   the person's job.
