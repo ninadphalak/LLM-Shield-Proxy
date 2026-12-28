@@ -320,6 +320,8 @@ The full list is in [LIMITATIONS.md](LIMITATIONS.md).
 - [`mcp-ssrf-check`](mcp-ssrf-check/): check an MCP server you run for SSRF and missing Host and Origin checks.
 - [`chunk-invariance`](chunk-invariance/): a test assertion that a streaming filter gives the same
   output however its input is split.
+- [`llm-shield-proxy-setup`](skills/llm-shield-proxy-setup/SKILL.md): a skill for coding agents. It asks a few
+  questions, then sets up the proxy in your project. [How to install it](website/docs/for-agents.md#a-skill-that-does-the-set-up).
 
 Each installs on its own. The [conformance docs](website/docs/conformance/index.md) explain how
 they fit together.

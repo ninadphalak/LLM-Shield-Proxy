@@ -10,6 +10,34 @@ description: For an AI agent that installs or runs LLM-Shield-Proxy for a person
 This page is for an AI agent that installs or runs LLM-Shield-Proxy on behalf of a person. It
 is also a short checklist for that person.
 
+## A skill that does the set-up
+
+The repository has a skill for coding agents, in the open
+[Agent Skills](https://agentskills.io) format:
+[`skills/llm-shield-proxy-setup`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/skills/llm-shield-proxy-setup).
+It holds instructions only, no programs. An agent that has it:
+
+1. reads the project to find what calls the model, and how the project runs;
+2. asks at most five short questions;
+3. shows a plan with each setting and each file it will change, and waits for a yes;
+4. sets up the proxy with pip, Docker, Docker Compose or Helm, and points the client at it;
+5. checks the result with invented data.
+
+Install it in the current project with the [`skills`](https://github.com/vercel-labs/skills) command.
+It needs Node.js and is not part of this project:
+
+```bash
+npx skills add ninadphalak/LLM-Shield-Proxy --skill llm-shield-proxy-setup
+```
+
+That command sends anonymous usage data to its own maker. `DISABLE_TELEMETRY=1` turns this off, and its
+security audit check with it.
+
+Or copy the folder `skills/llm-shield-proxy-setup` into the folder where your agent looks for skills.
+For Claude Code that is `.claude/skills/` in the project. For Codex CLI it is `.agents/skills/`.
+
+Then ask the agent, for example: "Set up LLM-Shield-Proxy for this project."
+
 ## What you must not do without asking
 
 Do not sign anyone up for anything. Do not type, guess or reuse a person's email address in

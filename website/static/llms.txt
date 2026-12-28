@@ -14,6 +14,7 @@ All four are Python packages on PyPI; chunk-invariance is also on npm. Source: h
 ## Docs
 
 - [Notes for AI agents](https://llmshieldproxy.com/docs/for-agents): read this first if you install or run the proxy for a person. Safe defaults, the settings that matter, the self-check, version pinning, and where security fixes are announced. It also says what an agent must not do without the person's own decision: sign them up for anything or add them to the list of users.
+- [Setup skill](https://llmshieldproxy.com/docs/for-agents#a-skill-that-does-the-set-up): an Agent Skill that finds out how a project calls the model, asks a few questions, shows a plan, then sets up the proxy with pip, Docker, Docker Compose or Helm.
 
 - [Deployment and configuration](https://llmshieldproxy.com/docs/deployment): the two required keys, every setting, Docker and Helm.
 - [Running behind LiteLLM](https://llmshieldproxy.com/docs/features/litellm-integration): the built-in `llm_shield_proxy` guardrail, the steps to turn it on, and a check that it is on.
