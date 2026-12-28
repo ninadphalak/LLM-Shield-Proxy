@@ -86,8 +86,9 @@ image built from that commit. A stand-in plays the provider, so CI can check wha
 - `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy. Any other key gets a 401.
 - The provider key stays on the proxy, so clients never hold it.
 - For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and
-  `UPSTREAM_API_KEY`. All settings are in [`.env.example`](.env.example) and the
-  [deployment guide](website/docs/deployment.md).
+  `UPSTREAM_API_KEY`. The settings most set-ups need are in [`.env.example`](.env.example) and the
+  [deployment guide](website/docs/deployment.md). The full list is in
+  [`config.py`](llm_shield_proxy/core/config.py).
 - **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",
   the customer is told a made-up address that looks real. List your own contact details in
   `REDACTION_ALLOW_VALUES`, or, when the prompt holds no other person's data and no key or password, set
