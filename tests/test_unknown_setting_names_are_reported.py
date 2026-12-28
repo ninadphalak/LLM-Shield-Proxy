@@ -71,6 +71,30 @@ def test_a_misspelt_name_is_reported_with_the_close_name_and_without_its_value(t
     assert all(SECRET not in t for t in texts)
 
 
+def test_the_mcp_address_in_a_file_is_said_to_belong_in_the_environment(tmp_path, caplog, monkeypatch):
+    """The nearest-name hint said UPSTREAM_BASE_URL: following it sent model calls to the tool server."""
+    monkeypatch.delenv("UPSTREAM_MCP_BASE_URL", raising=False)
+    env = _write(tmp_path, ".env", f"UPSTREAM_MCP_BASE_URL=http://{SECRET}.test/mcp\n")
+    assert _warnings(caplog, monkeypatch, env) == [
+        f"{env} sets UPSTREAM_MCP_BASE_URL, which the proxy reads from the process environment only, so it is ignored "
+        "here. Set it as an environment variable of the proxy, for example with export or docker run -e."
+    ]
+    assert _infos(caplog) == []
+
+
+def test_the_mcp_address_in_a_file_and_in_the_environment_is_no_warning(tmp_path, caplog, monkeypatch):
+    monkeypatch.setenv("UPSTREAM_MCP_BASE_URL", "http://127.0.0.1:9/mcp")
+    env = _write(tmp_path, ".env", "UPSTREAM_MCP_BASE_URL=http://127.0.0.1:9/mcp\n")
+    assert _warnings(caplog, monkeypatch, env) == [] and _infos(caplog) == []
+
+
+def test_a_known_name_of_another_tool_in_a_file_gets_no_suggestion(tmp_path, caplog, monkeypatch):
+    env = _write(tmp_path, ".env", "VAULT_ROLE=x\nTELEMETRY_DISABLED=1\n")
+    assert _warnings(caplog, monkeypatch, env) == []
+    (line,) = _infos(caplog)
+    assert "VAULT_ROLE, TELEMETRY_DISABLED" in line
+
+
 def test_a_name_only_a_newer_version_knows_is_listed_at_info_without_a_warning(tmp_path, caplog, monkeypatch):
     env = _write(tmp_path, ".env", f"A_SETTING_FROM_THE_FUTURE={SECRET}\n")
     assert _warnings(caplog, monkeypatch, env) == []

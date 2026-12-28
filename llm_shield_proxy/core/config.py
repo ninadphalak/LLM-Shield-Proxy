@@ -303,9 +303,11 @@ _SUGGESTION_CUTOFF = 0.85
 
 # In the environment a name near one of these settings is more likely another program's (LOGLEVEL).
 _COMMON_SETTING_NAMES = frozenset({"HOST", "PORT", "WORKERS", "LOG_LEVEL"})
-# Names there that are not misspellings: the MCP route reads the first itself, the next two are
-# other tools', and so is any name with the prefix of a provider's SDK or of the platform.
-_KNOWN_ENVIRONMENT_NAMES = NAMES_FOR_OTHER_PROGRAMS | {"UPSTREAM_MCP_BASE_URL", "VAULT_ROLE", "TELEMETRY_DISABLED"}
+# Read from the process environment by the code that uses it (the MCP route), never from a settings file.
+ENVIRONMENT_ONLY_SETTINGS = frozenset({"UPSTREAM_MCP_BASE_URL"})
+# Names that are not misspellings: the ones above and two of other tools. In the environment so is
+# any name with the prefix of a provider's SDK or of the platform.
+_KNOWN_ENVIRONMENT_NAMES = NAMES_FOR_OTHER_PROGRAMS | ENVIRONMENT_ONLY_SETTINGS | {"VAULT_ROLE", "TELEMETRY_DISABLED"}
 _PREFIXES_OF_OTHER_PROGRAMS = (
     "ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_", "AZURE_", "AWS_", "HF_", "OTEL_", "KUBERNETES_", "DOCKER_", "PYTHON",
 )
@@ -343,7 +345,8 @@ def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
             upper = name.upper()
             if upper in fields or upper in NAMES_FOR_OTHER_PROGRAMS:
                 continue
-            close = difflib.get_close_matches(upper, sorted(fields), n=1, cutoff=_SUGGESTION_CUTOFF)
+            known = upper in _KNOWN_ENVIRONMENT_NAMES
+            close = [] if known else difflib.get_close_matches(upper, sorted(fields), n=1, cutoff=_SUGGESTION_CUTOFF)
             found.append((str(path), name, close[0] if close else ""))
     return found
 
