@@ -969,6 +969,22 @@ class Settings(BaseSettings):
             "them restored. Not for a request with store set to false."
         ),
     )
+    EXPIRED_TURN_POLICY: Literal["refuse", "answer"] = Field(
+        default="refuse",
+        description=(
+            "A Responses API request names an earlier reply (previous_response_id) whose values the proxy kept and "
+            "no longer has. 'refuse': HTTP 400, nothing is forwarded. 'answer': it is answered with the header "
+            "X-Shield-Previous-Response: unknown, and a stand-in in the reply can look like a real value."
+        ),
+    )
+    EXPIRED_TURN_MARKER_SECONDS: int = Field(
+        default=2592000,
+        ge=1,
+        description=(
+            "How long the proxy remembers, as a hash without a value, that a Responses API reply had values, for "
+            "EXPIRED_TURN_POLICY. At least SESSION_TTL_SECONDS is used."
+        ),
+    )
     VAULT_MAX_ENTRIES_PER_SESSION: int = Field(
         default=10000,
         ge=0,

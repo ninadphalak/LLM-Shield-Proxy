@@ -10,7 +10,11 @@ without a key, there is none. Copies live as long as an unused session (SESSION_
 Redis when REDIS_URL is set, else in this process, at most MAX_SESSION_VAULTS of them and
 MEMORY_LIMIT_BYTES in all.
 
-When the earlier turn is not known, the reply says so in a header (UNKNOWN). A store that fails
+A turn that held values also leaves a marker, a hash without a value, that outlives its copy
+(EXPIRED_TURN_MARKER_SECONDS). A request that names a turn whose marker is there and whose copy is
+gone is refused (EXPIRED_TURN_POLICY): the reply could show a stand-in as if it were a real value.
+
+When there is no marker either, the reply says so in a header (UNKNOWN). A store that fails
 or is slow counts as not known: a request is never refused for it here, and the store is left
 alone for a while, so that not every request waits for it.
 
@@ -22,12 +26,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import logging
 import time
+from collections import OrderedDict
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional
 
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.request_scan import RequestRefused
 from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.scan_cache import state_digest
 from llm_shield_proxy.engines.vault import Vault, VaultStore
@@ -36,12 +43,15 @@ logger = logging.getLogger(__name__)
 
 UNKNOWN = {"X-Shield-Previous-Response": "unknown"}
 _REDIS_PREFIX = "vault:reply:v1:"
+_REDIS_MARKER_PREFIX = "vault:turn-marker:v1:"
 _STORE_WAIT_SECONDS = 1.0
 # After a failure of the store, no call to it for this long.
 _PAUSE_SECONDS = 10.0
 # For the copies in the memory of one process. An empty one takes about 4.5 KB.
 MEMORY_LIMIT_BYTES = 32 * 1024 * 1024
 _SLOT_BYTES = 4608
+# For the markers in the memory of one process: 4 MiB, at about 256 bytes each.
+MAX_MARKERS = 4 * 1024 * 1024 // 256
 # JSON longer than this is read and written in a worker thread.
 _INLINE_BYTES = 64 * 1024
 
@@ -60,6 +70,7 @@ class ReplyCopies(VaultStore):
         super().__init__(**limits)
         self.max_bytes, self.held_bytes = max_bytes, 0
         self._copies: Dict[str, bytes] = {}
+        self._markers: OrderedDict[str, float] = OrderedDict()  # name -> when it ends
 
     def put(self, name: str, virtual_key_id: str, copy: bytes) -> None:
         if _SLOT_BYTES + len(copy) > self.max_bytes:
@@ -80,6 +91,23 @@ class ReplyCopies(VaultStore):
             return None
         with self._lock:
             return self._copies.get(f"{virtual_key_id}:{name}")
+
+    def mark(self, name: str, seconds: int) -> None:
+        with self._lock:
+            self._markers[name] = time.monotonic() + seconds
+            self._markers.move_to_end(name)
+            while len(self._markers) > MAX_MARKERS:
+                self._markers.popitem(last=False)
+
+    def marked(self, name: str) -> bool:
+        with self._lock:
+            return self._markers.get(name, 0.0) > time.monotonic()
+
+    def _evict_expired(self) -> None:
+        super()._evict_expired()
+        now = time.monotonic()
+        for name in [name for name, end in self._markers.items() if end <= now]:
+            del self._markers[name]
 
     def _forget_copy(self, place: str) -> None:
         copy = self._copies.pop(place, None)
@@ -126,6 +154,19 @@ async def _written(vault: Vault, complete: bool) -> bytes:
     return await asyncio.to_thread(_copy_of, vault, complete) if _is_large(vault) else _copy_of(vault, complete)
 
 
+def _refusal() -> RequestRefused:
+    message = (
+        "The proxy no longer has the real values of the reply named in previous_response_id, so the answer could show "
+        "made-up values as if they were real. Nothing was sent to the provider. Start a new conversation: leave out "
+        "previous_response_id and send the earlier text again. The proxy keeps these values for "
+        f"{settings.SESSION_TTL_SECONDS} seconds after their last use. Its operator can raise SESSION_TTL_SECONDS, or set "
+        "EXPIRED_TURN_POLICY=answer to have such requests answered."
+    )
+    return RequestRefused(400, {"error": {
+        "message": message, "type": "invalid_request_error", "param": "previous_response_id", "code": "earlier_turn_expired",
+    }})  # fmt: skip
+
+
 async def _parsed(data: bytes) -> Any:
     try:
         return jsonio.loads(data) if len(data) <= _INLINE_BYTES else await asyncio.to_thread(jsonio.loads, data)
@@ -143,6 +184,7 @@ class Turn:
         self._found: Optional[str] = None
         self._complete = True
         self._keeps = False
+        self._expired = False
         self._store_failed = False
 
     @property
@@ -153,6 +195,11 @@ class Turn:
     def _name(self, reply_id: str) -> str:
         owner = "\x00".join((self._key_id, self._role, reply_id))
         return hashlib.sha256(owner.encode("utf-8", "surrogatepass")).hexdigest()
+
+    def _marker_name(self, reply_id: str) -> str:
+        """Under SHIELD_ENCRYPTION_KEY when there is one, so the store alone does not confirm a guessed id."""
+        key = (settings.SHIELD_ENCRYPTION_KEY or "").encode("utf-8")
+        return hmac.new(key, f"turn-marker:{self._name(reply_id)}".encode(), hashlib.sha256).hexdigest()
 
     async def load(self, body: bytes) -> None:
         """Puts the values of the earlier turn into the vault. Before the scan, which must not give
@@ -166,6 +213,8 @@ class Turn:
         try:
             stored = await self._call(self._read, self._name(previous))
             if not stored:
+                self._expired = await self._call(self._marked, self._marker_name(previous))
+                self._complete = not self._expired
                 return
             state = await _parsed(stored)
             if self._in_session:
@@ -180,10 +229,17 @@ class Turn:
             # Type name only: an error of the store can quote what it was asked.
             logger.warning("The values of an earlier turn could not be read (%s)", type(exc).__name__)
 
-    def scanned(self, body: Any) -> None:
-        """Reads the request as it goes out: the id it names, and whether the provider keeps the reply."""
+    def scanned(self, body: Any) -> Optional[RequestRefused]:
+        """Reads the request as it goes out: the id it names, and whether the provider keeps the reply.
+        A refusal when the values of the earlier turn were known here and are gone."""
+        if self._expired and settings.EXPIRED_TURN_POLICY == "refuse":
+            logger.warning(
+                "Refused a request that names an earlier reply whose values are no longer kept. "
+                "See EXPIRED_TURN_POLICY in the documentation."
+            )
+            return _refusal()
         if not isinstance(body, dict):
-            return
+            return None
         previous = body.get("previous_response_id")
         if previous and previous != self._found and not self._in_session:
             self._complete = False
@@ -200,6 +256,7 @@ class Turn:
             # Of a session, only that it does not know an earlier turn: the next turn is told too.
             and not (self._in_session and self._complete)
         )
+        return None
 
     async def keep(self, reply: Any) -> None:
         """Keeps the mapping under the id of `reply`, a response object. Once: the scan of the request
@@ -209,6 +266,8 @@ class Turn:
             return
         self._keeps = False
         try:
+            if self._vault.token_to_original and not self._in_session:
+                await self._call(self._mark, self._marker_name(reply_id))
             copy = await _written(Vault() if self._in_session else self._vault, self._complete)
             await self._call(self._write, self._name(reply_id), copy)
         except StorePaused:
@@ -265,3 +324,15 @@ class Turn:
             memory_store.put(name, self._key_id, copy)
         else:
             await self._redis.setex(_REDIS_PREFIX + name, settings.SESSION_TTL_SECONDS, copy.decode())
+
+    async def _marked(self, name: str) -> bool:
+        if self._redis is None:
+            return memory_store.marked(name)
+        return bool(await self._redis.get(_REDIS_MARKER_PREFIX + name))
+
+    async def _mark(self, name: str) -> None:
+        seconds = max(settings.EXPIRED_TURN_MARKER_SECONDS, settings.SESSION_TTL_SECONDS)
+        if self._redis is None:
+            memory_store.mark(name, seconds)
+        else:
+            await self._redis.setex(_REDIS_MARKER_PREFIX + name, seconds, "1")
