@@ -23,7 +23,7 @@ provider and no tracing account.
 ## 1. See what your span holds
 
 Start with a server that takes the provider's place. It repeats the prompt in its reply. For the model
-name `wrong-model` it returns an error that quotes the prompt.
+name `wrong-model` it returns an error that quotes the prompt, which you need in step 3.
 
 ```python title="provider.py"
 import json
@@ -131,21 +131,12 @@ on, so search your deployment files for it. We ran version 2.4b0, with `opentele
 a separate environment. By default the span held no messages. With the value `span_only` and
 `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`, it held the full prompt.
 
-### Check a failed call too
+### Error messages can hold the prompt too
 
-The switch covers messages. It does not cover error text. Run the call that fails:
-
-```bash
-TRACELOOP_TRACE_CONTENT=false python app.py --fail
-```
-
-```text
-"description": "Error code: 400 - Cannot process: Write to Ana Ruiz, ana.ruiz@example.com, 415-555-0123."
-```
-
-The provider quoted the prompt in its error. The error became the status of the span, and also an
-`exception` event with a stack trace. The other package recorded the same status text. Whether your
-provider quotes input in its errors depends on the provider and the error.
+A content switch covers the fields for messages. An error message is a different field. A provider can
+repeat the prompt in the text of an error, and tracing libraries record error messages on spans. So
+switching content capture off is not enough. Scrubbing each span before it is exported, as in step 3, is
+the reliable way to cover error text as well.
 
 ## 3. Scrub what is left
 
@@ -204,7 +195,8 @@ class ScrubbingExporter(SpanExporter):
         return self.inner.force_flush(timeout_millis)
 ```
 
-Run `python app.py --scrub`, then `python app.py --scrub --fail`. The same fields now read:
+Run `python app.py --scrub`, then `python app.py --scrub --fail`. The second command makes the
+call that fails. The message field and the error text now read:
 
 ```text
 "gen_ai.input.messages": "[{\"role\": \"user\", \"parts\": [{\"content\": \"Write to Ana Ruiz, [EMAIL], [PHONE].\", \"type\": \"text\"}]}]",
@@ -220,7 +212,7 @@ second exporter gets the original span.
 
 ## 4. LangSmith and Langfuse
 
-We did not test these two. This is what their documentation said on 28 December 2026:
+We did not test these two. This is what their documentation said on 27 December 2026:
 
 - **LangSmith.** `LANGSMITH_HIDE_INPUTS=true` and `LANGSMITH_HIDE_OUTPUTS=true` hide all inputs and
   outputs. To mask only parts, build an anonymizer with `create_anonymizer` and pass it to the client.

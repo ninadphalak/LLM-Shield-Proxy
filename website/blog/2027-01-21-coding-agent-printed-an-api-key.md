@@ -22,8 +22,8 @@ in all of them.
 
 1. Create a new key at the service that issued the old one.
 2. Put the new key where your application reads it. Do it yourself, not through the agent.
-3. Revoke the old key. If it can spend money or reach production data, revoke it before step 1 and accept the
-   interruption.
+3. Revoke the old key. If it can spend money or reach production data, revoke it before you create the new one,
+   and accept the interruption.
 4. Look at the service's usage or access log for calls that you did not make.
 
 Then close the agent's conversation and start a new one. An agent sends the earlier conversation again with

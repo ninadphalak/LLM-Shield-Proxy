@@ -241,7 +241,7 @@ too, unless the filter restores it before the tool runs.
 If you have to choose between a missed card number and a replaced order number, the second is usually the
 smaller harm. Decide this for each type, not for the whole filter.
 
-## 5. The same steps with the proxy
+## 5. Check and allow values with the proxy
 
 [LLM-Shield-Proxy](https://llmshieldproxy.com) replaces values before a request reaches the provider and
 puts them back in the reply. Its patterns can also be wrong about a harmless value. The `redact` command

@@ -247,10 +247,10 @@ time is a little longer, because the proxy also sent the text in larger pieces.
    that is cut in two. After any change, run a
    [test that cuts the text at every position](/articles/streamed-reply-filter-test).
 5. **Filter the reply only if you need to.** If your concern is what the provider receives, filter the
-   request. That costs the stream nothing.
+   request. That happens before the stream starts, so no part of the reply waits for it.
 6. **If you must hold everything, show it.** A progress message is better than an empty screen.
 
-In the proxy, reply scanning is off by default. `RESPONSE_PII_SCAN_WINDOW` sets the number of characters
+In the proxy, reply scanning is off by default. `ENABLE_RESPONSE_PII_REDACTION` turns it on. `RESPONSE_PII_SCAN_WINDOW` sets the number of characters
 it holds, from 16 to 4096. The [settings page](/docs/deployment) describes both settings.
 
 ## Limits

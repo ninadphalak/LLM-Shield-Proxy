@@ -1,14 +1,14 @@
 ---
 slug: who-can-read-prompts-at-the-provider
 title: "Who can read your LLM prompts, in your company and at the provider?"
-description: A one-page table of who can read the prompts your application sends to OpenAI, Anthropic or Gemini, for how long, and which setting changes that.
+description: A one-page table to fill in on who can read the prompts your application sends to OpenAI, Anthropic or Gemini, for how long, and which setting changes that.
 authors: [ninad]
 tags: [security-review]
 date: 2027-01-23
 ---
 
-At the end of this article you have a one-page table. For each place that keeps a prompt, it says who can read
-it, for how long, and which setting changes that.
+At the end of this article you have a one-page table to fill in. For each place that keeps a prompt, it asks
+who can read it, for how long, and which setting changes that. You also have what three providers say about it.
 
 {/* truncate */}
 
@@ -70,8 +70,9 @@ your team in the Claude Console. Check with the provider. Three other places do 
 - **Agent sessions and files.** The Console role "Developer"
   [can view session traces and download files](https://support.claude.com/en/articles/10186004-claude-console-roles-and-permissions).
 - **Batches.** Results can be downloaded for 29 days. They are
-  [visible to requests from the same workspace](https://platform.claude.com/docs/en/build-with-claude/batch-processing).
-- **API keys.** The role "Workspace Limited Developer" hides sessions and files in the Console. The page says of
+  [open to requests from the same workspace](https://platform.claude.com/docs/en/build-with-claude/batch-processing),
+  and to people who may view that workspace's batches in the Console.
+- **API keys.** The role "Workspace Limited Developer" cannot open sessions or download files in the Console. The page says of
   these limits: ["They aren't a security control."](https://platform.claude.com/docs/en/manage-claude/workspaces)
   With an API key, that person has the same access as a Workspace Developer.
 
@@ -99,7 +100,8 @@ dataset have no end date.
 **People at Google.** For flagged content, the
 [abuse monitoring page](https://ai.google.dev/gemini-api/docs/usage-policies) says that only authorized
 employees can access the data for human review. The unpaid service is different: human reviewers
-[may read what you send](https://ai.google.dev/gemini-api/terms), also to improve products.
+[may read what you send](https://ai.google.dev/gemini-api/terms), also to improve products. In the European Economic Area, Switzerland and the United Kingdom, the
+paid terms on data use apply to it too.
 
 **What changes it:**
 
