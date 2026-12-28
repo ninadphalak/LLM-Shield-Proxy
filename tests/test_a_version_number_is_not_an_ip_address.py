@@ -1,7 +1,7 @@
-"""Version numbers, dates and times reach the provider as written; addresses and cards do not.
+"""Version numbers reach the provider as written; addresses and cards do not.
 
 An IPv4 shape is no address inside a longer dotted number, or right after a word such as "version".
-A card shape is no card when it reads as a date and time.
+Nothing about cards changes: a number that reads as a time or an order number is still replaced.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines import pii_engine as pii_engine_module
 from llm_shield_proxy.engines.pii_engine import _WORDS_BEFORE_A_VERSION, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
@@ -48,13 +47,6 @@ AS_WRITTEN = [
     "v4.18.2.1 is out",
     "Section 3.2.1.4.",
     "version: 4.18.2.1, firmware=10.2.0.7, clause#3.2.1.4",
-    # A date and time.
-    "Backup 20261103140509",
-    "Backup 20261103140509 done",
-    "dump-20261103-140509.sql",
-    "2026-11-03-14-05-09 start",
-    "20261103140509 200 ok",
-    "2026-11-03 20261103140509 ok",
 ]
 
 
@@ -98,12 +90,6 @@ REPLACED = [
     ("pay 3782 822463 10005 now", "pay [CREDIT_CARD_1] now"),
     ("pay 3782-822463-10005 now", "pay [CREDIT_CARD_1] now"),
     ("pay 30569309025904 now", "pay [CREDIT_CARD_1] now"),
-    # 14 digits that are no date and time: month 13, day 32, hour 24, minute 60, year 21xx.
-    ("card 20261303140509", "card [CREDIT_CARD_1]"),
-    ("card 20261132140509", "card [CREDIT_CARD_1]"),
-    ("card 20261103240509", "card [CREDIT_CARD_1]"),
-    ("card 20261103146009", "card [CREDIT_CARD_1]"),
-    ("card 21261103140509", "card [CREDIT_CARD_1]"),
     # Valid Diners Club cards of 14 digits, which read as a date and time in every part but the year.
     ("pay 36001231235900 now", "pay [CREDIT_CARD_1] now"),
     ("pay 30051103140502 now", "pay [CREDIT_CARD_1] now"),
@@ -111,7 +97,11 @@ REPLACED = [
     ("pay 620-0000000-0000018 now", "pay [CREDIT_CARD_1] now"),
     ("pay 621-2345678-9012347 now", "pay [CREDIT_CARD_1] now"),
     ("pay 625 0941006 5285998 now", "pay [CREDIT_CARD_1] now"),
+    ("pay 620-20261103140509 now", "pay [CREDIT_CARD_1] now"),
+    ("pay 4111 20261103140507 now", "pay [CREDIT_CARD_1] now"),
+    # Two known false alarms, left for a later change.
     ("Order 114-3941689-8772232", "Order [CREDIT_CARD_1]"),
+    ("Backup 20261103140509", "Backup [CREDIT_CARD_1]"),
 ]
 
 
@@ -127,15 +117,19 @@ def test_a_card_right_after_a_date_and_time_is_replaced(card, joint):
     assert not any(group in sent for group in re.split("[ -]", card))
 
 
+def test_a_version_leaves_with_the_type_of_an_address_when_that_is_off(monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "IP_ADDRESS")
+    text = "version 4.18.2.1 on 10.2.0.7"
+    assert _sent(text) == text
+
+
 BESIDE = [
     ("version 4.18.2.1 on 10.2.0.7", "version 4.18.2.1 on [IP_ADDRESS_1]"),
     ("10.2.0.7 1.3.6.1.2.1.1.5.0", "[IP_ADDRESS_1] 1.3.6.1.2.1.1.5.0"),
-    ("10.2.0.7 20261103140509 GET /", "[IP_ADDRESS_1] 20261103140509 GET /"),
-    ("20261103140509 10.2.0.7 GET /", "20261103140509 [IP_ADDRESS_1] GET /"),
-    ("20261103-140509 4111-1111-1111-1111", "20261103-140509 [CREDIT_CARD_1]"),
-    (f"{CARD} 20261103-140509", "[CREDIT_CARD_1] 20261103-140509"),
-    ("SSN 219-09-1000 20261103140509", "SSN [SSN_1] 20261103140509"),
-    ("Backup 20261103140509, call 415-555-0132", "Backup 20261103140509, call [PHONE_1]"),
+    ("1.3.6.1.2.1.1.5.0 10.2.0.7", "1.3.6.1.2.1.1.5.0 [IP_ADDRESS_1]"),
+    (f"version 4.18.2.1, card {CARD}", "version 4.18.2.1, card [CREDIT_CARD_1]"),
+    ("SSN 219-09-1000 1.3.6.1.2.1.1.5.0", "SSN [SSN_1] 1.3.6.1.2.1.1.5.0"),
+    ("version 4.18.2.1, call 415-555-0132", "version 4.18.2.1, call [PHONE_1]"),
 ]
 
 
@@ -147,12 +141,12 @@ def test_a_value_beside_one_is_replaced_and_nothing_else(text, sent):
 def test_the_setting_for_lookalikes_replaces_them(monkeypatch):
     monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
     assert _sent("version 4.18.2.1") == "version [IP_ADDRESS_1]"
-    assert _sent("Backup 20261103140509") == "Backup [CREDIT_CARD_1]"
+    assert _sent("SNMP id is 1.3.6.1.2.1.1.5.0") != "SNMP id is 1.3.6.1.2.1.1.5.0"
 
 
 def test_over_http_the_reply_keeps_what_the_request_sent(monkeypatch, httpx_mock):
     monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
-    text = "Firmware 10.2.0.9, version 4.18.2.1, OID 1.3.6.1.2.1.1.5.0, at 20261103140509."
+    text = "Firmware 10.2.0.9, version 4.18.2.1, OID 1.3.6.1.2.1.1.5.0."
     httpx_mock.add_response(json={"choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]})
     reply = client.post(
         "/v1/chat/completions",
@@ -162,9 +156,3 @@ def test_over_http_the_reply_keeps_what_the_request_sent(monkeypatch, httpx_mock
     forwarded = json.loads(httpx_mock.get_requests()[-1].content)["messages"][0]["content"]
     assert forwarded == f"{text} Server [IP_ADDRESS_1]."
     assert reply.json()["choices"][0]["message"]["content"] == text
-
-
-def test_no_supported_issuer_has_a_number_that_starts_like_the_years():
-    for head in range(190000, 210000):
-        digits = f"{head}00000000"
-        assert not pii_engine_module._is_payment_iin(digits) and not pii_engine_module._issued_lengths(digits)

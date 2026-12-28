@@ -149,9 +149,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   in one of these other ways, that can be a part of the card or nothing.
 - Since 1.16.0, in request text, an IPv4 address right after `version`, `ver`, `firmware`, `section`,
   `clause`, `chapter` or `figure` (with a space, `:`, `=` or `#` between) is sent as written, because it
-  reads as a version or a section number. So are a dotted number of five or more parts, unless it reads as
-  an address and a port of two to five digits, and 14 digits that read as a date and time from 1900 to
-  2099; `REDACT_LOOKALIKES=true` replaces all of these.
+  reads as a version or a section number. So is a dotted number of five or more parts, unless it reads as
+  an address and a port of two to five digits. `REDACT_LOOKALIKES=true` replaces both.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written
