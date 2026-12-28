@@ -168,6 +168,39 @@ To have names detected, first set up a
 [local model](features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md) or a
 [name service](features/data-protection-pii-redaction/bring-your-own-name-model.md).
 
+## Can I exclude a request?
+
+No switch turns the proxy off for a single request. A caller can get its own rules:
+
+1. Give that app or job its own proxy key, and add the key to `VALID_VIRTUAL_KEYS`.
+2. Map the key to a role in the policies file.
+3. In that role, turn off the types it may send (`REDACTION_DISABLED_TYPES`), or name the values it
+   may send (`REDACTION_ALLOW_VALUES`). See
+   [values and types you keep](features/data-protection-pii-redaction/supported-pii-types.md#values-and-types-you-keep).
+
+```yaml
+roles:
+  app: {}
+  report_job:
+    REDACTION_DISABLED_TYPES: [EMAIL]
+    REDACTION_ALLOW_VALUES: ["+1 415 555 0123"]
+
+virtual_keys:
+  "sk-my-app": "app"
+  "sk-report-job": "report_job"
+```
+
+Here the provider gets e-mail addresses and that one phone number as written from `sk-report-job`.
+Requests with `sk-my-app` are redacted as before. With a policies file, every key needs a role: see
+[client keys and roles](#client-keys-and-roles). More on roles:
+[entity policy scopes](features/data-protection-pii-redaction/granular-entity-policy-scopes.md).
+
+One request can also choose how values are replaced, with the `X-Shield-Masking-Mode` header, such as
+`STRUCTURAL_TAG` for tags like `[EMAIL_1]` or `SCRUB` for `[REDACTED]`. It does not change which
+values are detected. A role can fix the mode (`enforced_masking_mode`) or limit what the header may
+ask for (`allowed_masking_modes`). See
+[the masking modes](features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md).
+
 ## Start-Up Checks
 
 From 1.14.0, `llm-shield-proxy check-policies policies.yaml` makes the checks of this section without
