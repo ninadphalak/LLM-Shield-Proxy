@@ -10,7 +10,7 @@ Kubernetes uses these probes to determine if a pod should receive traffic or be 
 
 1. **Liveness (`/livez`):** A shallow check. If the HTTP server can respond at all, it returns 200 OK. It does not check dependencies. If this fails, Kubernetes restarts the pod.
 2. **Readiness (`/readyz`):** A deep check. It verifies that critical dependencies are functional before accepting traffic. It checks that regex patterns are loaded, Vault (if enabled) has cached secrets, and Redis (if enabled) responds to a `PING` within 0.5 seconds. If this fails, Kubernetes stops sending new traffic to the pod.
-3. **Prometheus Alerts:** A bundled Helm chart provides alert expressions for latency, error rates, and probe failures.
+3. **Prometheus Alerts:** The Helm chart has three alert rules: the share of `503` replies, the 99th percentile latency, and failed Vault refreshes. There is no alert for failed probes.
 
 ```mermaid
 flowchart TD
@@ -35,7 +35,7 @@ The Redis PING timeout is hardcoded to 0.5 seconds in `api/health.py`. There is 
 ## FAQ
 
 **Q: Where can I find the Prometheus Alert Rules?**
-A: The repository includes a `prometheus-rules.yaml` file in the `/deploy/` directory containing the recommended alerting thresholds.
+A: In the Helm chart, in `deploy/helm/llm-shield-proxy/templates/prometheus-rule.yaml`. Set `prometheus.enabled=true` and `prometheus.prometheusRule.enabled=true` to install them. They need the Prometheus Operator.
 
 ## Practical Effect
 These probes allow Kubernetes to automatically route traffic away from proxy instances that have lost connection to Redis or Vault, minimizing the impact of dependency failures on client traffic.

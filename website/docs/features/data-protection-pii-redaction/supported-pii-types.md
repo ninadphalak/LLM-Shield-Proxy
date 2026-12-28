@@ -2,7 +2,7 @@
 
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
-LLM-Shield-Proxy uses a three-tier detection cascade. Tiers 1 and 2 rely on built-in structural patterns and entropy heuristics. Tier 3 utilizes an operator-supplied NER model, meaning its supported entities depend entirely on the model you deploy.
+LLM-Shield-Proxy uses a three-tier detection cascade. Tiers 1 and 2 rely on built-in structural patterns and entropy heuristics. Tier 3 finds people's names, with an NER model or a name service that you supply.
 
 ---
 
@@ -70,33 +70,19 @@ A bare digest with none of this syntax (a 40-character commit hash alone, a `che
 ---
 
 ## 🤖 Tier 3: NLP NER Models (Semantic & Contextual Data)
-Tier 3 runs a local, operator-supplied ONNX Named Entity Recognition (NER) model. This tier uses surrounding sentence context to identify unstructured semantic entities (like names or locations) that lack fixed regex patterns.
+Tier 3 runs a local, operator-supplied ONNX Named Entity Recognition (NER) model. This tier uses surrounding sentence context to find people's names, which have no fixed pattern.
 
 ### Strict Fallback Policy
-**There is no regex fallback for Tier 3.** If no ONNX model is loaded, the proxy will not attempt to guess names or organizations. Attempting to approximate names using capitalization rules (e.g., "Any Capitalized Phrase") results in catastrophic false-positive rates that destroy prompt grammar and context.
+**There is no regex fallback for Tier 3.** If no ONNX model is loaded, the proxy will not attempt to guess names. Attempting to approximate names using capitalization rules (e.g., "Any Capitalized Phrase") results in catastrophic false-positive rates that destroy prompt grammar and context.
 
 If a profile requests Tier 3 entities but no model is loaded, the proxy logs a warning at startup and reports `"name_redaction": "unavailable"` in the `/health` endpoint.
 
-### Standard PII (General NER)
-Depending on your model, common entities include:
+### The One Tier 3 Type
 - **`PERSON`**: Full names, patient names, employee names.
-- **`ORGANIZATION`**: Company names, hospitals, government agencies.
-- **`LOCATION`**: Physical addresses, cities, states, zip codes.
-- **`DATE_TIME`**: Specific dates of birth, admission dates, meeting times.
 
-### Domain-Specific Models
-If you deploy domain-specific NER models via the Proxy's ONNX runtime, you can redact specialized data:
+Tier 3 has no other type. The proxy does not read the label names of an ONNX model: whatever the model marks, a company or a place included, is replaced as `PERSON`. A [name service](bring-your-own-name-model.md) is asked for names only.
 
-#### 🏥 HIPAA & Healthcare (Clinical NER)
-- **`PHI_DIAGNOSIS`**: Medical conditions, ICD-10 codes.
-- **`PHI_MEDICATION`**: Prescriptions, dosages.
-- **`PHI_TREATMENT`**: Surgical procedures, therapy notes.
-- **`HEALTH_PLAN_BENEFICIARY`**: Insurance group numbers, Medicaid IDs.
-
-#### 🏦 SOC 2, PCI-DSS & Financial (Financial NER)
-- **`BANK_ACCOUNT`**: Checking/Savings account numbers.
-- **`ROUTING_NUMBER`**: ABA Routing numbers.
-- **`SWIFT_BIC`**: International bank identifiers.
+There is no built-in type for company names, places, diagnoses, medications, bank account and routing numbers or SWIFT codes. Street addresses, labeled dates of birth and IBANs are Tier 1 types, listed above. For an identifier with a fixed shape, such as a member or account number, add a [custom pattern](bring-your-own-regex-byor-custom-rules.md).
 
 ## Values and types you keep
 

@@ -16,7 +16,7 @@ This catalog outlines the available features and their stability tiers.
 * `Supported` **Format-Preserving Synthetic Masking**: Generates realistic synthetic replacements for detected PII.
 * `Beta` **In-Band Stateless Cryptographic Masking**: AES-256-GCM encryption of detected PII, eliminating stateful mapping databases.
 * `Supported` **Redis TTL Vault**: Stores original-to-masked token mappings in Redis for stateful rehydration.
-* `Beta` **4-Mode Per-Request Masking**: Override masking modes (`SYNTHETIC`, `SCRUB`, etc.) per-request via HTTP headers.
+* `Beta` **5-Mode Per-Request Masking**: Override masking modes (`SYNTHETIC`, `STRUCTURAL_TAG`, `SCRUB`, `STATELESS_CRYPTO`, `HMAC`) per-request via HTTP headers.
 * `Beta` **Bring-Your-Own-Regex (BYOR)**: Add custom detection rules via a YAML configuration file.
 * `Supported` **JSON Recursion Bomb Protection**: Blocks overly nested JSON payloads to prevent DoS attacks.
 
@@ -36,12 +36,12 @@ This catalog outlines the available features and their stability tiers.
 * `Supported` **Hash-Chained Audit Logging**: Emits tamper-evident, SHA-256 chained audit logs.
 * `Supported` **Ed25519 Audit Signatures**: Cryptographically signs audit events.
 * `Beta` **Asynchronous OpenTelemetry (OTel)**: Exports traces via W3C standard OTLP.
-* `Supported` **OSCAL 1.2 Export**: Generates NIST-compatible compliance assessment artifacts.
+* `Supported` **OSCAL 1.2 Export**: The `llm-shield-proxy assess` command generates NIST-compatible assessment artifacts from a traffic file.
 * `Supported` **Compliance-Pack CLI**: Verifies hash chains and signatures offline.
 
 ## Section E: Infrastructure and Service Mesh
 * `Experimental` **gRPC ext_proc Integration**: Native Envoy proxy integration over Unix Domain Sockets.
-* `Experimental` **Vault Secrets and mTLS**: Retrieves configuration secrets and handles Mutual TLS via HashiCorp Vault.
+* `Experimental` **Vault Secrets and mTLS**: Retrieves the provider keys and the encryption key from HashiCorp Vault. Mutual TLS to the provider uses certificate files.
 * `Experimental` **Kubernetes Mutating Webhook**: Automatically injects the proxy container as a sidecar into Kubernetes pods.
 * `Beta` **Role-Based Policy-as-Code Hot-Reloading**: Reloads RBAC and tool policies from YAML without restarting the proxy.
-* `Supported` **SSRF & DNS-Rebinding Egress Firewall**: Blocks malicious internal tool calls by resolving and verifying all DNS records against a CIDR denylist.
+* `Supported` **SSRF & DNS-Rebinding Egress Firewall**: On `/v1/mcp`, blocks malicious internal tool calls by resolving and verifying all DNS records against a CIDR denylist.

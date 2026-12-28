@@ -4,20 +4,24 @@
 
 ## What it does
 
-This feature checks supported MCP tool calls against the role resolved for the request. A denied
+This feature checks MCP tool calls sent to `/v1/mcp` against the role resolved for the request. A denied
 call returns an error before the proxy contacts the tool server.
+
+The tool rules apply on `/v1/mcp` only. On the provider routes, such as `/v1/chat/completions`, the
+proxy does not check the tool calls in a model's reply against the policy. They reach the client,
+streamed or not, whatever the role allows.
 
 ## How it works
 
-1. **Streaming JSON Interception:** As the LLM streams its decision to use a tool, the proxy uses a bounded-state parser to inspect the `name` or `method` field of the `tool_calls` payload.
-2. **Policy Resolution:** The tool name is validated against a pluggable backend (e.g., a Redis Policy Store, HashiCorp Vault, or Open Policy Agent (OPA)).
+1. **Tool call:** The agent sends a `tools/call` request to `/v1/mcp`. The proxy reads the tool name from it.
+2. **Policy Resolution:** The tool name is checked against the policy from the configured source: the policies file, a Redis policy, HashiCorp Vault, or Open Policy Agent (OPA). See [which source answers](/docs/pluggable-rbac-engine#which-source-answers).
 3. **Denial path:** If the resolved policy does not allow the requested tool, the supported path returns the documented denial response before forwarding that tool call. Parser, resolver, and transport failure modes require separate tests.
 
 
 ```mermaid
 flowchart TD
-    A[Agent Requests 'exec_sql'] --> B(Tool-Call Lexer)
-    B --> C(RBAC Resolver (Redis))
+    A[Agent calls 'exec_sql' on /v1/mcp] --> B(Read the tool name)
+    B --> C(Policy resolver)
     C -->|Authorized| D[Forward to MCP Server]
     C -->|Unauthorized| E[Reject Tool Execution]
 ```
@@ -36,7 +40,7 @@ View diagram on GitHub mobile 📱 -->
 | Environment Variable / File | Description | Linked Deployment Guide |
 | :--- | :--- | :--- |
 | `policies.yaml` | Define `allowed_tools: ["fetch_data", "read_file"]` per security role. | [View in POLICIES.md](/docs/policies) |
-| `ENABLE_AGENT_BREAKER` | Toggles autonomous loop protection and tool interception. | [View in deployment.md](/docs/deployment) |
+| `UPSTREAM_MCP_BASE_URL` | The tool server that allowed calls on `/v1/mcp` go to. | [View in the governance guide](/docs/guides/mcp-tool-governance) |
 
 ## Critical Logic & Edge Cases
 * **Allowlist behavior:** With a non-empty `allowed_tools` policy on the documented resolver/path, an unlisted tool is denied. An empty allowlist denies every tool by default. `MCP_EMPTY_ALLOWLIST_MODE=BLOCKLIST_ONLY` is the explicit allow-all-except-blocked mode and emits a critical startup warning; verify resolver configuration at startup.
@@ -46,10 +50,10 @@ View diagram on GitHub mobile 📱 -->
 ## FAQ
 
 **Q: Can I integrate this with Open Policy Agent (OPA)?**
-A: `BasePolicyResolver` is an extension point. An external OPA integration should define authentication, timeouts, caching, decision schema, revocation, failure mode, and no-PII telemetry before production use.
+A: Yes. Set `OPA_URL`. See [OPA and Vault resolvers](/docs/features/ultra-low-latency-streaming-traffic-engineering/opa-vault-rbac-resolvers). For another policy source, `BasePolicyResolver` is an extension point.
 
 **Q: Does this secure Model Context Protocol (MCP) servers?**
-A: The gateway can enforce configured tool and egress policies on traffic routed through it. It does not prevent prompt injection, detector misses, stolen credentials, direct/bypass connections, or an allowed tool from returning sensitive data; combine it with network and application controls.
+A: The gateway can enforce configured tool and egress policies on MCP traffic sent to `/v1/mcp`. It does not prevent prompt injection, detector misses, stolen credentials, direct/bypass connections, or an allowed tool from returning sensitive data; combine it with network and application controls.
 
 
 ## Related Tests

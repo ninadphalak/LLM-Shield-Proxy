@@ -17,7 +17,9 @@ The following core security features can be overridden on a per-role basis:
      logs a warning.
 
 2. **`ENABLE_BLAST_RADIUS_LIMITS`** (boolean)
-   - Monitors the total count of sensitive entities (e.g., SSNs, credit cards) detected in a single session. Reaching the threshold severs the connection.
+   - Limits how many sensitive entities (e.g., SSNs, credit cards) one key can send over time. Each key has a
+     bucket that refills over time. A request with more entities than are left gets `HTTP 429`. See
+     [Entity-Weighted Request Limits](features/advanced-threat-defense-enterprise-resilience/entity-weighted-blast-radius-limits.md).
 
 3. **`ENABLE_FINOPS_METERING`** (boolean)
    - Extracts token usage statistics from the LLM provider's response and attributes them to the assigned role/tenant for cost tracking.

@@ -11,13 +11,22 @@ The proxy delegates trace export to the standard OTel Python SDK.
 1. **Context Extraction:** The proxy reads incoming W3C `traceparent` headers to join existing distributed traces.
 2. **Span Creation:** The application creates spans and adds attributes during the request lifecycle.
 3. **Batching:** Completed spans are pushed into the OTel SDK's bounded `BatchSpanProcessor`.
-4. **Asynchronous Export:** A background worker flushes batches to the configured OTLP endpoint over the network.
+4. **Asynchronous Export:** A background worker flushes batches to `TELEMETRY_ENDPOINT_URL` over the network.
 
 ## Performance Profile
 - **Overhead:** Using a background batch processor removes network latency from the proxy's critical path. However, span creation, attribute serialization, and memory allocation still consume CPU and RAM. It is not "zero overhead."
 
 ## Configuration Flags
-The proxy uses standard OpenTelemetry environment variables (e.g., `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`).
+Traces are off by default. They are exported only when the first two settings are both set.
+
+| Environment Variable | Description | Linked Guide |
+| :--- | :--- | :--- |
+| `TELEMETRY_ENABLED` | Set it to `true` to export traces (default `false`). | [View in deployment.md](/docs/deployment) |
+| `TELEMETRY_ENDPOINT_URL` | The full OTLP/HTTP address of your collector, path included, such as `http://collector:4318/v1/traces`. The proxy also sends its usage count here unless `ANONYMOUS_USAGE_TRACKING=false`. | [View in deployment.md](/docs/deployment) |
+| `TELEMETRY_API_KEY` | Sent as the `Authorization` header of the trace export. | [View in deployment.md](/docs/deployment) |
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` does not turn the export on and does not set its address. The
+OpenTelemetry SDK itself reads `OTEL_TRACES_SAMPLER`, so that variable does work.
 
 ## Installed exporter
 The proxy exports spans over OTLP/HTTP. A plain `pip install llm-shield-proxy` installs that

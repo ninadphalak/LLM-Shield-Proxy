@@ -51,6 +51,7 @@ Detected PII is replaced before egress to the LLM. Available modes:
 - **STRUCTURAL_TAG:** Inserts a clear tag (e.g., `[EMAIL_1]`).
 - **SCRUB:** Replaces the text with `[REDACTED]`. It is not restored.
 - **STATELESS_CRYPTO:** Replaces the text with AES-256-GCM ciphertext.
+- **HMAC:** Replaces the text with its type and a keyed digest. It is not restored.
 
 ### Stage 3: Tamper-Evident Auditing
 The proxy generates an audit trail for security events:

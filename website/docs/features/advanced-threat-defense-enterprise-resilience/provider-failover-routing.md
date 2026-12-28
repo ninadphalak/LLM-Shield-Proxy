@@ -8,14 +8,14 @@
 ## How It Works
 If a primary provider fails, the proxy intercepts specific error codes and retries the request against a configured secondary endpoint.
 
-1. **Error Interception:** The proxy's `httpx` client monitors outbound connections. If it detects a `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout`, or a timeout, it intercepts the failure. A connect timeout is first retried on the primary provider. A call that was sent and passed `HTTP_TIMEOUT_SECONDS` is not: it goes to the fallback provider at once.
+1. **Error Interception:** The proxy's `httpx` client monitors outbound connections. A connection error, a timeout, or an error status other than `400`, `401` and `403` counts as a failure. A connection error, a `408` and a `5xx` other than `529` are first [retried](antifragile-exponential-retries.md) on the primary provider. A rate limit (`429` or `529`) goes to the fallback provider at once by default, and so does any other `4xx`, such as `404`. A connect timeout is first retried on the primary provider. A call that was sent and passed `HTTP_TIMEOUT_SECONDS` is not: it goes to the fallback provider at once.
 2. **Key-Swapping & Rerouting:** For an eligible failure, the proxy selects the configured fallback API key and base URL, then attempts to send the payload to the fallback provider.
 3. **Client-Visible Result:** If the fallback succeeds, the response is streamed back to the client as normal. The proxy surfaces the failover event in its telemetry.
 
 ```mermaid
 flowchart LR
     A[Proxy] -->|HTTP Request| B(Primary Provider)
-    B -.->|Timeout / 503| A
+    B -.->|Timeout / 503 / 429| A
     A -->|Swap Key & Reroute| C(Fallback Provider)
     C -.->|HTTP 200 OK| A
     A --> D[Client Application]
@@ -34,7 +34,7 @@ flowchart LR
 ## Implementation Details & Edge Cases
 * **Model Name Preservation:** The failover routing path sends the originally requested model name to the fallback provider. Operators must verify that the model name exists on the secondary provider and behaves as intended.
 * **Air-gapped mode:** With `AIR_GAPPED_MODE` on, failover happens only to a `FALLBACK_BASE_URL` on the egress gateway. See [Internal Egress Gateway Mode](/docs/features/air-gapped-egress).
-* **4xx Errors Excluded:** Client errors (e.g., `400 Bad Request`, `401 Unauthorized`) do not trigger a failover. Automatically replaying an invalid or unauthorized request could duplicate side effects or obscure the root cause.
+* **Errors Excluded:** `400 Bad Request`, `401 Unauthorized` and `403 Forbidden` do not trigger a failover. Any other error status does, `404` and `429` included. Automatically replaying an invalid or unauthorized request could duplicate side effects or obscure the root cause.
 
 ## FAQ
 

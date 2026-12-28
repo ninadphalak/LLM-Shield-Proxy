@@ -3,7 +3,7 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-The **Tier 3 Quantized ONNX BERT-NER** is the contextual layer of the redaction cascade. While Tier 1 and 2 rely on rigid structures and entropy, Tier 3 uses an operator-supplied Named Entity Recognition (NER) model to understand natural language context. This allows it to identify conversational entities like `PERSON`, `ORGANIZATION`, and `LOCATION`.
+The **Tier 3 Quantized ONNX BERT-NER** is the contextual layer of the redaction cascade. While Tier 1 and 2 rely on rigid structures and entropy, Tier 3 uses an operator-supplied Named Entity Recognition (NER) model to understand natural language context. This allows it to find people's names. It has one type, `PERSON`: the proxy does not read the model's label names, so whatever the model marks, a company or a place included, is replaced as `PERSON`.
 
 Prefer Presidio, spaCy or a model of your own? See [Bring Your Own Name Model](bring-your-own-name-model.md): set `NER_PLUGIN_URL` to a name-detection service you run, and no ONNX file is needed.
 
@@ -119,7 +119,7 @@ On one machine with 4 CPUs (28 December 2026, one worker, a stub provider), slee
 ## FAQ
 
 **Q: Can I use my own domain-specific model for Medical records (HIPAA)?**
-A: Yes. You can supply any compatible ONNX model and tokenizer via `ONNX_MODEL_PATH`. However, ensure your Hugging Face export maintains compatible input and label shapes before relying on it for regulated data.
+A: Yes. You can supply any compatible ONNX model and tokenizer via `ONNX_MODEL_PATH`. However, ensure your Hugging Face export maintains compatible input and label shapes before relying on it for regulated data. Whatever the model marks is replaced as `PERSON`, so its own types, such as a diagnosis, do not appear in the audit record or the policies.
 
 **Q: Does enabling this break the microsecond streaming latency?**
 A: Yes, adding a neural network introduces model and hardware-dependent inference latency. You should benchmark the exact ONNX file under your expected payload concurrency to establish realistic p95/p99 latency Service Level Objectives (SLOs).

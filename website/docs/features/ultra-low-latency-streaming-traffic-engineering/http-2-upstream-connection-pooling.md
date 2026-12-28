@@ -28,8 +28,8 @@ flowchart LR
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
-| `HTTP_MAX_CONNECTIONS` | Maximum number of concurrent connections in the pool (default: 1000). | [View in deployment.md](/docs/deployment) |
-| `HTTP_MAX_KEEPALIVE_CONNECTIONS` | Number of persistent idle connections to keep warm (default: 200). | [View in deployment.md](/docs/deployment) |
+| `HTTP_MAX_CONNECTIONS` | Maximum number of concurrent connections in the pool (default: 30000). | [View in deployment.md](/docs/deployment) |
+| `HTTP_MAX_KEEPALIVE_CONNECTIONS` | Number of persistent idle connections to keep warm (default: 10000). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Graceful Draining (SIGTERM):** During shutdown, the proxy allows existing streams to finish within the `DRAIN_TIMEOUT_SECONDS` window before forcefully severing the `httpx` pool.

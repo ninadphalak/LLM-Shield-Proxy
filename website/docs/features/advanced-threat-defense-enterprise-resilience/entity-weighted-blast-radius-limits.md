@@ -3,7 +3,7 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-The **Entity-Weighted Request Limiter** applies a token-bucket threshold based on the volume of PII entities detected in a request. Rather than strictly limiting the number of HTTP requests, it limits the total counted sensitive entities (like SSNs or emails) allowed through the proxy within a given time window.
+The **Entity-Weighted Request Limiter** applies a token-bucket threshold based on the volume of PII entities detected in a request. Rather than strictly limiting the number of HTTP requests, it limits the total counted sensitive entities (like SSNs or emails) allowed through the proxy within a given time window. It is off by default: set `ENABLE_BLAST_RADIUS_LIMITS=true`.
 
 ## How It Works
 Standard rate limiters (e.g., 100 requests per minute) can be bypassed by an attacker packing 10,000 credit card numbers into a single request. 
@@ -27,6 +27,7 @@ flowchart LR
 
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
+| `ENABLE_BLAST_RADIUS_LIMITS` | Turns the limiter on (default `false`). It can be set per role. | [View in POLICIES.md](/docs/policies) |
 | `BLAST_RADIUS_BURST_CAPACITY` | Maximum token-bucket capacity (default 100). | [View in deployment.md](/docs/deployment) |
 | `BLAST_RADIUS_REPLENISH_RATE_PER_MIN` | Bucket replenishment rate per minute (default 10). | [View in deployment.md](/docs/deployment) |
 | `REDIS_URL` | Required for distributed state synchronization. | [View in deployment.md](/docs/deployment) |

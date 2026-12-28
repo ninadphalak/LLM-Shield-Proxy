@@ -3,12 +3,12 @@
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
 ## What It Does
-This feature inserts a keyed synthetic marker (a canary token) into the model's context and monitors the response stream for that exact marker. If the marker is detected in the output, it acts as an investigation signal and stops forwarding subsequent chunks. It does not prevent prompt injection or recall bytes that have already been emitted.
+This feature inserts a synthetic marker (a canary token) into the model's context and monitors the response stream for that exact marker. If the marker is detected in the output, it acts as an investigation signal and stops forwarding subsequent chunks. It does not prevent prompt injection or recall bytes that have already been emitted. It is off by default.
 
 ## How It Works
 A literal output scan cannot prevent prompt injection outright. Instead, this feature looks for a specific configured marker that should not appear in normal model output:
 
-1. **Marker Insertion:** The proxy adds a keyed synthetic marker (e.g., `CNRY_a9f3b...`) into the supported system prompt or tool context.
+1. **Marker Insertion:** The proxy adds the marker (`[SHIELD_TRIPWIRE_...]`, or your own `CANARY_TOKEN`) to the system prompt.
    On an OpenAI chat request it goes at the end of the first message when that is a system message with text content, and otherwise in a new system message at the start. When the request is converted for Anthropic, the adapter moves it into the `system` field.
    On an Anthropic Messages request (`/v1/messages` or `/v1/messages/count_tokens`) it goes at the end of the top-level `system` prompt: a string grows, a list of blocks gets one more text block, and a request with no system prompt gets one. It is never added to `messages`, because that API accepts only `user` and `assistant` there.
 2. **Response Scan:** The proxy looks for the marker in the text the client will read: the reply as it arrives, and the same text with its JSON escapes decoded once. JSON can write any character as an escape such as `\u005b`, and a field such as tool-call arguments holds JSON text that the client parses again, so a marker written either way is found. The check covers:
@@ -34,6 +34,14 @@ flowchart TD
 ## Performance Profile
 - **Overhead:** This feature introduces overhead for marker generation, prompt modification, response scanning, and alerting. Latency, token costs, and false positives should be measured against your specific provider.
 
+## Configuration Flags
+
+| Environment Variable | Description | Linked Guide |
+| :--- | :--- | :--- |
+| `ENABLE_CANARY_TRIPWIRE` | Turns the tripwire on (default `false`). It can be set per role. | [View in POLICIES.md](/docs/policies) |
+| `SHIELD_WATERMARK_SECRET` | Required when `ENABLE_CANARY_TRIPWIRE` is on: without it the proxy does not start. It keys the invisible watermark that follows the marker. | [View in deployment.md](/docs/deployment) |
+| `CANARY_TOKEN` | The marker itself. Unset, the proxy makes a random one at start-up. | [View in deployment.md](/docs/deployment) |
+
 ## Implementation Details & Edge Cases
 * **Termination Boundary:** A match stops later chunks on the supported generator path. Earlier chunks and buffered intermediaries are outside that control.
 * **Evasion:** The scanner detects the exact marker, written plainly or with JSON escapes. Any other encoding or transformation by the model, such as base64, added spaces or translation, evades detection.
@@ -43,7 +51,7 @@ flowchart TD
 ## FAQ
 
 **Q: Is the canary token the same for every request?**
-A: If no explicit token is provided, the process generates a token at startup. It uses a configured secret combined with request/session metadata. Token rotation and uniqueness boundaries depend on your configuration and the proxy's process lifetime. 
+A: Yes, within one process. If `CANARY_TOKEN` is not set, each process makes a random token at startup and uses it until it stops. The invisible watermark after the marker does differ: it is made from `SHIELD_WATERMARK_SECRET`, the key, the session and the time.
 
 **Q: Can this stop "jailbreaks" (e.g., DAN)?**
 A: No. It only detects the configured marker when that marker survives intact in the inspected output. It can miss transformed content and does not prevent the model from generating other sensitive text.
