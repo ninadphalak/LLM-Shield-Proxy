@@ -143,7 +143,7 @@ message says which key is wrong:
 | Message starts with | Meaning |
 |---|---|
 | `Invalid Proxy API Key` | The key your client sent is not in `VALID_VIRTUAL_KEYS`. |
-| `Upstream provider API Key is missing` | The provider key was not set in the shell that started the proxy. |
+| `Upstream provider API Key is missing` | HTTP 400, or 500 up to 1.15.0. The provider key was not set in the shell that started the proxy. |
 | `Upstream provider answered HTTP 401` | The provider rejected the provider key. |
 
 For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`:
@@ -151,9 +151,15 @@ For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and 
 
 ### A model server of your own (Ollama, vLLM, LM Studio)
 
-Set `UPSTREAM_API_KEY` even if your model server asks for no key. Any value does. Without it every
-request gets HTTP 500, `Upstream provider API Key is missing in proxy configuration`. The proxy sends
-the value to your server as a bearer token. Your client still sends a key from `VALID_VIRTUAL_KEYS`.
+Your client sends a key from `VALID_VIRTUAL_KEYS`, as with any provider. The proxy does not pass it on.
+
+From version 1.16.0 on, a local model server that asks for no key needs no `UPSTREAM_API_KEY`. The proxy
+then sends it no key at all. A local address is `localhost`, `host.docker.internal`, a loopback or private
+IP address, or a name without a dot, such as the Compose service `ollama`. Any other address needs
+`UPSTREAM_API_KEY`, or a name in [`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones).
+Up to 1.15.0 every address needs a value there, so these examples set `UPSTREAM_API_KEY=unused`. That
+still works: the server gets the value as a bearer token. We ran this once by hand with Ollama 0.40.26 and
+the model `qwen2.5:0.5b`, on Windows, with the proxy on the same computer and in Docker Desktop.
 
 For Ollama on the same machine, with the proxy installed by pip:
 

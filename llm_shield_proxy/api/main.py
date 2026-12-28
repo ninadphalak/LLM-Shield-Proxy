@@ -2254,6 +2254,9 @@ async def _proxy_catch_all_internal(
                     }
                 },
             )
+        elif route.rule == provider_routes.OPERATOR_ADDRESS and provider_routes.keyless_address():
+            # A model server of the operator's own that may need no key. It gets none, also not the caller's.
+            _remove_credentials(headers)
         elif settings.ANTHROPIC_LOGIN_PASSTHROUGH and route.provider in ("", provider_routes.ANTHROPIC):
             # 400, not 500: Claude Code retries a 500 for minutes before it shows the message.
             key_name = provider_routes.KEY_SETTINGS.get(route.provider) or PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY")
@@ -2269,18 +2272,15 @@ async def _proxy_catch_all_internal(
                 400, provider_routes.missing_key_message(route, path), "invalid_request_error", "provider_key_missing"
             )
         else:
-            return JSONResponse(
-                status_code=500,
-                content={
-                    "error": {
-                        "message": (
-                            "Upstream provider API Key is missing in proxy configuration. Set "
-                            + (f"{PROVIDER_KEY_MAP[hostname]} or " if hostname in PROVIDER_KEY_MAP else "")
-                            + "UPSTREAM_API_KEY."
-                        ),
-                        "type": "proxy_misconfiguration",
-                    }
-                },
+            # 400, not 500: an SDK sends a 500 again, and nothing changes until the operator acts.
+            own = f"{PROVIDER_KEY_MAP[hostname]} or " if hostname in PROVIDER_KEY_MAP else ""
+            keyless = "" if settings.AIR_GAPPED_MODE else " For a server that needs no key, name it in EXTRA_PROVIDERS."
+            return _route_refused(
+                400,
+                "Upstream provider API Key is missing in proxy configuration, so nothing was sent. "
+                f"Set {own}UPSTREAM_API_KEY on the proxy.{keyless}",
+                "invalid_request_error",
+                "provider_key_missing",
             )
     elif settings.OVERRIDE_CLIENT_AUTH and route.provider:
         injected = routed_key if route.own_key_only else settings.UPSTREAM_API_KEY or routed_key

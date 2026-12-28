@@ -428,3 +428,57 @@ def test_a_key_over_plain_http_to_another_computer_gets_one_warning(entry, warne
 def test_the_command_that_starts_a_coding_agent_keeps_the_named_keys_from_it():
     environ = {"extra_providers": "a=http://h ROUTER_KEY, b=http://i azure_key,c=http://j", "Router_Key": "1", "AZURE_KEY": "2", "MINE": "3"}
     assert _kept_from_agent(environ) == ["AZURE_KEY", "Router_Key", "extra_providers"]
+
+
+# ---- UPSTREAM_BASE_URL without a key --------------------------------------------------------
+
+LOCAL = ["localhost:11434", "127.0.0.1:1", "[::1]:1", "10.1.2.3", "192.168.1.5:8080", "172.17.0.1", "host.docker.internal:11434",
+         "ollama:11434", "my_llm-2", "LocalHost.", "app.localhost", "[fd00::1]"]  # fmt: skip
+NOT_LOCAL = ["api.openai.com", "gateway.example", "8.8.8.8", "134744072", "0x8080808", "169.254.169.254", "[2606:4700::1]",
+             "[::ffff:8.8.8.8]", "localhost.example", "ollama.internal", "172.32.0.1"]  # fmt: skip
+
+
+@pytest.mark.parametrize("host", LOCAL + NOT_LOCAL)
+def test_without_a_key_only_a_local_address_is_called_and_gets_no_key(host, provider, monkeypatch):
+    for name in CLOUD_KEYS:
+        monkeypatch.setattr(settings, name, None)
+    monkeypatch.setattr(settings, "EXTRA_PROVIDERS", "")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", f"http://{host}/v1")
+    response = _send("POST", "/v1/chat/completions", CHAT, Cookie="a=callers-1", X_Auth_Token="callers-2")
+    if host in LOCAL:
+        assert response.status_code == 200, response.text
+        ((_, credentials),) = _sent(provider)
+        assert credentials == {} and b"callers-" not in b"".join(b"".join(pair) for pair in provider.get_requests()[0].headers.raw)
+    else:
+        assert response.status_code == 400 and _sent(provider) == []
+        error = response.json()["error"]
+        assert error["code"] == "provider_key_missing"
+        assert "Set UPSTREAM_API_KEY" in error["message"] or "Set OPENAI_API_KEY or UPSTREAM_API_KEY" in error["message"]
+        assert "EXTRA_PROVIDERS" in error["message"]
+
+
+@pytest.mark.parametrize("host, status", [("localhost:11434", 200), ("gateway.example", 400)])
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_a_local_address_is_called_without_a_key_also_when_a_login_is_allowed(signed_in, host, status, provider, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", None)
+    monkeypatch.setattr(settings, "ANTHROPIC_LOGIN_PASSTHROUGH", True)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", f"http://{host}")
+    headers = {"X-Shield-Virtual-Key": CLIENT, "anthropic-beta": "oauth-2025-04-20"} if signed_in else {}
+    response = _send("POST", "/v1/messages", CHAT, key="sk-ant-oat01-login" if signed_in else CLIENT, **headers)
+    assert response.status_code == status, response.text
+    assert _sent(provider) == ([(f"http://{host}/v1/messages", {})] if status == 200 else [])
+    assert status == 200 or "claude.ai login" in response.json()["error"]["message"]
+
+
+def test_with_a_key_a_local_address_gets_it_as_before(provider, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "http://localhost:11434")
+    assert _send("POST", "/v1/chat/completions", CHAT, X_Auth_Token="kept").status_code == 200
+    assert _sent(provider)[0][1] == {"authorization": "Bearer held-upstream-0001"}
+    assert provider.get_requests()[0].headers["x-auth-token"] == "kept"
+
+
+def test_a_stranger_does_not_reach_a_local_address(provider, monkeypatch):
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", None)
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "http://localhost:11434")
+    assert _send("POST", "/v1/chat/completions", CHAT, key="sk-unknown").status_code == 401
+    assert _sent(provider) == []

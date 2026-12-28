@@ -82,7 +82,7 @@ def test_summary_never_prints_a_url_credential_or_query(tmp_path, stub):
     output = _start_up_output(tmp_path, UPSTREAM_BASE_URL=url)
     assert _value(output, "Forwarding to:") == [f"{stub.url} (rest of the URL not shown)"]
     assert _value(output, "Client keys accepted:") == ["0"]
-    assert _value(output, "Provider key set:") == [NO_KEY]
+    assert _value(output, "Provider key set:") == ["no (requests go to this local address without a key)"]
     assert MARKER not in output
 
 

@@ -748,13 +748,16 @@ def _provider_key_state(settings: Any) -> str:
     if provider_routes.path_decides():
         return "yes" if any(map(provider_routes.provider_key, provider_routes.LABELS)) else NO_PROVIDER_KEY
     host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
-    return "yes" if resolve_upstream_key(host) else NO_PROVIDER_KEY
+    if resolve_upstream_key(host):
+        return "yes"
+    return NO_KEY_FOR_LOCAL_ADDRESS if provider_routes.keyless_address() else NO_PROVIDER_KEY
 
 
 # Shown after "no": a Shield that serves only /v1/guard/* (LiteLLM's guardrail) needs no
 # provider key. The provider routes may not need one either: a role can carry its own key,
 # and BYOK passthrough forwards the client's key. A proxy-mode operator still reads "no" first.
 NO_PROVIDER_KEY = "no (/v1/guard/* needs none)"
+NO_KEY_FOR_LOCAL_ADDRESS = "no (requests go to this local address without a key)"
 
 
 def _keys_without_a_role(settings: Any) -> str:

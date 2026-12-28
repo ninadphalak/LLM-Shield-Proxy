@@ -15,6 +15,8 @@ entry's address in every set-up but air-gapped mode. The caller takes the prefix
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from typing import Container, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
@@ -82,6 +84,9 @@ GEMINI_NATIVE_METHODS: FrozenSet[str] = frozenset(
 )
 
 
+_NAME_WITHOUT_DOT = re.compile(r"[a-z][a-z0-9_-]*")  # not a number, which is an IP address too
+
+
 class Route(NamedTuple):
     """Where one request goes. `provider` is "" when the path did not decide: the key and its header
     then follow from the address, as before."""
@@ -139,6 +144,27 @@ def provider_is_on(provider: str) -> bool:
 def address_is_set() -> bool:
     """The operator set UPSTREAM_BASE_URL, to any value: also to the default one."""
     return "UPSTREAM_BASE_URL" in settings.model_fields_set
+
+
+def is_local_host(host: str) -> bool:
+    """Whether a host is this computer or in the operator's own network, by its text alone: a name is not looked up.
+
+    A name without a dot is one, such as a Compose service (`http://ollama:11434`).
+    """
+    host = host.lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host.endswith(".localhost") or host == "host.docker.internal" or bool(_NAME_WITHOUT_DOT.fullmatch(host))
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_loopback or (ip.is_private and not ip.is_link_local and not ip.is_unspecified)
+
+
+def keyless_address() -> bool:
+    """UPSTREAM_BASE_URL names a model server that may need no key: without one, requests go there with none."""
+    if not address_is_set() or settings.AIR_GAPPED_MODE:
+        return False
+    return is_local_host(urlsplit(settings.UPSTREAM_BASE_URL).hostname or "")
 
 
 def path_decides() -> bool:

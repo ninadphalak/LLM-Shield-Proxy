@@ -131,7 +131,7 @@ README, that still describe the old way.
 | `403`, `Unauthorized virtual key` | A policies file is in force and gives this key no role. See [different rules](choose-settings.md#different-rules-for-each-team-or-application). |
 | `413` | The request is over a size limit. The message names it: `MAX_PAYLOAD_SIZE_BYTES` for "payload exceeds", `PAYLOAD_MAX_SCAN_CHARS` for "more text than the proxy scans". Send less, or raise that setting. |
 | `400`, `Invalid JSON body` on a file upload | The proxy refuses form uploads, such as to `/v1/files`. Send the file inside the message. A PDF or Word file there is read only with `DOCUMENT_SCAN` on. |
-| `500`, `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
+| `400` (`500` up to 1.15.0), `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
 | `Upstream provider answered HTTP 401` | The provider refused the provider key. The person checks it. |
 | `503` with `REDIS_URL` set | The proxy cannot reach Redis. |
 | `503`, `Could not connect to the upstream provider` | The proxy cannot reach `UPSTREAM_BASE_URL`, or does not trust its certificate. For a certificate of the company's own, see [https.md](https.md#a-provider-or-gateway-with-a-private-certificate). |

@@ -267,3 +267,20 @@ def test_a_local_server_that_is_down_is_an_error_and_no_other_is_asked(fallback,
         with pytest.raises(openai.BadRequestError, match="/ollama/, /router/"):
             typo.send()
         assert not any(stand_in.requests for stand_in in named_stand_ins.values())
+
+
+@pytest.mark.parametrize("profile", real.PROFILES)
+def test_a_local_server_at_upstream_base_url_needs_no_key(profile, named_stand_ins, made, tmp_path):
+    local = named_stand_ins["ollama"]
+    local.requests.clear()
+    local.headers.clear()
+    with running_proxy(local.url, tmp_path, UPSTREAM_API_KEY="", SHIELD_PROFILE=profile) as url:
+        for number in range(2 * real.ROUNDS):
+            person = real._person(made)
+            talk = real.Chat(url, number % 2 == 1, number // 2)
+            talk.say(real._about(person))
+            text, _ = talk.send()
+            real._check_text(text, person, profile, made.own_address)
+            assert not [value for value in person if value in json.dumps(local.requests)]
+    assert len(local.headers) == 2 * real.ROUNDS
+    assert not [headers for headers in local.headers if headers.keys() & set(KEY_HEADERS) or CLIENT_KEY in json.dumps(headers)]
