@@ -34,3 +34,11 @@ python:
   label: Python
   permalink: /python
   description: Python code for handling personal data before a model call
+tracing:
+  label: Tracing
+  permalink: /tracing
+  description: Traces and logs that store what an application sends to a model
+streaming:
+  label: Streaming
+  permalink: /streaming
+  description: Streamed replies and the filters in their path
