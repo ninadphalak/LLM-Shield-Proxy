@@ -389,6 +389,19 @@ def build_plan(
     )
 
 
+def _with_this_package(env: Mapping[str, str]) -> Dict[str, str]:
+    """`env` for a proxy that runs the same code as this command.
+
+    The proxy starts in a temporary folder. Python finds a source checkout through the folder it
+    starts in, so from there it would find another installed copy, or none. An installed package is
+    found from every folder, and its folder must not go before the standard library.
+    """
+    folder = Path(__file__).resolve().parents[1]
+    if folder.name in ("site-packages", "dist-packages"):
+        return dict(env)
+    return {**env, "PYTHONPATH": os.pathsep.join(filter(None, (str(folder), env.get("PYTHONPATH"))))}
+
+
 def proxy_argv(port: int) -> List[str]:
     """The proxy's command line: this Python, one worker, bound to 127.0.0.1 only."""
     return [
@@ -539,7 +552,7 @@ def run(plan: LaunchPlan, *, proxy_log: Optional[str] = None, quiet: bool = Fals
             proxy = subprocess.Popen(  # nosec B603
                 proxy_argv(plan.port),
                 cwd=workdir,
-                env=plan.proxy_env,
+                env=_with_this_package(plan.proxy_env),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
