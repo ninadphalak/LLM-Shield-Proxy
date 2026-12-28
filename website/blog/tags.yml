@@ -18,3 +18,19 @@ gdpr:
   label: GDPR
   permalink: /gdpr
   description: Recording and testing what personal data a feature sends
+litellm:
+  label: LiteLLM
+  permalink: /litellm
+  description: Running LiteLLM without sending personal data to the model provider
+langchain:
+  label: LangChain
+  permalink: /langchain
+  description: LangChain applications and the data they send to the model provider
+testing:
+  label: Testing
+  permalink: /testing
+  description: Tests you can run against your own filter or gateway
+python:
+  label: Python
+  permalink: /python
+  description: Python code for handling personal data before a model call
