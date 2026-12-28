@@ -225,9 +225,28 @@ with the SHA-256 of the old and the new file.
 
 ### In Kubernetes
 
-Mount the ConfigMap that holds `policies.yaml` as a folder and point `POLICIES_FILE_PATH` at the
+An entry under `virtual_keys` names a client key in one of two ways: by the key itself, or by its
+fingerprint, the 12 characters that the audit records show as `virtual_key_id` for that key. Put the
+fingerprint in quotes. The key must still be listed in `VALID_VIRTUAL_KEYS`.
+
+A file that holds client keys, or a secret such as a role's `upstream_api_key`, belongs in a Secret:
+
+```bash
+kubectl create secret generic llm-shield-policies --from-file=policies.yaml
+```
+
+```yaml
+extraVolumes:
+  - name: policies
+    secret:
+      secretName: llm-shield-policies
+```
+
+A file that names keys only by fingerprint and holds no other secret can stay in a ConfigMap.
+
+Mount the Secret or ConfigMap as a folder and point `POLICIES_FILE_PATH` at the
 file in it. The deployment guide has a [complete example](deployment.md#files-and-disks) for the
-Helm chart. Kubernetes updates a mounted ConfigMap by moving a link to a folder with the new
+Helm chart. Kubernetes updates such a mount by moving a link to a folder with the new
 files. The proxy compares the content of the file at each check, so it applies the new version,
 and it never reads a half-written one.
 

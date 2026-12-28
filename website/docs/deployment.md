@@ -632,7 +632,25 @@ folder it writes to, with `extraVolumes` and `extraVolumeMounts`. Both are lists
 a pod spec, and both are empty by default. A mount only makes the file visible: a setting has
 to name its path.
 
-This example gives the proxy a policies file and a disk for the audit log. First create both:
+This example gives the proxy a policies file and a disk for the audit log. It puts the file in a
+ConfigMap, which is right only for a file with no secret in it: one that
+[names each client key by its fingerprint](policies.md#in-kubernetes). A file that holds client keys, or a
+secret such as a role's `upstream_api_key`, belongs in a Secret. For such a file, create the Secret instead
+of the ConfigMap:
+
+```bash
+kubectl create secret generic llm-shield-policies --from-file=policies.yaml
+```
+
+and use this `policies` entry under `extraVolumes`. The rest of the example stays as it is.
+
+```yaml
+  - name: policies
+    secret:
+      secretName: llm-shield-policies
+```
+
+The commands for the ConfigMap and the disk (with a Secret, leave out the first one):
 
 ```bash
 kubectl create configmap llm-shield-policies --from-file=policies.yaml
@@ -685,13 +703,15 @@ helm install llm-shield deploy/helm/llm-shield-proxy \
   -f values-files.yaml
 ```
 
-To change the policy, update the ConfigMap. The proxy applies the new file
+To change the policy, update the ConfigMap or the Secret. The proxy applies the new file
 [without a restart](policies.md#in-kubernetes):
 
 ```bash
 kubectl create configmap llm-shield-policies --from-file=policies.yaml \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
+
+For a Secret, start that command with `kubectl create secret generic` and keep the rest.
 
 About the audit disk:
 
@@ -708,7 +728,7 @@ Which setting goes with which mount (names in capitals go in `extraEnv`):
 
 | File or folder | Setting | Volume |
 | :--- | :--- | :--- |
-| Policies file | `POLICIES_FILE_PATH` | ConfigMap, read-only |
+| Policies file | `POLICIES_FILE_PATH` | Secret if it holds client keys or other secrets, else ConfigMap; read-only |
 | Audit log | `AUDIT_DURABILITY` and `AUDIT_DURABLE_PATH` | PersistentVolumeClaim, writable |
 | Audit signing key | `AUDIT_SIGNING_KEY_FILE` | Secret, read-only |
 | Private CA for the provider or for Vault | `CA_BUNDLE_FILE` | ConfigMap or Secret, read-only. For the provider the file replaces the public list of authorities, so it must hold every CA the provider needs. For Vault it is added to that list. |
