@@ -37,6 +37,9 @@ Anything after the agent's name goes to the agent unchanged, so
 `llm-shield-proxy agent codex exec "fix the failing test"` work as they do without the proxy.
 Options for the command itself go before the agent's name.
 
+Each run starts its own proxy on a free port and stops it at the end. So `agent claude` and
+`agent codex` can run at the same time, and there is nothing to manage.
+
 What it does on each run:
 
 - **Starts the proxy on `127.0.0.1` only**, on a free port, with one worker and a client key made
@@ -155,6 +158,36 @@ differ between worker processes. A coding agent sends its whole conversation aga
 turn. With changing stand-ins the provider sees a different prompt each time, and its prompt
 cache does not match.
 
+### One proxy for two providers
+
+A proxy you start yourself sends to one provider address, `UPSTREAM_BASE_URL`. To use both Claude
+Code and Codex CLI this way, pick one of these.
+
+1. **Start a second proxy on another port.** Give one `UPSTREAM_BASE_URL=https://api.anthropic.com`
+   and `--port 8000`, and the other `UPSTREAM_BASE_URL=https://api.openai.com` and `--port 8001`.
+   Point each tool at its own proxy.
+2. **Let Claude Code name its provider.** Start one proxy with both provider keys and one more
+   setting, next to the others above:
+
+   ```bash
+   export OPENAI_API_KEY=your-openai-key
+   export ANTHROPIC_API_KEY=your-anthropic-key
+   export UPSTREAM_BASE_URL=https://api.openai.com
+   export ALLOW_CLIENT_UPSTREAM_OVERRIDE=true
+   ```
+
+   Codex needs nothing extra. For Claude Code, also set this where you run it:
+
+   ```bash
+   export ANTHROPIC_CUSTOM_HEADERS="X-Upstream-Base-Url: https://api.anthropic.com"
+   ```
+
+   With this setting anyone who has a proxy key can choose the provider and use the proxy's key for
+   it, so turn it on only when each of them may use every provider key the proxy holds.
+3. **Put a gateway behind the proxy.** Set `UPSTREAM_BASE_URL` to a gateway that accepts both the
+   Anthropic and the OpenAI API, and `UPSTREAM_API_KEY` to the gateway's key. For LiteLLM, see the
+   [LiteLLM recipe](litellm-ollama-recipe.md).
+
 ## Tested recipes
 
 Each recipe starts from the proxy of the section above, on `http://127.0.0.1:8000`. In a tested
@@ -256,7 +289,7 @@ Claude Code in Cursor's terminal sends its requests from your machine, so the re
 | Agent | What to set | Routes it calls through the proxy |
 | --- | --- | --- |
 | Claude Code | `ANTHROPIC_BASE_URL=http://127.0.0.1:8000` and `ANTHROPIC_AUTH_TOKEN=sk-my-agent-key` (sent as `Authorization: Bearer`) or `ANTHROPIC_API_KEY=sk-my-agent-key` (sent as `x-api-key`) | `POST /v1/messages?beta=true` (streamed), `POST /v1/messages/count_tokens`, `HEAD /api/hello`, and `GET /v1/models` when `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
-| Codex CLI | In `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8000/v1"`, or a `[model_providers.<id>]` entry with `base_url`, `env_key` and `wire_api = "responses"` | `POST /v1/responses` (streamed) |
+| Codex CLI | In `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8000/v1"` with an API key, or a `[model_providers.<id>]` entry with `base_url`, `env_key` and `wire_api = "responses"` | `POST /v1/responses` (streamed) |
 | Aider | `OPENAI_API_BASE=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY=sk-my-agent-key`, and the model name with the `openai/` prefix | `POST /v1/chat/completions` |
 | Continue | On the model in `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:8000/v1`, `apiKey: sk-my-agent-key` | `POST /v1/chat/completions`, or `POST /v1/responses` for o-series and gpt-5 models unless `useResponsesApi: false` |
 | Cline | API Provider "OpenAI Compatible", Base URL `http://127.0.0.1:8000/v1`, API Key `sk-my-agent-key`, and a Model ID | `POST /v1/chat/completions` |
