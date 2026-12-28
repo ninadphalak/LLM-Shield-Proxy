@@ -80,10 +80,10 @@ from llm_shield_proxy.observability.metrics import (
     llm_shield_latency_seconds_bucket,
     llm_shield_requests_total,
     llm_shield_sse_active_streams,
-    token_count,
 )
 from llm_shield_proxy.observability.telemetry_dispatcher import dispatch_telemetry
 from llm_shield_proxy.observability.tracing import framework_telemetry_off, propagator, tracer
+from llm_shield_proxy.observability.usage_meter import UsageMeter, usage_format
 from llm_shield_proxy.security.canary import body_holds_canary, json_holds_canary, reply_may_be_text
 from llm_shield_proxy.security.circuit_breaker import (
     CircuitBreakerTrippedException,
@@ -2609,6 +2609,11 @@ async def _proxy_catch_all_internal(
                     applied_role_name=applied_role_name,
                 )
 
+            def reply_meter(reply_format: str) -> UsageMeter:
+                """Counts the tokens the provider reports for this request's reply."""
+                fmt = usage_format(reply_format, path, converted_to_anthropic)
+                return UsageMeter(fmt, virtual_key_id, session_ref, applied_role_name)
+
             async def whole_reply(upstream_res: httpx.Response, upstream_body: bytes) -> Response:
                 """The client's reply to a whole body: of a request that asked for no stream, or of a
                 stream request the provider answered with one."""
@@ -2669,26 +2674,15 @@ async def _proxy_catch_all_internal(
                     if watermark_text and isinstance(rehydrated_res, dict):
                         _append_watermark(rehydrated_res, watermark_text)
 
-                    # FinOps Usage Metering for REST (an array reply carries no usage object)
-                    if enable_finops_metering and background_tasks is not None and isinstance(res_json, dict):
-                        usage = res_json.get("usage", {})
-                        if usage and isinstance(usage, dict):
-                            prompt_tokens = usage.get("prompt_tokens", 0)
-                            completion_tokens = usage.get("completion_tokens", 0)
-                            total_tokens = usage.get("total_tokens", 0)
-                            model = res_json.get("model", "unknown")
-
-                            def _record_metrics(v_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: int, s_id: Optional[str]) -> None:
-                                try:
-                                    from llm_shield_proxy.observability.metrics import llm_shield_tokens_total
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="prompt").inc(p_tok)
-                                    llm_shield_tokens_total.labels(virtual_key_id=v_id, model=mdl, type="completion").inc(c_tok)
-                                except Exception as e:
-                                    logger.error("Failed to record token metrics (%s)", type(e).__name__)
-                                AuditLogger.log_finops_metered(s_id, v_id, mdl, p_tok, c_tok, t_tok, applied_role_name=applied_role_name)
-
-                            if token_count(total_tokens) != 0:
-                                background_tasks.add_task(_record_metrics, virtual_key_id, model, prompt_tokens, completion_tokens, total_tokens, session_ref)
+                    # FinOps Usage Metering for REST
+                    if enable_finops_metering and background_tasks is not None:
+                        # A native path's reply without that format's own shape is read as OpenAI's.
+                        shape = native_format if native_format and native_reply_shaped(native_format, res_json) else None
+                        meter = reply_meter(shape or client_api_format(path))
+                        for part in res_json if isinstance(res_json, list) else [res_json]:
+                            meter.read(part)
+                        if meter.has_usage:
+                            background_tasks.add_task(meter.write)
 
                     # TELEMETRY_ENABLED is the off switch for everything sent to the endpoint.
                     if (
@@ -2923,12 +2917,13 @@ async def _proxy_catch_all_internal(
                         raise RuntimeError("Expected upstream_res to be initialized")
                     llm_shield_sse_active_streams.inc()
                     client_format = native_format or client_api_format(path)
+                    meter = reply_meter(client_format) if enable_finops_metering else None
                     try:
                         # The values of a JSON-RPC body travel in the body itself (see json_rpc).
                         finish = json_rpc_restorer(v3_cipher) if is_v3 and v3_cipher else None
                         if native_format:
                             reader = rehydrate_native_stream(
-                                provider_bytes, vault, native_format, path, request_id, finish=finish
+                                provider_bytes, vault, native_format, path, request_id, finish=finish, meter=meter
                             )
                         else:
                             reader = rehydrate_sse_stream(
@@ -2941,6 +2936,7 @@ async def _proxy_catch_all_internal(
                                 client_format=client_format,
                                 hide_added_usage=hide_added_usage,
                                 finish=finish,
+                                meter=meter,
                             )
                         answer = StreamAnswer(breaker_ticket, done_line_counts=not converted_to_anthropic)
                         async for b_chunk in reader:

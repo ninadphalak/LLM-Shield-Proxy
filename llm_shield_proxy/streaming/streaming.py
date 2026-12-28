@@ -22,8 +22,8 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
-from llm_shield_proxy.observability.metrics import token_count
 from llm_shield_proxy.observability.tracing import tracer
+from llm_shield_proxy.observability.usage_meter import UsageMeter, usage_format
 from llm_shield_proxy.security.canary import (
     body_holds_canary,
     canary_hold_length,
@@ -1060,6 +1060,7 @@ async def rehydrate_sse_stream(
     client_format: str = "openai",
     hide_added_usage: bool = False,
     finish: Optional[Callable[[bytes], bytes]] = None,
+    meter: Optional[UsageMeter] = None,
 ) -> AsyncGenerator[bytes, None]:
     """Asynchronous generator consuming raw SSE bytes and yielding rehydrated SSE chunks.
 
@@ -1074,7 +1075,16 @@ async def rehydrate_sse_stream(
     that carries choices.
 
     `finish` is applied to each piece of output, last (see `json_rpc.py`).
+
+    `meter` reads the usage the provider reports. Without one, and with metering on, the stream
+    makes its own from the path and the vault.
     """
+    if meter is None and settings.ENABLE_FINOPS_METERING:
+        meter = UsageMeter(
+            usage_format(client_format, path),
+            getattr(vault, "virtual_key_id", "default-tenant"),
+            getattr(vault, "session_id", None),
+        )
     native_anthropic = client_format == "anthropic"
     abort_frames = _MESSAGES_ABORT_FRAMES if native_anthropic else _ABORT_FRAMES
     from llm_shield_proxy.security.attestation import StreamDigestReceipt
@@ -1662,36 +1672,8 @@ async def rehydrate_sse_stream(
                                     cached_created = data_obj.get("created", cached_created)
                                     cached_model = data_obj.get("model", cached_model)
 
-                                # FinOps Stream Usage Extraction
-                                if settings.ENABLE_FINOPS_METERING and "usage" in data_obj and isinstance(data_obj["usage"], dict):
-                                    usage = data_obj["usage"]
-                                    if usage:
-                                        prompt_tokens = usage.get("prompt_tokens", 0)
-                                        completion_tokens = usage.get("completion_tokens", 0)
-                                        total_tokens = usage.get("total_tokens", 0)
-                                        model = cached_model
-                                        v_id = getattr(vault, "virtual_key_id", "default-tenant")
-                                        s_id = getattr(vault, "session_id", None)
-
-                                        def _record_sse_metrics(vk_id: str, mdl: str, p_tok: int, c_tok: int, t_tok: Any, sess_id: Optional[str]) -> None:
-                                            try:
-                                                from llm_shield_proxy.observability.metrics import (
-                                                    llm_shield_tokens_total,
-                                                )
-                                                llm_shield_tokens_total.labels(virtual_key_id=vk_id, model=mdl, type="prompt").inc(p_tok)
-                                                llm_shield_tokens_total.labels(virtual_key_id=vk_id, model=mdl, type="completion").inc(c_tok)
-                                            except Exception as e:
-                                                import logging
-                                                logging.getLogger("llm_shield").error("Failed to record SSE token metrics (%s)", type(e).__name__)
-                                            from llm_shield_proxy.observability.audit import AuditLogger
-                                            AuditLogger.log_finops_metered(sess_id, vk_id, mdl, p_tok, c_tok, t_tok)
-
-                                        if token_count(total_tokens) != 0:
-                                            # Reference retained via app_state.background_tasks so
-                                            # this can't be garbage-collected mid-flight.
-                                            app_state.spawn_background_task(
-                                                asyncio.to_thread(_record_sse_metrics, v_id, model, prompt_tokens, completion_tokens, total_tokens, s_id)
-                                            )
+                                if meter is not None:
+                                    meter.read(data_obj)
                                 if hide_added_usage and _is_usage_chunk(data_obj):
                                     # Read above for metering; the client did not ask for it.
                                     drop_event = True
@@ -2328,4 +2310,6 @@ async def rehydrate_sse_stream(
             flush_span.set_attribute("sse.emitted_chunks", emitted_chunks)
         finally:
             flush_span.end()
+        if meter is not None:
+            meter.stream_ended()
         attestation.emit_audit_receipt()
