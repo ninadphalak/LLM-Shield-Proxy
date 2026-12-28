@@ -165,6 +165,10 @@ At start-up the proxy checks the names in the `.env` files and `config.yaml` it 
 | `METRICS_MAX_MODEL_LABELS` | `200` | Distinct `model` values of `llm_shield_tokens_total` per process. Later ones, and text that is not written like a model id, are counted as `other`. `0`: no limit on the number. See [token usage](features/advanced-threat-defense-enterprise-resilience/llm-finops-chargeback-meter.md). |
 | `METRICS_MAX_VIRTUAL_KEY_LABELS` | `500` | Distinct `virtual_key_id` values of `llm_shield_tokens_total` per process for keys that are not in `VALID_VIRTUAL_KEYS`. Later ones are counted as `other`. `0`: no limit. |
 
+Behind a company HTTP proxy, set `HTTPS_PROXY` (or `HTTP_PROXY` for an `http://` provider address)
+where LLM-Shield-Proxy runs, and its calls to the provider go through it. Hosts listed in `NO_PROXY`
+are called directly, so list a local model server there.
+
 `HOST`, `PORT`, `WORKERS`, `LOG_LEVEL` and the `TLS_*` settings are read by the
 `llm-shield-proxy` command, which is also the container image's entrypoint. Starting the app
 with `uvicorn` directly ignores them.
