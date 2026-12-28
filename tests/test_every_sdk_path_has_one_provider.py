@@ -5,7 +5,8 @@ resource makes (OpenAI, Anthropic), and each `path` of a request (google-genai).
 with a path that no rule of `provider_routes` claims fails here. So does a call whose path this
 reader cannot make out, so none is passed over. Fix: add the path's first word to the table there.
 
-The SDKs are installed in the `container-tests` job of ci.yml, with SHIELD_REQUIRE_SDKS=1.
+The `container-tests` job of ci.yml runs this with fixed SDK versions, and the weekly tool-recipes
+workflow with the newest ones. Both set SHIELD_REQUIRE_SDKS=1.
 """
 
 from __future__ import annotations
