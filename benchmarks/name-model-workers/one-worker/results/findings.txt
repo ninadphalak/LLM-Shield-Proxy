@@ -1,0 +1,15 @@
+true.json ONNX_ALLOW_SPINNING true session ['default']
+  scorecard texts 1159 spans 1165 PERSON 133
+  300 texts 200 spans 329 PERSON 329
+  4000 texts 50 spans 624 PERSON 624
+  16000 texts 20 spans 727 PERSON 727
+false.json ONNX_ALLOW_SPINNING false session ['session.intra_op.allow_spinning=0']
+  scorecard texts 1159 spans 1165 PERSON 133
+  300 texts 200 spans 329 PERSON 329
+  4000 texts 50 spans 624 PERSON 624
+  16000 texts 20 spans 727 PERSON 727
+scorecard texts 1159 differing 0
+300 texts 200 differing 0
+4000 texts 50 differing 0
+16000 texts 20 differing 0
+all texts 1429 identical True
