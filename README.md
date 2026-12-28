@@ -41,8 +41,10 @@ llm-shield-proxy agent claude
 
 For Codex, set `OPENAI_API_KEY` and run `llm-shield-proxy agent codex`. Non-interactive runs work
 too: `llm-shield-proxy agent claude -p "explain this repo"` or
-`llm-shield-proxy agent codex exec "fix the failing test"`. You need an API key: a claude.ai login
-cannot be used. [What the command does](website/docs/coding-agents.md).
+`llm-shield-proxy agent codex exec "fix the failing test"`. You need an API key; for Claude Code,
+a claude.ai login works too. [What the command does](website/docs/coding-agents.md).
+
+Each run starts its own proxy and stops it at the end, so you can use both at the same time.
 
 **Let your coding agent set it up in your project.** A skill asks a few questions, shows a plan and
 waits for your yes:

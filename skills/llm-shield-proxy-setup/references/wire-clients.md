@@ -175,7 +175,7 @@ llm-shield-proxy agent codex
 ```
 
 It needs `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment. For Claude Code without an API key, set
-neither `ANTHROPIC_API_KEY` nor `UPSTREAM_API_KEY`: it then uses the person's own claude.ai login
+neither `ANTHROPIC_API_KEY` nor `UPSTREAM_API_KEY`: it then uses the person's own claude.ai login (a Claude Console account needs `ANTHROPIC_API_KEY`)
 ([how](https://llmshieldproxy.com/docs/coding-agents#with-a-claudeai-login)). A ChatGPT login does not work
 with Codex here. The person starts the command in their own terminal.
 

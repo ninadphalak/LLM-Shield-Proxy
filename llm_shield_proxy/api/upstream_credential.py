@@ -23,7 +23,7 @@ UPSTREAM_KEY_HEADER=authorization sends `Authorization: Bearer` everywhere, as 1
 from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_api, is_anthropic_host
 from llm_shield_proxy.core.config import settings
@@ -61,9 +61,30 @@ def carries_claude_login(headers: Mapping[str, Any], target_url: str) -> bool:
         settings.ANTHROPIC_LOGIN_PASSTHROUGH
         and not settings.AIR_GAPPED_MODE
         and is_anthropic_api(target_url)
-        and urlparse(target_url).path in _LOGIN_PATHS
-        and str(headers.get(BEARER, "")).startswith("Bearer ")
-        and any(entry.strip().startswith("oauth-") for entry in str(headers.get("anthropic-beta", "")).split(","))
+        and urlsplit(target_url).path in _LOGIN_PATHS
+        and _has_login(headers)
+    )
+
+
+def _has_login(headers: Mapping[str, Any]) -> bool:
+    return str(headers.get(BEARER, "")).startswith("Bearer ") and any(
+        entry.strip().startswith("oauth-") for entry in str(headers.get("anthropic-beta", "")).split(",")
+    )
+
+
+def no_usable_login_message(headers: Mapping[str, Any], key_name: str) -> str:
+    """Why a request under ANTHROPIC_LOGIN_PASSTHROUGH is refused, and what to do. Holds no value from it."""
+    if _has_login(headers):
+        return (
+            "A claude.ai login is sent to https://api.anthropic.com only, for /v1/messages and "
+            f"/v1/messages/count_tokens, and not in air-gapped mode. For this request, set {key_name} for the proxy."
+        )
+    got = "no claude.ai login"
+    if headers.get("x-api-key"):
+        got = "an API key (from a Claude Console account or an apiKeyHelper), not a claude.ai login"
+    return (
+        f"The proxy received {got}, and it has no provider key of its own. Sign in to Claude Code with a "
+        f"claude.ai account (/login), or set {key_name} for the proxy."
     )
 
 

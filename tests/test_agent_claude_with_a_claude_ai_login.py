@@ -140,7 +140,9 @@ def test_nothing_else_gets_the_login(case, held_key, provider, monkeypatch):
     sent = provider.get_requests()
     assert not any(LOGIN.encode() in _everything(one) for one in sent)
     if held_key is None:
-        assert response.status_code == 500 and sent == []
+        # 500 without the setting, as before it. With it, a 400 that says why: Claude Code retries a 500.
+        assert response.status_code == (500 if case == "the setting is off" else 400) and sent == []
+        assert "set " in response.json()["error"]["message"].lower()
     else:
         # As before the setting existed: the proxy's own key replaces what the caller sent.
         assert len(sent) == 1
@@ -157,8 +159,50 @@ def test_a_host_the_caller_names_never_gets_the_login(provider, monkeypatch):
     monkeypatch.setattr(main, "_resolve_and_validate_hostname", public)
     monkeypatch.setattr(settings, "ALLOW_CLIENT_UPSTREAM_OVERRIDE", True)
     for host in ("evil.example", "api.anthropic.com"):
-        assert _send(X_Upstream_Base_Url=f"https://{host}").status_code in (403, 500)
+        assert _send(X_Upstream_Base_Url=f"https://{host}").status_code in (400, 403)
     assert provider.get_requests() == []
+    # The caller's own host with the proxy's key: the key goes there, the login does not.
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", PROVIDER_KEY)
+    assert _send(X_Upstream_Base_Url=ANTHROPIC).status_code == 200
+    (sent,) = provider.get_requests()
+    assert sent.headers["x-api-key"] == PROVIDER_KEY and LOGIN.encode() not in _everything(sent)
+
+
+@pytest.mark.parametrize(
+    ("sent", "said"),
+    [
+        ({"Authorization": None, "x_api_key": PROVIDER_KEY, "anthropic_beta": None}, "received an API key"),
+        ({"x_api_key": "sk-helper", "Authorization": "Bearer sk-helper", "anthropic_beta": None}, "received an API key"),
+        ({"Authorization": None}, "received no claude.ai login"),
+        ({"Authorization": f"Basic {LOGIN}"}, "received no claude.ai login"),
+    ],
+)
+def test_a_console_account_or_a_key_helper_is_told_what_to_do(sent, said, provider):
+    response = _send(**sent)
+    assert response.status_code == 400 and provider.get_requests() == []
+    message = response.json()["error"]["message"]
+    assert said in message and "claude.ai account" in message and "ANTHROPIC_API_KEY" in message
+    assert not any(value in message for value in (PROVIDER_KEY, "sk-helper", LOGIN))
+
+
+@pytest.mark.parametrize("held_key", [None, PROVIDER_KEY])
+@pytest.mark.parametrize("form", ["Bearer {}", "Bearer  {} "])
+@pytest.mark.parametrize("shield_key", [RUN_KEY, None])
+def test_the_key_of_the_run_never_reaches_anthropic(shield_key, form, held_key, provider, monkeypatch):
+    """Also when it stands in Authorization, beside the header for it or in its place."""
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", held_key)
+    response = _send(Authorization=form.format(RUN_KEY), X_Shield_Virtual_Key=shield_key)
+    assert response.status_code == (200 if held_key else 400 if shield_key else 500)
+    sent = provider.get_requests()
+    assert len(sent) == bool(held_key) and RUN_KEY not in response.text
+    assert not any(RUN_KEY.encode() in _everything(one) for one in sent)
+
+
+def test_another_key_beside_the_login_is_not_sent_on(provider):
+    others = {"x_api_key": "sk-other-1", "api_key": "sk-other-2", "x_goog_api_key": "sk-other-3"}
+    assert _send(**others).status_code == 200
+    (sent,) = provider.get_requests()
+    assert sent.headers["authorization"] == f"Bearer {LOGIN}" and b"sk-other" not in _everything(sent)
 
 
 def test_a_role_with_its_own_provider_key_uses_that_key(provider, monkeypatch):
@@ -239,11 +283,23 @@ def test_with_a_key_the_run_is_as_before(name):
 
 @pytest.mark.parametrize(
     ("agent", "upstream"),
-    [("codex", None), ("codex", ANTHROPIC), ("claude", "https://gateway.example"), ("claude", "http://api.anthropic.com")],
+    [("codex", None), ("codex", ANTHROPIC), ("claude", "https://gateway.example"), ("claude", "http://api.anthropic.com"),
+     ("claude", f"{ANTHROPIC}/other")],
 )
 def test_every_other_run_still_needs_a_provider_key(agent, upstream):
     with pytest.raises(LaunchError, match="Set "):
         _plan(agent, upstream)
+
+
+def test_an_air_gapped_run_still_needs_a_provider_key():
+    with pytest.raises(LaunchError, match="Set ANTHROPIC_API_KEY.*air-gapped"):
+        _plan(AIR_GAPPED_MODE="true")
+
+
+def test_a_key_from_vault_is_a_provider_key():
+    plan = _plan(ENABLE_VAULT_SECRETS="true")
+    assert "ANTHROPIC_LOGIN_PASSTHROUGH" not in plan.proxy_env
+    assert plan.agent_env["ANTHROPIC_AUTH_TOKEN"] == plan.client_key
 
 
 def _run(command: str, arguments: list[str], tmp_path: Path, stub_settings: dict[str, str], **extra: str):
@@ -314,9 +370,10 @@ def _stub_settings(tmp_path: Path, settings_for_stub: dict[str, str]) -> dict[st
     return {**settings_for_stub, "AUDIT_DURABLE_PATH": str(tmp_path / "audit" / "audit.jsonl")}
 
 
-def test_the_command_runs_with_the_login(tmp_path):
+@pytest.mark.parametrize("profile", ["balanced", "strict", "permissive"])
+def test_the_command_runs_with_the_login(profile, tmp_path):
     with running_anthropic_stub(tmp_path) as (stub, reach):
-        done, written = _run(_script_agent(tmp_path), ["-p", PROMPT], tmp_path, _stub_settings(tmp_path, reach))
+        done, written = _run(_script_agent(tmp_path), ["-p", PROMPT], tmp_path, _stub_settings(tmp_path, reach), SHIELD_PROFILE=profile)
         _check(stub, done, written, tmp_path)
 
 

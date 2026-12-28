@@ -106,14 +106,22 @@ llm-shield-proxy agent claude
 
 With no `ANTHROPIC_API_KEY` and no `UPSTREAM_API_KEY` set, Claude Code uses its own claude.ai login,
 and your plan's usage limits apply. If you are not signed in yet, Claude Code asks you to. One line at
-the start says that the login is used. What changes for such a run:
+the start says that a claude.ai sign-in is needed. Your Anthropic account's terms apply to your use of your
+own sign-in.
+
+This does not work for a sign-in with a Claude Console account, which gives Claude Code an API key: set
+`ANTHROPIC_API_KEY` for that. Without it, the proxy answers `HTTP 400` and says so. In air-gapped mode the
+command needs an API key too.
+
+What changes for a run with a claude.ai login:
 
 - **The login goes to Anthropic only.** The proxy sends it to `https://api.anthropic.com`, in the
   `Authorization` header Claude Code put it in, with the headers Anthropic needs next to it. It goes
   with the two calls Claude Code makes for a prompt, `/v1/messages` and `/v1/messages/count_tokens`.
   Another host, a failover included, never gets it. The proxy does not store it or write it to a log.
 - **The proxy still asks for a key.** The key made for the run is sent in `X-Shield-Virtual-Key`. The
-  proxy checks it and removes it, so another program that does not have it gets `HTTP 401`.
+  proxy checks it and removes it, so another program that does not have it gets `HTTP 401` (unless you
+  turned on `OVERRIDE_CLIENT_AUTH` or `ENABLE_OPEN_BYOK_PASSTHROUGH`; it never gets your login).
 - **Prompts are scanned as with an API key.**
 - **Other Claude Code keys are not used.** `ANTHROPIC_AUTH_TOKEN`, and a key or an `apiKeyHelper` in
   your Claude Code settings files, are left out for the run. If you pass your own `--settings`, what

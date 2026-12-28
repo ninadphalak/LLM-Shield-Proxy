@@ -48,6 +48,7 @@ from llm_shield_proxy.api.upstream_credential import (
     KEY_HEADERS,
     VIRTUAL_KEY_HEADER,
     carries_claude_login,
+    no_usable_login_message,
     provider_key_header,
     put_provider_key,
 )
@@ -2142,12 +2143,14 @@ async def _proxy_catch_all_internal(
     # ANTHROPIC_LOGIN_PASSTHROUGH: the caller proved itself with a proxy key in
     # X-Shield-Virtual-Key, and its own claude.ai login goes to Anthropic as it was sent. Any
     # other destination, route or caller takes the branches below, which never forward it.
+    # `shield_key` matched a configured key by now, or its request has no Authorization left.
     login_in_use = bool(
-        is_virtual_key
-        and shield_key
+        shield_key
         and not client_chosen_host
         and not role_upstream_key
         and carries_claude_login(headers, target_url)
+        # A proxy key is never sent on, also when it stands where the login should be.
+        and not match_configured_key(headers["authorization"].removeprefix("Bearer ").strip(), valid_keys)
     )
 
     # BEDROCK_AUTH=sigv4: a request the proxy supplies the credential for, bound for the
@@ -2187,6 +2190,17 @@ async def _proxy_catch_all_internal(
                             "The proxy key in X-Shield-Virtual-Key is used, and the proxy has no provider key for "
                             "it. Leave X-Shield-Virtual-Key out to use your own provider key."
                         ),
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+        elif shield_key and settings.ANTHROPIC_LOGIN_PASSTHROUGH:
+            # 400, not 500: Claude Code retries a 500 for minutes before it shows the message.
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "message": no_usable_login_message(headers, PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY")),
                         "type": "invalid_request_error",
                     }
                 },

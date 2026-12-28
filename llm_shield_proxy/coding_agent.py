@@ -69,7 +69,10 @@ CODEX_KEY_VARIABLE = "LLM_SHIELD_PROXY_KEY"
 SESSION_HEADER = "X-Session-ID"
 # Carries the client key when Claude Code's own login takes the Authorization header.
 CLIENT_KEY_HEADER = "X-Shield-Virtual-Key"
-LOGIN_NOTE = "No ANTHROPIC_API_KEY is set, so Claude Code uses its own claude.ai login."
+LOGIN_NOTE = (
+    "No ANTHROPIC_API_KEY is set, so Claude Code must be signed in with a claude.ai account. "
+    "A Claude Console account needs ANTHROPIC_API_KEY."
+)
 
 # The proxy's settings with a name other programs use too. Each holds no key, address or path,
 # so the agent keeps them for the project it works on.
@@ -191,15 +194,25 @@ def _provider_key_name(upstream: str) -> str:
     return PROVIDER_KEY_FOR_HOST.get(host, "UPSTREAM_API_KEY")
 
 
+def _is_on(name: str, environ: Mapping[str, str]) -> bool:
+    return str(environ.get(name, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _has_provider_key(upstream: str, environ: Mapping[str, str]) -> bool:
     if environ.get(_provider_key_name(upstream)) or environ.get("UPSTREAM_API_KEY"):
         return True
-    return str(environ.get("ENABLE_VAULT_SECRETS", "")).strip().lower() in ("1", "true", "yes", "on")
+    return _is_on("ENABLE_VAULT_SECRETS", environ)
 
 
 def uses_own_login(agent: str, upstream: str, environ: Mapping[str, str]) -> bool:
     """Claude Code signs in by itself: the proxy has no provider key and sends to Anthropic."""
-    return agent == "claude" and is_anthropic_api(upstream) and not _has_provider_key(upstream, environ)
+    return (
+        agent == "claude"
+        and is_anthropic_api(upstream)
+        and urlsplit(upstream).path in ("", "/", "/v1")
+        and not _is_on("AIR_GAPPED_MODE", environ)
+        and not _has_provider_key(upstream, environ)
+    )
 
 
 def provider_key_problem(agent: str, upstream: str, environ: Mapping[str, str]) -> Optional[str]:
@@ -209,7 +222,7 @@ def provider_key_problem(agent: str, upstream: str, environ: Mapping[str, str]) 
     key_name = _provider_key_name(upstream)
     hint = ""
     if agent == "claude":
-        hint = " A claude.ai login is used with https://api.anthropic.com only."
+        hint = " A claude.ai login is used with https://api.anthropic.com only, not in air-gapped mode."
     return f"Set {key_name} to your provider key for {upstream}.{hint}"
 
 
