@@ -168,6 +168,29 @@ def test_a_host_the_caller_names_never_gets_the_login(provider, monkeypatch):
     assert sent.headers["x-api-key"] == PROVIDER_KEY and LOGIN.encode() not in _everything(sent)
 
 
+def test_a_host_the_caller_names_is_refused_the_login_by_that_alone(provider, monkeypatch):
+    """The address check normally gives an IP address. Here it gives the name, so only the rule itself is left."""
+    from llm_shield_proxy.api import main
+
+    async def by_name(name):
+        return True, name
+
+    monkeypatch.setattr(main, "_resolve_and_validate_hostname", by_name)
+    monkeypatch.setattr(settings, "ALLOW_CLIENT_UPSTREAM_OVERRIDE", True)
+    assert _send(X_Upstream_Base_Url=ANTHROPIC).status_code in (400, 403)
+    assert provider.get_requests() == []
+
+
+def test_a_caller_let_in_without_a_proxy_key_is_treated_as_before(provider, monkeypatch):
+    """ENABLE_OPEN_BYOK_PASSTHROUGH takes the caller's credential for an API key, with the new setting or not."""
+    monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
+    for on in (False, True):
+        monkeypatch.setattr(settings, "ANTHROPIC_LOGIN_PASSTHROUGH", on)
+        assert _send(X_Shield_Virtual_Key=None).status_code == 200
+    for sent in provider.get_requests():
+        assert sent.headers["x-api-key"] == LOGIN and "authorization" not in sent.headers
+
+
 @pytest.mark.parametrize(
     ("sent", "said"),
     [
