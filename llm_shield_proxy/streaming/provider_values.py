@@ -71,10 +71,8 @@ _UNNAMED_LISTS = frozenset({
 })
 _UNNAMED_OBJECTS = frozenset({("", "output", "message"), ("", "content", "toolUse")})  # Bedrock Converse
 
-# The end of the path the client called; a base URL or a provider may put a prefix before it.
-_ROUTE = re.compile(r"(?:.*/)?(?:(embeddings)|images/(?:generations|edits|variations))/?", re.DOTALL)
-# One item of a conversation of the Responses API: the reply is the item itself.
-_ITEM = re.compile(r"(?:.*/)?conversations/[^/]+/items/[^/]+/?", re.DOTALL)
+# The images endpoints: the last two segments of the path.
+_IMAGES = frozenset({"generations", "edits", "variations"})
 # The field of `data[]` that holds encoded data, by route. An image's `revised_prompt` is text.
 _ROUTE_FIELD = {"embeddings": "embedding", "images": "b64_json"}
 
@@ -108,19 +106,25 @@ _BY_HOLDER: Dict[str, FrozenSet[str]] = {
 }
 # An id that is a UUID, with at most a word in front ("call_"): its groups of digits can read as a
 # phone or card number. One with no letter in it is scanned, and so is a UUID in a longer text.
-_UUID_ID = re.compile(
-    r"(?:[A-Za-z][A-Za-z_-]{0,30}[_-])?(?=[0-9-]*[A-Fa-f])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
-)
+_UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+_UUID_LENGTH = 36
+_WORD = re.compile(r"[A-Za-z][A-Za-z_-]*")
+_MAX_WORD = 32
 
 
 def reply_place(path: str, is_post: bool = True) -> Place:
     """The place of a whole reply to a request on `path` (decoded, without its query)."""
     if path.rstrip("/").endswith("/content"):  # a file, which the model can have written
         return None
-    if _ITEM.fullmatch(path):
-        return Where(route="item")
-    route = _ROUTE.fullmatch(path) if is_post else None
-    return Where(route=route[1] or "images") if route else ROOT
+    # The last segments: a base URL or a provider may put a prefix before them.
+    *_, fourth, third, second, last = ["", "", "", "", *path.removesuffix("/").rsplit("/", 4)]
+    if fourth == "conversations" and third and second == "items" and last:
+        return Where(route="item")  # one item of a conversation: the reply is the item itself
+    if is_post and last == "embeddings":
+        return Where(route="embeddings")
+    if is_post and second == "images" and last in _IMAGES:
+        return Where(route="images")
+    return ROOT
 
 
 def _kind(node: Dict[str, Any]) -> str:
@@ -194,6 +198,16 @@ def is_provider_value(
 
 
 def _reads_as_id(value: str, vault: Any, raise_on_error: bool) -> bool:
-    return bool(_UUID_ID.fullmatch(value)) or (
+    return _is_uuid_id(value) or (
         ReplyScan(vault, raise_on_error=raise_on_error, entropy=False).feed(value, final=True) == value
     )
+
+
+def _is_uuid_id(value: str) -> bool:
+    """See `_UUID`. The length comes first, so a long text is not read."""
+    if not _UUID_LENGTH <= len(value) <= _UUID_LENGTH + _MAX_WORD:
+        return False
+    word, number = value[:-_UUID_LENGTH], value[-_UUID_LENGTH:]
+    if word and not (len(word) > 1 and word[-1] in "_-" and _WORD.fullmatch(word)):
+        return False
+    return bool(_UUID.fullmatch(number)) and not number.replace("-", "").isdigit()
