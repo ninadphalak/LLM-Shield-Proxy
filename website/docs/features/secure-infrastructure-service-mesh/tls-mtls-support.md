@@ -12,6 +12,7 @@ To run the proxy over HTTPS, provide a server certificate and private key:
 ```bash
 llm-shield-proxy --tls-cert-file /path/to/server.crt --tls-key-file /path/to/server.key
 ```
+Set both. With only one of them the proxy does not start.
 
 ### Inbound Mutual TLS (mTLS)
 To require clients to present a trusted certificate, provide a Certificate Authority (CA) bundle:
@@ -21,6 +22,8 @@ llm-shield-proxy \
   --tls-key-file /path/to/server.key \
   --client-ca-file /path/to/ca.pem
 ```
+The CA bundle needs the certificate and the key as well. Without them the proxy does not start.
+
 *Note: The certificate does not replace the client key. The client still sends its key with each request, as without mTLS, and a request with no valid key gets HTTP 401.*
 
 ### Outbound TLS (Client-Side)
