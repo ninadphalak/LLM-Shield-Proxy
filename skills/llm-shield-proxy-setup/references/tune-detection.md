@@ -145,7 +145,8 @@ the stand-in.
 It also stays when the value came from an earlier turn that the application did not send again, and the proxy no longer
 knows that turn. With `previous_response_id` the reply then has the header `X-Shield-Previous-Response: unknown`. More
 than one process or pod needs `REDIS_URL` for this. When the proxy knows that the turn had values that have expired, it
-refuses the request with HTTP 400 (`earlier_turn_expired`). Then start a new conversation, or raise `SESSION_TTL_SECONDS`.
+refuses the request with HTTP 400 (`earlier_turn_expired`). Then start a new conversation, or raise `NEXT_TURN_VALUES_SECONDS`
+(8 hours by default).
 
 `SHIELD_DEFAULT_MASKING_MODE` decides what a stand-in looks like:
 

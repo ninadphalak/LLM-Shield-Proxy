@@ -2346,7 +2346,7 @@ async def _proxy_catch_all_internal(
     except request_scan.RequestRefused as refusal:
         setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
-    expired = turn.scanned(scanned.body) if turn is not None else None
+    expired = turn.scanned(scanned.body, path) if turn is not None else None
     if expired is not None:
         setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
         return _refusal_response(expired)

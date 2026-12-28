@@ -20,7 +20,7 @@ The latency and request metrics cover the provider routes, not `/v1/guard/*`, `/
 If you use Redis for stateful PII mapping (`REDIS_URL`):
 - Provision adequate RAM on the external Redis cluster.
 - Monitor `used_memory`, `used_memory_rss`, and eviction rates.
-- **Set a strict TTL:** Configure `SESSION_TTL_SECONDS` to automatically expire mappings and reclaim memory based on your maximum required chat session length.
+- **Set a strict TTL:** Configure `SESSION_TTL_SECONDS` to automatically expire mappings and reclaim memory based on your maximum required chat session length. The values of Responses API requests without a session id have their own time, `NEXT_TURN_VALUES_SECONDS` (8 hours).
 
 ## 3. Incident Response for Data Leaks
 

@@ -32,8 +32,10 @@ the reply, and the next request that names this id gets them back, over any numb
 
 - **What is kept:** the real values with their stand-ins, in clear text, like a session. `SHIELD_ENCRYPTION_KEY` does
   not encrypt them.
-- **How long:** `SESSION_TTL_SECONDS` after the last use, one hour by default. In memory each process keeps at most
-  `MAX_SESSION_VAULTS` replies and 32 MiB in all. Past that the least recently used one is dropped. The values of
+- **How long:** `NEXT_TURN_VALUES_SECONDS` after the last use, 8 hours by default. `SESSION_TTL_SECONDS` is for sessions
+  only and does not change this. In memory each process keeps at most `MAX_SESSION_VAULTS` replies and 32 MiB in all.
+  Past that the least recently used one is dropped first, so a busy process can lose values before the 8 hours are
+  over. The next turn of that conversation is then refused, as below. The values of
   all turns of one conversation count together toward `VAULT_MAX_ENTRIES_PER_SESSION`.
 - **More than one process or replica:** set `REDIS_URL`. Without it only the process that handled the earlier turn
   knows its values, and a restart forgets them.
@@ -41,7 +43,8 @@ the reply, and the next request that names this id gets them back, over any numb
 - **When the values of the earlier turn are gone:** the request is refused with `HTTP 400` and the error code
   `earlier_turn_expired`. Nothing is sent to the provider, because the reply could show a made-up value as if it were
   real. To go on, start a new conversation without `previous_response_id` and send the earlier text again. To allow
-  longer pauses, raise `SESSION_TTL_SECONDS`. With `EXPIRED_TURN_POLICY=answer` the request is answered as in the next
+  longer pauses, raise `NEXT_TURN_VALUES_SECONDS`. If values go earlier because the memory is full, set `REDIS_URL`. A
+  request to `/v1/responses/input_tokens` is not refused, because it returns only a count. With `EXPIRED_TURN_POLICY=answer` the request is answered as in the next
   point.
 - **How the proxy knows that:** for a reply whose turn had values it also keeps a marker, for 30 days
   (`EXPIRED_TURN_MARKER_SECONDS`). A marker is a hash of the reply's id, the caller's key fingerprint and its role. It holds no value
@@ -83,6 +86,7 @@ stored values. Not covered are the `conversation` field, an `item_reference` in 
 | `REDIS_URL` | The connection string for the Redis cluster. | [View in deployment.md](/docs/deployment) |
 | `SESSION_TTL_SECONDS` | Duration before the vault automatically evicts session data (default 3600). | [View in deployment.md](/docs/deployment) |
 | `KEEP_VALUES_FOR_NEXT_TURN` | Keeps the values of a Responses request without a session id for the next turn (default `true`). | [View in deployment.md](/docs/deployment) |
+| `NEXT_TURN_VALUES_SECONDS` | How long after their last use those values are kept (default 28800, 8 hours). | [View in deployment.md](/docs/deployment) |
 | `EXPIRED_TURN_POLICY` | `refuse` (default) or `answer` a request that names a turn whose values are gone. | [View in deployment.md](/docs/deployment) |
 | `EXPIRED_TURN_MARKER_SECONDS` | How long the proxy remembers that a turn had values (default 2592000, 30 days). | [View in deployment.md](/docs/deployment) |
 

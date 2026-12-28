@@ -73,7 +73,7 @@ def shield_url(request: pytest.FixtureRequest, provider: Stub, tmp_path_factory:
 def forgetful_url(request: pytest.FixtureRequest, provider: Stub, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """A proxy that keeps the values of a turn for one second."""
     folder = tmp_path_factory.mktemp(f"forgetful-{request.param}")
-    with running_proxy(provider.url, folder, SHIELD_PROFILE=request.param, SESSION_TTL_SECONDS="1") as url:
+    with running_proxy(provider.url, folder, SHIELD_PROFILE=request.param, NEXT_TURN_VALUES_SECONDS="1") as url:
         yield url
 
 

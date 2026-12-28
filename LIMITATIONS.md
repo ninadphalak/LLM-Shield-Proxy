@@ -678,10 +678,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   each conversation and never shared between users. Do not use a user name, an email address, a
   counter, or a conversation id that other users can see.
 - The same holds for the id of a Responses API reply. For a request without `X-Session-ID` the proxy keeps
-  the values under the id of the reply, for `SESSION_TTL_SECONDS`. A caller with the same key and the same
+  the values under the id of the reply, for `NEXT_TURN_VALUES_SECONDS` after their last use (8 hours). A caller with the same key and the same
   role that names this id in `previous_response_id` can get them restored. Callers who send no key
   are not told apart, so nothing is kept for them. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off.
-- When the values of that earlier turn have expired, a request that names it is refused with HTTP 400
+- When the values of that earlier turn have expired, or were dropped because the memory was full, a request that names it is refused with HTTP 400
   (`earlier_turn_expired`), unless `EXPIRED_TURN_POLICY=answer`. The proxy knows this from a hash that it keeps for
   30 days (`EXPIRED_TURN_MARKER_SECONDS`). The hash says only that a reply id of this caller once had values.
 - When the proxy has neither the values nor that hash (another process without Redis, a restart without Redis, a

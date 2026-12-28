@@ -6,7 +6,7 @@ the mapping of each request under the id of its reply, and a request that names 
 with the copy. The new reply's id then holds the old values and the new ones.
 
 A copy belongs to the key and the role that made the request; for anyone else, and for a caller
-without a key, there is none. Copies live as long as an unused session (SESSION_TTL_SECONDS): in
+without a key, there is none. Copies live for NEXT_TURN_VALUES_SECONDS after their last use: in
 Redis when REDIS_URL is set, else in this process, at most MAX_SESSION_VAULTS of them and
 MEMORY_LIMIT_BYTES in all.
 
@@ -67,7 +67,7 @@ class ReplyCopies(VaultStore):
     Past `max_bytes` the least recently used go first. A copy larger than that is not kept."""
 
     def __init__(self, max_bytes: int = MEMORY_LIMIT_BYTES, **limits: Any) -> None:
-        super().__init__(**limits)
+        super().__init__(**{"ttl_seconds": settings.NEXT_TURN_VALUES_SECONDS, **limits})
         self.max_bytes, self.held_bytes = max_bytes, 0
         self._copies: Dict[str, bytes] = {}
         self._markers: OrderedDict[str, float] = OrderedDict()  # name -> when it ends
@@ -158,8 +158,9 @@ def _refusal() -> RequestRefused:
     message = (
         "The proxy no longer has the real values of the reply named in previous_response_id, so the answer could show "
         "made-up values as if they were real. Nothing was sent to the provider. Start a new conversation: leave out "
-        "previous_response_id and send the earlier text again. The proxy keeps these values for "
-        f"{settings.SESSION_TTL_SECONDS} seconds after their last use. Its operator can raise SESSION_TTL_SECONDS, or set "
+        "previous_response_id and send the earlier text again. The proxy usually keeps these values for "
+        f"{settings.NEXT_TURN_VALUES_SECONDS} seconds after their last use, and less when its store is full or fails. Its "
+        "operator can raise NEXT_TURN_VALUES_SECONDS, give the store more room (REDIS_URL), or set "
         "EXPIRED_TURN_POLICY=answer to have such requests answered."
     )
     return RequestRefused(400, {"error": {
@@ -229,10 +230,11 @@ class Turn:
             # Type name only: an error of the store can quote what it was asked.
             logger.warning("The values of an earlier turn could not be read (%s)", type(exc).__name__)
 
-    def scanned(self, body: Any) -> Optional[RequestRefused]:
+    def scanned(self, body: Any, path: str = "") -> Optional[RequestRefused]:
         """Reads the request as it goes out: the id it names, and whether the provider keeps the reply.
-        A refusal when the values of the earlier turn were known here and are gone."""
-        if self._expired and settings.EXPIRED_TURN_POLICY == "refuse":
+        A refusal when the values of the earlier turn were known here and are gone. Not for a route
+        that answers with a count, which cannot show a stand-in."""
+        if self._expired and settings.EXPIRED_TURN_POLICY == "refuse" and not path.rstrip("/").endswith("/input_tokens"):
             logger.warning(
                 "Refused a request that names an earlier reply whose values are no longer kept. "
                 "See EXPIRED_TURN_POLICY in the documentation."
@@ -315,7 +317,7 @@ class Turn:
         key = _REDIS_PREFIX + name
         async with self._redis.pipeline(transaction=False) as pipe:
             pipe.get(key)
-            pipe.expire(key, settings.SESSION_TTL_SECONDS)
+            pipe.expire(key, settings.NEXT_TURN_VALUES_SECONDS)
             stored, _ = await pipe.execute()
         return stored.encode() if stored else None
 
@@ -323,7 +325,7 @@ class Turn:
         if self._redis is None:
             memory_store.put(name, self._key_id, copy)
         else:
-            await self._redis.setex(_REDIS_PREFIX + name, settings.SESSION_TTL_SECONDS, copy.decode())
+            await self._redis.setex(_REDIS_PREFIX + name, settings.NEXT_TURN_VALUES_SECONDS, copy.decode())
 
     async def _marked(self, name: str) -> bool:
         if self._redis is None:
@@ -331,7 +333,7 @@ class Turn:
         return bool(await self._redis.get(_REDIS_MARKER_PREFIX + name))
 
     async def _mark(self, name: str) -> None:
-        seconds = max(settings.EXPIRED_TURN_MARKER_SECONDS, settings.SESSION_TTL_SECONDS)
+        seconds = max(settings.EXPIRED_TURN_MARKER_SECONDS, settings.NEXT_TURN_VALUES_SECONDS)
         if self._redis is None:
             memory_store.mark(name, seconds)
         else:
