@@ -19,7 +19,7 @@ python -c "from llm_shield_proxy.security.key_fingerprint import get_virtual_key
 ```
 
 ## What It Does
-The **Chargeback Meter** extracts token usage data directly from supported provider responses and emits Prometheus metrics enriched labelled with the virtual key ID and the model. These metrics assist with internal cost allocation (chargeback), though they do not calculate exact financial costs and are not a replacement for official provider invoices.
+The **Chargeback Meter** extracts token usage data directly from supported provider responses and emits Prometheus metrics labelled with the virtual key ID and the model. These metrics assist with internal cost allocation (chargeback), though they do not calculate exact financial costs and are not a replacement for official provider invoices.
 
 ## How It Works
 When multiple internal teams share a single corporate LLM provider account, the provider's billing dashboard cannot distinguish which internal team consumed the tokens. The proxy bridges this gap.
