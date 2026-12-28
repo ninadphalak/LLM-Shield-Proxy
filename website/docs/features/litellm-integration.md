@@ -62,9 +62,12 @@ before anything else can reach the port. The Shield needs no provider key on thi
 LiteLLM makes the model call. A Shield that serves only this route prints `Forwarding to:
 https://api.openai.com` and `Provider key set: no` in its start-up summary. Both are expected
 here. Since 1.11.0 the second line reads `Provider key set: no (/v1/guard/* needs none)`, and
-a missing `ext_proc` library is no warning, unless the folder `/var/run/llm-shield` exists. The
-summary then says `Envoy listener: off`. Older versions always print a warning. That is
-expected too.
+a missing `ext_proc` library is no warning, unless the folder `/var/run/llm-shield` exists. Older
+versions always print a warning. That is expected too.
+
+With pip the summary says `Envoy listener: off`, because a plain `pip install` leaves out the
+listener's libraries. The container image has them, so there the summary says that the listener is
+running. Both are expected.
 
 Check the Shield and the key before LiteLLM is involved. This redacts one text, prints what
 the model provider would see, then restores it:
