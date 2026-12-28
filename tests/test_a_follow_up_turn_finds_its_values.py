@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 import types
 
@@ -347,6 +348,46 @@ async def test_a_streamed_reply_is_kept_before_its_id_goes_out(store, monkeypatc
     turn.scanned({})
     assert b"".join([piece async for piece in turn.watch(provider())]) == event
     assert not await turn._read(turn._name("resp_a"))
+
+
+@pytest.mark.parametrize("values, inline", [(5, True), (2000, False), (0, True)])
+async def test_a_large_copy_is_written_off_the_event_loop_and_once_a_stream(store, monkeypatch, values, inline):
+    vault = Vault()
+    vault.synthetic = False
+    for number in range(values):
+        vault.get_or_create_token(f"user{number}@acme-corp.com", "EMAIL")
+    threads, dumps = [], previous_turns.jsonio.dumps
+
+    def noted(value):
+        threads.append(threading.current_thread())
+        return dumps(value)
+
+    monkeypatch.setattr(previous_turns.jsonio, "dumps", noted)
+
+    async def provider():
+        for kind in ("created", "in_progress", "completed"):
+            yield f'data: {{"type": "response.{kind}", "response": {{"id": "resp_a"}}}}\n\n'.encode()
+
+    turn = previous_turns.Turn(store, "k", "r", vault)
+    turn.scanned({})
+    async for _ in turn.watch(provider()):
+        pass
+    assert [thread is threading.current_thread() for thread in threads] == [inline]
+    copy = await turn._read(turn._name("resp_a"))
+    assert (len(copy) <= previous_turns._INLINE_BYTES) is inline
+    later = previous_turns.Turn(store, "k", "r", Vault())
+    await later.load(b'{"previous_response_id": "resp_a"}')
+    assert later._vault.token_to_original == vault.token_to_original
+
+
+@pytest.mark.parametrize("value, count", [("\x01" * 300, 9), ("\U0001f600" * 300, 9), ("a", 500), ("x" * 3000, 1)])
+def test_a_copy_that_passes_the_limit_is_seen_as_large(value, count):
+    vault = Vault()
+    for number in range(count):
+        vault.get_or_create_token(f"{value}{number}", "PASSWORD")
+        vault.known_values.add(f"{value}{number}", "PASSWORD")
+    copy = previous_turns._copy_of(vault, True)
+    assert previous_turns._is_large(vault) or len(copy) <= previous_turns._INLINE_BYTES
 
 
 def test_a_value_known_by_its_label_and_a_sent_url_are_copied(talk):

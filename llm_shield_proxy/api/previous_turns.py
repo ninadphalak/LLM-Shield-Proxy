@@ -42,7 +42,7 @@ _PAUSE_SECONDS = 10.0
 # For the copies in the memory of one process. An empty one takes about 4.5 KB.
 MEMORY_LIMIT_BYTES = 32 * 1024 * 1024
 _SLOT_BYTES = 4608
-# JSON longer than this is read in a worker thread.
+# JSON longer than this is read and written in a worker thread.
 _INLINE_BYTES = 64 * 1024
 
 _paused_until = 0.0
@@ -99,14 +99,31 @@ def applies_to(path: str) -> bool:
     return request_format(path) == "openai responses"
 
 
-def _copy_of(vault: Vault) -> Dict[str, Any]:
+def _copy_of(vault: Vault, complete: bool) -> bytes:
     known = vault.known_values
     found_with = state_digest(known.state) if known.state is not None else ""
-    return {
+    return jsonio.dumps({
         **vault.dump_state(),
         "stored_known": {value: f"{found_with}:{kind}" for value, kind in list(known.values.items())},
         "own_urls": vault.own_urls.listed(),
-    }
+        "complete": complete,
+    })
+
+
+def _is_large(vault: Vault) -> bool:
+    """Whether the copy can pass _INLINE_BYTES, by a count that is never too low: a character takes
+    at most 6 bytes, a value stands in the copy three times and its stand-in four times, and 128
+    bytes per value hold the names of types, the digest and the punctuation."""
+    total = 1024 + 6 * sum(map(len, vault.own_urls.listed()))
+    for values in (vault.original_to_token, vault.one_way_original_to_token):
+        if 128 * len(values) > _INLINE_BYTES:
+            return True
+        total += sum(128 + 24 * (len(value) + len(token)) for value, token in values.items())
+    return total > _INLINE_BYTES
+
+
+async def _written(vault: Vault, complete: bool) -> bytes:
+    return await asyncio.to_thread(_copy_of, vault, complete) if _is_large(vault) else _copy_of(vault, complete)
 
 
 async def _parsed(data: bytes) -> Any:
@@ -185,14 +202,15 @@ class Turn:
         )
 
     async def keep(self, reply: Any) -> None:
-        """Keeps the mapping under the id of `reply`, a response object."""
+        """Keeps the mapping under the id of `reply`, a response object. Once: the scan of the request
+        is over, so later events of the stream have nothing to add."""
         reply_id = reply.get("id") if isinstance(reply, dict) else None
         if not self._keeps or not isinstance(reply_id, str) or not reply_id:
             return
         self._keeps = False
         try:
-            values = _copy_of(Vault() if self._in_session else self._vault)
-            await self._call(self._write, self._name(reply_id), jsonio.dumps({**values, "complete": self._complete}))
+            copy = await _written(Vault() if self._in_session else self._vault, self._complete)
+            await self._call(self._write, self._name(reply_id), copy)
         except StorePaused:
             pass  # logged once for the pause
         except Exception as exc:  # noqa: BLE001  # the next turn is then told that it is not known
