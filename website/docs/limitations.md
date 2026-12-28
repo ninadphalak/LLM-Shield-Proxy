@@ -48,6 +48,10 @@ Personal data that the model writes on its own is not redacted, unless you set
 - It sees only the traffic you send through it. A client that calls the provider directly is not covered.
 - It does not make you compliant with SOC 2, HIPAA, GDPR or any other framework. It can support your
   controls: [answers for a security review](compliance/security-review.md).
+- When the provider keeps the conversation, a reply can repeat a value of an earlier turn. The proxy restores it
+  for `previous_response_id`, for an hour by default. When it no longer knows the earlier turn, the stand-in stays in
+  the text and a reply header says so. Other conversations kept by the provider are not covered. See
+  [follow-up turns](features/data-protection-pii-redaction/stateless-redis-ttl-vault.md#follow-up-turns-without-a-session-id).
 - It has no guaranteed latency. `llm-shield-proxy demo` prints the time it adds on your machine.
 - CI plays the model provider with a stand-in and calls no live one. See
   [what is tested, and how](what-is-tested.md). The published benchmark results are the maintainer's own

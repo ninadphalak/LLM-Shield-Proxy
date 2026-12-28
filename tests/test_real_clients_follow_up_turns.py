@@ -25,7 +25,7 @@ from tests.test_real_clients_under_each_profile import (  # noqa: F401  # `made`
     whole_and_streamed,
 )
 
-OTHER_CLIENT = "sk-another-client-of-this-proxy"
+OTHER_CLIENT = "sk-proj-another-client-of-this-proxy"
 HEADER = "x-shield-previous-response"
 
 
