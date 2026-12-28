@@ -37,6 +37,7 @@ from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.observability.usage_meter import UsageMeter
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.logprobs import match_text
+from llm_shield_proxy.streaming.provider_values import GEMINI_METHODS, GEMINI_ROOT, ROOT
 from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
@@ -64,7 +65,6 @@ logger = logging.getLogger(__name__)
 
 GEMINI = "gemini"
 OLLAMA = "ollama"
-_GEMINI_METHODS = frozenset({"generateContent", "streamGenerateContent"})
 _OLLAMA_PATHS = ("api/chat", "api/generate")
 # Fields of a Gemini part that arrive whole, and the type each must have to be restored.
 _GEMINI_WHOLE = (("functionCall", "args", dict), ("functionResponse", "response", dict),
@@ -84,7 +84,7 @@ def native_reply_format(path: str) -> Optional[str]:
     """"gemini" or "ollama" when the client called that API's generate route, else None."""
     p = path.strip("/")
     last = p.rpartition("/")[2]
-    if ":" in last and last.rpartition(":")[2] in _GEMINI_METHODS:
+    if ":" in last and last.rpartition(":")[2] in GEMINI_METHODS:
         return GEMINI
     if any(p == route or p.endswith("/" + route) for route in _OLLAMA_PATHS):
         return OLLAMA
@@ -330,6 +330,7 @@ class NativeRestorer:
         if self._fmt == OLLAMA:
             self._ids = {k: event[k] for k in ("model", "created_at") if isinstance(event.get(k), str)}
         slots, closing = self._slots(event)
+        place = GEMINI_ROOT if self._fmt == GEMINI else ROOT
         if "error" in event:
             closing += list(self._windows)  # held text goes out before the provider's error
         if not any(key in event for key in _SHAPE_KEYS[self._fmt]):
@@ -337,7 +338,9 @@ class NativeRestorer:
             # every whole stand-in restored, as 1.8.0 did; held text first.
             frames = [self._frame(k, t) for k in [k for k in closing if k in self._windows] if (t := self._feed(k, "", True))]
             self.forget_sent()
-            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails) if redact else event
+            swept = event
+            if redact:
+                swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails, place=place)
             try:
                 restored = self._walk(swept)
                 self._handled(restored, None)
@@ -348,7 +351,7 @@ class NativeRestorer:
         if redact:
             for _, holder, field in slots:
                 holder[field] = ""
-            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails)
+            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=self._tails, place=place)
             self._changed = swept != event
             event = swept
             slots, _closing = self._slots(event)  # the same places in the scanned copy

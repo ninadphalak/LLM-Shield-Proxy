@@ -37,9 +37,16 @@ folder [are read again without a restart](https://llmshieldproxy.com/docs/deploy
 | Together | `https://api.together.xyz/v1` | `UPSTREAM_API_KEY` |
 | Another OpenAI-compatible API, such as a company gateway | its base URL | `UPSTREAM_API_KEY` |
 | Another API in Anthropic's format, such as a company gateway | its base URL, without `/v1` | `UPSTREAM_API_KEY` |
+| A model server of your own, such as Ollama, vLLM or LM Studio | its base URL, without `/v1` | `UPSTREAM_API_KEY`, any value if the server asks for none |
 
-One proxy has one `UPSTREAM_BASE_URL`. For two providers, run one copy of the proxy for each, on
-different ports. Or, if the project uses LiteLLM, use its guardrail
+With a model server on the person's machine and the proxy in Docker, `localhost` does not reach it: see
+[a model server of your own](https://llmshieldproxy.com/docs/proxy#a-model-server-of-your-own-ollama-vllm-lm-studio).
+If the machine reaches the provider only through a company HTTP proxy, see
+[the proxy settings for that](https://llmshieldproxy.com/docs/deployment#core-proxy-settings).
+
+One proxy has one `UPSTREAM_BASE_URL`. For two providers, the simplest way is one copy of the proxy
+for each, on different ports
+([other ways](https://llmshieldproxy.com/docs/coding-agents#one-proxy-for-two-providers)). Or, if the project uses LiteLLM, use its guardrail
 ([wire-clients.md](wire-clients.md#litellm)).
 
 For Amazon Bedrock with an AWS role, read

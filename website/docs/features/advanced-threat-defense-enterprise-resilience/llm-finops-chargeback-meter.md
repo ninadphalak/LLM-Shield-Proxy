@@ -2,8 +2,24 @@
 
 [⬅️ Back to Features Catalog](/docs/features-overview)
 
+The proxy counts tokens for each proxy key and model, so one key for each developer or team gives a
+figure for each of them. It counts tokens, not money: it is not a bill, and there is no budget or
+spending cap. Metering is on by default (`ENABLE_FINOPS_METERING`).
+
+Counted: OpenAI chat completions, streamed or not, and embeddings. Not counted: Anthropic Messages,
+Gemini native and Ollama native requests, streamed Responses API requests, and chat completions that
+the proxy converts for Anthropic. A Responses API reply that is not streamed adds only its total to
+the `FINOPS_USAGE_METERED` audit record, and nothing to the metric.
+
+The metric and the audit record name a key by its fingerprint. This prints the fingerprint of a key,
+where the proxy is installed (in Docker, put `docker exec shield` before it):
+
+```bash
+python -c "from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id as f; print(f('sk-my-client-key'))"
+```
+
 ## What It Does
-The **Chargeback Meter** extracts token usage data directly from supported provider responses and emits Prometheus metrics enriched with tenant metadata (e.g., the virtual key ID and role). These metrics assist with internal cost allocation (chargeback), though they do not calculate exact financial costs and are not a replacement for official provider invoices.
+The **Chargeback Meter** extracts token usage data directly from supported provider responses and emits Prometheus metrics labelled with the virtual key ID and the model. These metrics assist with internal cost allocation (chargeback), though they do not calculate exact financial costs and are not a replacement for official provider invoices.
 
 ## How It Works
 When multiple internal teams share a single corporate LLM provider account, the provider's billing dashboard cannot distinguish which internal team consumed the tokens. The proxy bridges this gap.
@@ -68,7 +84,6 @@ the usage count hold `null` in that place, and `llm_shield_tokens_total` does no
 
 ## Implementation Details & Edge Cases
 * **FinOps Stream Options:** On supported OpenAI-style endpoints, the proxy automatically injects `stream_options: {"include_usage": true}` to ensure the provider includes the usage object in the final chunk.
-* **Anthropic Normalization:** Anthropic Claude streams use different terminology (`input_tokens`, `output_tokens`). The proxy automatically normalizes these into the standard `prompt_tokens` and `completion_tokens` format for consistent querying.
 
 ## FAQ
 
