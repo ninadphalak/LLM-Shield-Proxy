@@ -78,6 +78,8 @@ The log has a start-up summary. Check these lines:
 - `Forwarding to:` is the provider the person chose.
 - `Client keys accepted:` is 1 or more.
 - `Provider key set:` is `yes`. With the LiteLLM guardrail it is `no`, and that is right.
-- `Failure mode:` is `FAIL_CLOSED`.
+- `Profile:` names the profile the person chose. If the line is not there, the version is older than
+  1.16.0 and no profile is active.
+- `Failure mode:` is `FAIL_CLOSED`, unless the person chose `permissive`.
 
 The summary never shows a key. Then go on with [wire-clients.md](wire-clients.md).

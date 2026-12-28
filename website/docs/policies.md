@@ -62,7 +62,7 @@ The following core security features can be overridden on a per-role basis:
 
 ### Names in a role
 
-A role can hold any setting listed in [Deployment](deployment.md) except `ALLOWED_ISSUERS`, under its exact
+A role can hold any setting listed in [Deployment](deployment.md) except `ALLOWED_ISSUERS` and `SHIELD_PROFILE`, under its exact
 upper-case name, and these keys in lower case: `payload_skip_keys`, `enforced_masking_mode`, `allowed_masking_modes`,
 `upstream_api_key`, `agent_identity_enforcer`, `allowed_issuers`, `allowed_audiences`,
 `allowed_tools`, `blocked_tools`, `allowed_resources`, `egress_mode`, `allowed_domains`,
@@ -71,6 +71,8 @@ other name stops the start, such as `rate_limit_rpm`, and the message gives the 
 close. `description` holds a note and has no effect.
 `allowed_entities` and `blocked_entities` are accepted, but nothing reads them: to turn a type off,
 use `REDACTION_DISABLED_TYPES`.
+
+A role's own setting wins over the [profile](deployment.md#how-strict-profiles) for its keys.
 
 ### Values in a role
 

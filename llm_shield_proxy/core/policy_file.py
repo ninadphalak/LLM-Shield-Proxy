@@ -91,8 +91,9 @@ def _names() -> frozenset[str]:
     from llm_shield_proxy.core.config import Settings
 
     # identity.py reads a role's issuers as `allowed_issuers` only, so the upper-case name does
-    # nothing in a role. masking.py reads its two keys in upper case too.
-    settings = Settings.model_fields.keys() - {"ALLOWED_ISSUERS"}
+    # nothing in a role. masking.py reads its two keys in upper case too. A profile is applied when
+    # the global settings are built, so in a role it would do nothing either.
+    settings = Settings.model_fields.keys() - {"ALLOWED_ISSUERS", "SHIELD_PROFILE"}
     return frozenset({*settings, *ROLE_KEYS, "ENFORCED_MASKING_MODE", "ALLOWED_MASKING_MODES"})
 
 
