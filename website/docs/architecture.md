@@ -49,7 +49,7 @@ The proxy applies enabled detectors sequentially to outbound text payloads:
 Detected PII is replaced before egress to the LLM. Available modes:
 - **SYNTHETIC:** Generates fake, structurally similar data (e.g., a fake SSN).
 - **STRUCTURAL_TAG:** Inserts a clear tag (e.g., `[EMAIL_1]`).
-- **SCRUB:** Deletes the text entirely.
+- **SCRUB:** Replaces the text with `[REDACTED]`. It is not restored.
 - **STATELESS_CRYPTO:** Replaces the text with AES-256-GCM ciphertext.
 
 ### Stage 3: Tamper-Evident Auditing

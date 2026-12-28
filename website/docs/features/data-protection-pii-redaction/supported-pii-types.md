@@ -104,7 +104,7 @@ Two settings let a value or a whole type reach the provider unchanged. Both are 
 
 **Type names.** The names the audit record (`entity_breakdown`) and the `redact` command show, and the names these settings take:
 
-- Personal data: `EMAIL`, `PHONE`, `SSN`, `CREDIT_CARD`, `LONG_DIGIT_RUN`, `IP_ADDRESS`, `MRN`, `UK_NINO`, `IBAN`, and `PERSON` (only with the name model).
+- Personal data: `EMAIL`, `PHONE`, `SSN`, `CREDIT_CARD`, `LONG_DIGIT_RUN`, `IP_ADDRESS`, `MRN`, `UK_NINO`, `IBAN`, `DATE_OF_BIRTH` and `POSTAL_ADDRESS` (both on by default), and `PERSON` (only with the name model).
 - Passwords: `PASSWORD` (the password of a URL). Unlike a key, an allowed value can keep a listed password.
 - Keys and tokens: `AWS_API_KEY`, `GITHUB_PAT`, `SLACK_TOKEN`, `JWT_TOKEN`, `SSH_PRIVATE_KEY`, and `SECRET_KEY` (the Tier 2 entropy check, and since this release the value after a key or token label: `API_KEY=`, `client_secret:`, `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`, a JSON field named `api_key` or `access_token`).
 - Personal data found inside encoded text: `BASE64_OBFUSCATED_PII`, `PERCENT_OBFUSCATED_PII`, `ENTITY_OBFUSCATED_PII`.
