@@ -447,7 +447,7 @@ DEPLOYMENT_GUIDE = REPO_ROOT / "website" / "docs" / "deployment.md"
 def documented_values(tmp_path) -> Path:
     """The values file in the deployment guide's example, exactly as printed there."""
     blocks = re.findall(r"```yaml\n(.*?)```", DEPLOYMENT_GUIDE.read_text(encoding="utf-8"), re.S)
-    (example,) = [block for block in blocks if "extraVolumeMounts:" in block]
+    (example,) = [block for block in blocks if "extraVolumeMounts:" in block and "audit" in block]
     path = tmp_path / "values.yaml"
     path.write_text(example, encoding="utf-8")
     return path
