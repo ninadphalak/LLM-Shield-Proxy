@@ -120,6 +120,9 @@ Full notes: [1.15.0](releases/1.15.0.md#upgrade).
 
 ## 1.16.0
 
-1.16.0 is not released yet.
+1.16.0 is not released yet. Before you upgrade to it:
+
+- **Check the TLS settings.** Give `TLS_CERT_FILE` and `TLS_KEY_FILE` together, or unset both and `CLIENT_CA_FILE` to serve plain HTTP. With only part of them, the proxy will not start. This holds for a Helm release and for the `--tls-cert-file`, `--tls-key-file` and `--client-ca-file` options too.
+- **Check your `.env` file before you use `SHIELD_PROFILE=strict`.** Remove an `UNMAPPED_BLOB_POLICY=warn` line copied from an older `.env.example`. It switches off half of `strict`.
 
 Full notes: [1.16.0](releases/1.16.0.md#upgrade).
