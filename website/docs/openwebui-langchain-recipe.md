@@ -22,6 +22,11 @@ print(answer["messages"][-1].text)
 For Anthropic, use `ChatAnthropic(base_url="http://127.0.0.1:8000", ...)` from `langchain_anthropic`,
 without `/v1`, and a proxy with `UPSTREAM_BASE_URL=https://api.anthropic.com`.
 
+For `OpenAIEmbeddings`, the proxy's address is not enough. By default LangChain sends the input as
+token ids, and the proxy forwards token ids as sent. Set `check_embedding_ctx_length=False`, as in
+`OpenAIEmbeddings(base_url="http://127.0.0.1:8000/v1", api_key="sk-my-client-key", check_embedding_ctx_length=False)`;
+LangChain then sends text, and the proxy replaces values in it.
+
 Tested with langchain 1.7.1, langchain-openai 1.8.11 (Chat Completions and Responses) and
 langchain-anthropic 1.9.3 on 2026-12-23
 

@@ -7,7 +7,7 @@ description: How often LLM-Shield-Proxy, Presidio and LLM Guard catch each kind 
 
 # Detection scorecard
 
-This page shows how often LLM-Shield-Proxy finds each kind of personal data and secret, and how often what it finds is real. The same labeled test set was run through Microsoft Presidio and LLM Guard, so you can compare. Where another tool does better, the table says so.
+This page shows how often LLM-Shield-Proxy finds each kind of personal data and secret, and how often what it finds is real. The same labeled test set was run through Presidio and LLM Guard, so you can compare. Where another tool does better, the table says so.
 
 It measures the detector alone: what share of many differently written values it finds, and how often it flags harmless text. To see whether a whole gateway kept known test values away from its provider and gave them back to the client, see the [results wall](../conformance/who-has-run-it.mdx), which pii-leak-benchmark fills. Any gateway can be measured on this same test set over HTTP with `pii-leak-benchmark detection` (version 0.9.0 or later), and a result submitted to the wall shows the figure on its card.
 
@@ -83,7 +83,7 @@ Times are in-process and are not end-to-end latency. All rows were timed on the 
 
 - **LLM-Shield-Proxy 1.13.0.** Default settings: structured patterns and the entropy check for secrets. No name model is loaded, because none ships with the proxy. Python 3.12.16 on Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41.
 - **LLM-Shield-Proxy 1.13.0.** Default settings with the Tier 3 name model on (ENABLE_TIER3_ONNX_NER=true, ONNX_MODEL_PATH set): Xenova/distilbert-base-multilingual-cased-ner-hrl (quantized ONNX, revision c2a4dbf). The model is not shipped with the proxy. Python 3.12.16 on Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41.
-- **Microsoft Presidio Analyzer 2.2.366.** AnalyzerEngine() with its default recognizers and spaCy 3.8.21 en_core_web_lg, English. Two readings of the same run: every finding (the engine's default threshold is 0) and findings scored 0.5 or more. Python 3.12.16 on Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41.
+- **Presidio Analyzer 2.2.366.** AnalyzerEngine() with its default recognizers and spaCy 3.8.21 en_core_web_lg, English. Two readings of the same run: every finding (the engine's default threshold is 0) and findings scored 0.5 or more. Python 3.12.16 on Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41.
 - **LLM Guard 0.3.16.** The Anonymize input scanner with its defaults (Presidio plus its default transformer name model, its own entity list and threshold) and the Secrets input scanner with its defaults (detect-secrets plugins), both run on CPU. Python 3.12.16 on Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41.
 
 ## What this shows

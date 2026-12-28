@@ -16,7 +16,7 @@
   5.051
  ],
  "median_ms_per_record": 5.051,
- "name": "Microsoft Presidio Analyzer",
+ "name": "Presidio Analyzer",
  "packages": {
   "en_core_web_lg": "3.8.0",
   "phonenumbers": "9.0.45",

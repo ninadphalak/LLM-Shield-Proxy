@@ -46,6 +46,7 @@ model = OpenAI(model="gpt-4o-mini", api_base="http://127.0.0.1:8000/v1", api_key
 
 `ChatAnthropic` from `langchain_anthropic` takes `base_url` without `/v1`. Embeddings and other models
 have an address of their own. Point each one at the proxy.
+On `OpenAIEmbeddings` also set `check_embedding_ctx_length=False`. By default it sends token ids, which the proxy forwards as sent.
 
 ## Vercel AI SDK
 
