@@ -111,7 +111,8 @@ def test_the_name_is_read_in_any_case_and_with_spaces(word, monkeypatch):
 def test_any_other_name_stops_the_start(app_dir, word):  # noqa: F811
     code, output = _refused(app_dir, SHIELD_PROFILE=word)
     assert code == 2 and output.strip().splitlines() == [
-        "Setting SHIELD_PROFILE is not valid: Input should be 'strict', 'balanced' or 'permissive'. "
+        "Setting SHIELD_PROFILE is not valid: Input should be 'strict', 'balanced' or 'permissive', "
+        "or the path of a profile file such as ./team.env. "
         "Fix SHIELD_PROFILE in the environment or the .env file, or unset it to use the default."
     ]
 

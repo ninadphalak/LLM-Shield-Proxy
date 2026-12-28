@@ -28,7 +28,8 @@ its other secrets.
 | Groq | `https://api.groq.com/openai/v1` | `UPSTREAM_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `UPSTREAM_API_KEY` |
 | Together | `https://api.together.xyz/v1` | `UPSTREAM_API_KEY` |
-| Another OpenAI-compatible API | its base URL | `UPSTREAM_API_KEY` |
+| Another OpenAI-compatible API, such as a company gateway | its base URL | `UPSTREAM_API_KEY` |
+| Another API in Anthropic's format, such as a company gateway | its base URL, without `/v1` | `UPSTREAM_API_KEY` |
 
 One proxy has one `UPSTREAM_BASE_URL`. For two providers, run one copy of the proxy for each, on
 different ports. Or, if the project uses LiteLLM, use its guardrail
@@ -63,6 +64,11 @@ Notes:
   them, and most pictures, are still sent to the provider unread. To have PDF and Word files read, set
   `DOCUMENT_SCAN`. The
   [deployment guide](https://llmshieldproxy.com/docs/deployment#how-strict-profiles) has the table.
+- A profile file: offer it only when the person asks for something the three profiles do not give **and** has
+  more than one deployment to keep the same. For one deployment, set the extra setting itself. It needs 1.16.0
+  or later, and the same check of the `Profile:` line. `SHIELD_PROFILE` is then the path of the file. The
+  [deployment guide](https://llmshieldproxy.com/docs/deployment#a-profile-of-your-own) has the format, the
+  settings it can hold and the Kubernetes example.
 - `SHIELD_ENCRYPTION_KEY`: the person makes it with
   `python -c "import secrets; print(secrets.token_hex(32))"`. It is a secret. All copies need the same
   one.

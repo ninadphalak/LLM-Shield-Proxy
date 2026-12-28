@@ -5,6 +5,10 @@ one of its client keys. For Open WebUI see [its own page](guides/open-webui.md).
 
 ## LangChain
 
+```bash
+pip install langchain langchain-openai
+```
+
 ```python
 from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI

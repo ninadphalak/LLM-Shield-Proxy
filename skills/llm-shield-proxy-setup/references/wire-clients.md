@@ -17,6 +17,21 @@ guardrail need the address without it.
 **Key.** Read the client key from the project's own configuration, as it read the provider key before.
 Do not write it into the code. The examples use a variable named `SHIELD_CLIENT_KEY`.
 
+If the project already sets `OPENAI_BASE_URL` and `OPENAI_API_KEY`, or `ANTHROPIC_BASE_URL` and
+`ANTHROPIC_API_KEY`, change only those two values. The OpenAI and Anthropic SDKs for Python and Node.js read
+them, so no code changes, unless the code passes an address of its own. The OpenAI SDKs do not read
+`OPENAI_API_BASE`: with that name the calls go straight to the provider. In a Kubernetes manifest:
+
+```yaml
+- name: OPENAI_BASE_URL
+  value: http://llm-shield-llm-shield-proxy.<namespace>.svc:8000/v1
+- name: OPENAI_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: llm-shield-client
+      key: SHIELD_CLIENT_KEY
+```
+
 Change every place that you found in step 1. A client that still calls the provider directly goes past
 the proxy.
 
@@ -28,7 +43,8 @@ client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key=os.environ["SHIELD_
 
 ## Anthropic SDK
 
-The proxy needs `UPSTREAM_BASE_URL=https://api.anthropic.com`.
+The proxy's `UPSTREAM_BASE_URL` is `https://api.anthropic.com`, or the address of the company's own gateway
+if the project uses one.
 
 ```python
 client = Anthropic(base_url="http://127.0.0.1:8000", api_key=os.environ["SHIELD_CLIENT_KEY"])

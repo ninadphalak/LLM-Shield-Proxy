@@ -40,7 +40,8 @@ say what each needs.
 ## 3. Write the values file
 
 Save it as `my-values.yaml`, or where the project keeps its Helm values. Show it to the person. It
-holds no key.
+holds no key. Do not save it in a folder that is deployed with `kubectl apply -f`: it is not a manifest, and
+that command would fail on it.
 
 ```yaml
 envFrom:
@@ -68,7 +69,9 @@ extraEnv:
 
 ### More than one pod
 
-All pods need one Redis. The person creates a Secret for its URL:
+All pods need one Redis, and the chart does not install it. If the project has none, ask the person: a
+managed Redis, or a small one in the same namespace. The person creates a Secret for its URL. For a Redis in
+the cluster without TLS the URL is `redis://:<password>@<service>.<namespace>.svc:6379/0`. With TLS:
 
 ```bash
 kubectl -n <namespace> create secret generic llm-shield-redis \
@@ -86,8 +89,15 @@ config:
 ```
 
 With `config.sharedStateCheck` on `refuse`, a pod without Redis stops at the start. The person also adds
-`SHIELD_ENCRYPTION_KEY` to the first Secret, so that all pods give the same value the same stand-in.
-Read
+`SHIELD_ENCRYPTION_KEY` to the first Secret, so that all pods give the same value the same stand-in:
+
+```bash
+kubectl -n <namespace> patch secret llm-shield-keys \
+  -p '{"stringData": {"SHIELD_ENCRYPTION_KEY": "<encryption key>"}}'
+```
+
+How to make the key is in [choose-settings.md](choose-settings.md#from-a-need-to-a-setting). Pods that already
+run need a restart, see [Later](#later). Read
 [More than one replica](https://llmshieldproxy.com/docs/deployment#more-than-one-replica).
 
 For an autoscaler use `autoscaling.enabled`. It also needs the Redis above.
@@ -124,7 +134,8 @@ at the end of [run-local.md](run-local.md#after-the-start).
 http://llm-shield-llm-shield-proxy.<namespace>.svc:8000/v1
 ```
 
-Leave out `/v1` for the Anthropic SDK. Go on with [wire-clients.md](wire-clients.md). Each application
+Leave out `/v1` for the Anthropic SDK. First do parts 1 to 3 of [check-it-works.md](check-it-works.md). When
+they pass, go on with [wire-clients.md](wire-clients.md). Each application
 gets the client key from a Secret of its own, not from `llm-shield-keys`, which can hold the provider
 key. The person creates it in the application's namespace:
 
@@ -133,7 +144,8 @@ kubectl -n <application namespace> create secret generic llm-shield-client \
   --from-literal=SHIELD_CLIENT_KEY='<client key>'
 ```
 
-Show the change to the application's manifest that reads this Secret into its environment.
+Show the change to the application's manifest that reads this Secret into its environment. There is an example
+in [wire-clients.md](wire-clients.md).
 
 ## Later
 
