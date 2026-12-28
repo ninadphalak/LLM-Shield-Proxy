@@ -325,7 +325,7 @@ Other providers were not tested.
 - **Gemini native and Ollama native streams keep some fields as sent.** In a stream, grounding
   data, citations, `logprobsResult` and a Gemini function call streamed in parts (`partialArgs`)
   are passed on without restoring. With `ENABLE_WATERMARKING` on, no watermark is added to these
-  replies. FinOps metering does not count them. An error the proxy answers itself on these routes
+  replies. An error the proxy answers itself on these routes
   (401, 413, 502, a provider error) has the OpenAI error shape; the SDKs still raise on its status.
 - **Some Anthropic stream blocks keep the stand-in.** In a stream, the results of server tools (web
   search, web fetch, code execution), MCP tool results and `stop_sequence` are passed on as the
@@ -365,8 +365,8 @@ Other providers were not tested.
   client that connects to Google directly, with an API key of the same Google project as the
   proxy's key (the file then reaches Google unscanned), and name its `uri` in the request you
   send through the proxy.
-- **FinOps metering does not count these agents.** Metering reads the OpenAI usage fields.
-  Anthropic Messages replies and streamed Responses API replies are not counted. See
+- **FinOps metering counts tokens, not money.** The tokens of these agents are counted for each
+  proxy key and model, streamed or not. There is no price, budget or spending cap. See
   [FinOps stream_options injection](features/ultra-low-latency-streaming-traffic-engineering/automatic-finops-stream-options-injection.md).
 
 ## Added time
