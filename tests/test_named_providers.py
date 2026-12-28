@@ -139,6 +139,21 @@ def test_a_named_provider_gets_its_own_key_or_none(name, caller, address, provid
     assert _sent(provider) == [(expected, credentials)]
 
 
+def test_a_named_provider_on_the_operators_own_bedrock_host_is_not_signed_for(provider, monkeypatch):
+    async def sign(request):
+        raise AssertionError("signed")
+
+    monkeypatch.setattr(main.bedrock_sigv4, "sign", sign)
+    monkeypatch.setattr(settings, "BEDROCK_AUTH", "sigv4")
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", "https://bedrock-runtime.us-east-1.amazonaws.com")
+    assert _send("POST", "/bedrock/model/m/converse", CHAT).status_code == 200
+    assert _sent(provider)[0][1] == {"authorization": f"Bearer {EXTRA_KEYS['BEDROCK_KEY']}"}
+
+
+def test_a_named_key_is_removed_from_what_a_provider_answers():
+    assert set(EXTRA_KEYS.values()) <= set(main._sent_credentials(None))
+
+
 def test_the_cloud_providers_keep_their_keys(provider):
     for path in ("/v1/chat/completions", "/ollama/v1/chat/completions", "/v1/messages"):
         assert _send("POST", path, CHAT).status_code == 200
