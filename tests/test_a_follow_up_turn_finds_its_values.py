@@ -378,6 +378,7 @@ async def test_a_large_copy_is_written_off_the_event_loop_and_once_a_stream(stor
     assert [thread is threading.current_thread() for thread in threads] == [inline]
     copy = await turn._read(turn._name("resp_a"))
     assert (len(copy) <= previous_turns._INLINE_BYTES) is inline
+    assert await turn._marked(turn._marker_name("resp_a")) is bool(values)
     later = previous_turns.Turn(store, "k", "r", Vault())
     await later.load(b'{"previous_response_id": "resp_a"}')
     assert later._vault.token_to_original == vault.token_to_original
