@@ -186,7 +186,10 @@ jobs:
           pip install -e .
           # The SDKs of the README's quick start. Unpinned: a reader's `pip install` gets the newest.
           pip install openai anthropic
+          # Two more clients that the set-up pages name: tests/test_real_clients_under_each_profile.py.
+          pip install google-genai langchain-openai
           python -c "import anthropic, openai; print('openai', openai.__version__, 'anthropic', anthropic.__version__)"
+          pip list | grep -E '^(google-genai|langchain-openai) '
 
       - name: Confirm Docker is usable
         run: docker version
