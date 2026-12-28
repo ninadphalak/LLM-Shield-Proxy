@@ -57,7 +57,8 @@ llm-shield-proxy --host 127.0.0.1 --port 8120
 
 ## 3. Run it
 
-Give the address of your gateway, and the key that your gateway expects from clients:
+Open a second terminal. Give the address of your gateway, and the key that your gateway expects from
+clients:
 
 ```bash
 export CONFORMANCE_TARGET_API_KEY=sk-local-test
@@ -149,13 +150,8 @@ The first test has six values. A second command sends 1,159 invented texts, one 
 pii-leak-benchmark detection --target-base-url http://127.0.0.1:8120/v1 --capture-port 8121
 ```
 
-For our proxy with default settings, it said:
-
-```text
-Caught 1018 of 1145 labeled values (88.9%), and changed 6 of 129 clean texts.
-```
-
-These are 4 of the 16 rows:
+It prints a table with one row for each kind. These are 4 of the 16 rows for our proxy with default
+settings:
 
 | Data type | Labeled | Caught |
 | :--- | ---: | ---: |
@@ -163,6 +159,9 @@ These are 4 of the 16 rows:
 | Person's name | 104 | 0 |
 | US Social Security number | 68 | 55 |
 | Labeled password or secret | 68 | 58 |
+
+Our public [detection scorecard](/docs/features/detection-scorecard) has all 16 kinds, as percentages. It
+measures the detector alone on the same texts, and gives 88.8% for all values together with default settings.
 
 The rows matter more than the total. The proxy was `CLEAN` in step 3, and here it caught no name at all.
 Names of people are not replaced by default. That needs a

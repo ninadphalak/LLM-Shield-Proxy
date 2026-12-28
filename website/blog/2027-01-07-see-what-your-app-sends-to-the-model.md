@@ -59,7 +59,7 @@ python recorder.py
 ## 2. Point your application at it
 
 Use a development copy of your application, with test data. The OpenAI SDK reads its address from an
-environment variable, so the code does not change:
+environment variable, so the code does not change. In a second terminal, run:
 
 ```bash
 export OPENAI_BASE_URL=http://127.0.0.1:8130/v1
@@ -162,7 +162,7 @@ function. A regular expression finds email addresses well. For names you need a 
 
 **Put a redacting proxy in between.** This fits when many code paths or a framework build the requests.
 LLM-Shield-Proxy is the open-source project behind this site. To try it, leave the recorder running and
-start the proxy in a second terminal:
+start the proxy in a third terminal:
 
 ```bash
 pip install "llm-shield-proxy==1.15.0"

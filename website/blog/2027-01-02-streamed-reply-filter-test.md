@@ -110,7 +110,7 @@ A piece can end in the middle of an address. So the filter must not send that en
 
 An address, as this pattern defines it, contains only letters, digits and the characters `_ . + - @`.
 A space or a comma always ends it. So everything up to the last such character is safe to filter and
-send. The rest is the tail, and it waits for the next piece:
+send. The rest is the tail, and it waits for the next piece. Replace `mail_filter.py` with this:
 
 ```python title="mail_filter.py"
 import re
@@ -168,8 +168,8 @@ Nothing leaked here, but the reply is wrong. The test compares the whole output,
 
 ## Use it on your own filter
 
-- **Give it text, not raw events.** Take the text out of each event first, and pass that text to the
-  filter. The wrapping around the text is not part of the test.
+- **Give it text, not raw events.** A provider wraps each piece of text in a small JSON message, called an
+  event. Take the text out first, and pass only that to the filter.
 - **Start clean for each reply.** A tail left over from one reply would end up in the next one, which may
   belong to another user.
 - **Add one sample for each kind of data.** Use invented values. Put one of them at the very end.

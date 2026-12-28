@@ -1,7 +1,7 @@
 ---
 slug: litellm-pii-redaction
 title: "How to keep personal data out of the requests your LiteLLM proxy sends"
-description: Add a guardrail to LiteLLM's config.yaml, see what the provider receives with a stand-in server, and keep a check that fails when the guardrail is off.
+description: Add a PII redaction guardrail to LiteLLM's config.yaml, see what the provider receives with a stand-in server, and keep a check that fails when the guardrail is off.
 authors: [ninad]
 tags: [litellm]
 date: 2026-12-29
@@ -18,7 +18,8 @@ shows the difference, so the script looks there. It works for any other redactio
 the reply, too.
 
 We ran everything below with LiteLLM 1.115.1 and LLM-Shield-Proxy 1.15.0, the open-source project behind
-this site. We call it the Shield here, because LiteLLM is a proxy too. The commands are for bash.
+this site. We call it the Shield here, because LiteLLM is a proxy too. The commands are for bash. In Git Bash
+on Windows, write `shield-venv/Scripts/` where step 2 says `shield-venv/bin/`.
 
 ## 1. Check your LiteLLM version
 
@@ -114,8 +115,11 @@ Start it in a second terminal with `python provider.py`. Start LiteLLM in a thir
 export OPENAI_API_KEY=your-provider-key
 export LLM_SHIELD_PROXY_API_KEY=sk-shield-demo
 export LITELLM_MASTER_KEY="sk-$(openssl rand -hex 32)"
+echo "$LITELLM_MASTER_KEY"
 litellm --config config.yaml --host 127.0.0.1 --port 8112
 ```
+
+The `echo` line prints the random key that clients send to LiteLLM. Copy it, because step 4 needs it.
 
 ## 4. Prove what the provider received
 
@@ -150,8 +154,9 @@ if not all(secret in reply.text for secret in SECRETS):
 print("PASS")
 ```
 
-Run it in the folder of `provider.py`, in a terminal that has the same `LITELLM_MASTER_KEY`. LiteLLM already
-installs `httpx`, which the script needs.
+Open a fourth terminal in the folder of `provider.py`. Set `LITELLM_MASTER_KEY` there to the key that you
+copied, and run `python check_redaction.py`. The script needs `httpx`, so use the Python environment of
+LiteLLM, which already has it.
 
 ```text
 Provider received: Refund order 77 for lindsay29@example.org, card 180044503841561
@@ -174,7 +179,7 @@ FAIL: a planted value reached the provider
 
 The client got the same reply as before. LiteLLM reported no error.
 
-Change it back. Then stop the Shield and run the script once more. LiteLLM blocks the request:
+Change it back and restart LiteLLM. Then stop the Shield and run the script once more. LiteLLM blocks the request:
 
 ```text
 Provider received: nothing

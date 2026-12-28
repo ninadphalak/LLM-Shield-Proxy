@@ -77,8 +77,9 @@ longer needs the provider key.
 If your code creates `ChatOpenAI` without an address, you can leave the code alone. Set
 `OPENAI_BASE_URL=http://127.0.0.1:8110/v1` and `OPENAI_API_KEY=sk-local-test` for the app.
 
-**Embeddings need two changes.** `OpenAIEmbeddings` has its own `base_url`. It also turns text into token
-numbers before it sends it, and a filter that reads text cannot check those. Set
+**Embeddings need two changes.** `OpenAIEmbeddings` has its own `base_url`, so set that too. By default it
+also turns text into token numbers before it sends it, and the proxy
+[forwards token numbers as sent](/docs/features/data-protection-pii-redaction/request-field-coverage). Set
 `check_embedding_ctx_length=False`, and it sends text. Then keep each text below the model's length limit
 yourself.
 
@@ -215,7 +216,8 @@ def test_tool_call(provider):
 Each test checks that the provider did not get the real values, and that your app did. The first line of
 `assert_clean` matters. Without it, the check would pass with no request at all.
 
-Install pytest and run `pytest -q`:
+Stop the proxy from step 2 first, because the test starts its own on the same port. Install pytest in the
+environment of your app. The `llm-shield-proxy` command must be on the `PATH` there. Then run `pytest -q`:
 
 ```text
 3 passed in 4.98s

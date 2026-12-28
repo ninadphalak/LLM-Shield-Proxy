@@ -1,7 +1,7 @@
 ---
 slug: redact-before-openai-three-ways
 title: "Three ways to remove personal data before you call the OpenAI API"
-description: Regular expressions, Microsoft Presidio and a proxy, run on the same text, with what each one catches and what your user sees in the reply.
+description: Regular expressions, Presidio and a proxy for PII, run on the same text, with what each one catches and what your user sees in the reply.
 authors: [ninad]
 tags: [python]
 date: 2027-01-09
@@ -65,8 +65,8 @@ class Swap:
 ```
 
 A streamed reply arrives in small pieces, and a placeholder can be split between two of them. In our
-test, with pieces of four characters, `restore` on each piece alone found nothing, and the user saw `[EMAIL_1]`. `restore_stream` waits
-for the closing bracket, and the user saw the real address.
+test, with pieces of four characters, `restore` on each piece alone found nothing, and the user saw
+`[EMAIL_1]`. `restore_stream` waits for the closing bracket, and the user saw the real address.
 
 Use one `Swap` for each conversation. If two users share one, a reply can show one of them the other's
 values.
@@ -115,7 +115,8 @@ such as phone numbers from several countries, is another pattern to write and te
 ## Way 2: a detection library
 
 [Presidio](https://presidio.dataprivacystack.org/) is a well-known open-source library for this. It
-started at Microsoft and is now a community project. Its documentation says that it combines named entity
+started at Microsoft and is now an
+[independent community project](https://presidio.dataprivacystack.org/project_transition/). Its documentation says that it combines named entity
 recognition, regular expressions, rules and checksums. It lists [many kinds of data](https://presidio.dataprivacystack.org/supported_entities/),
 for several countries, and lets you add your own. It can also redact text in images.
 
