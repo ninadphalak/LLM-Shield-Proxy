@@ -427,14 +427,23 @@ def running(command: list[str], ready_url: str, log: Path, **popen: Any) -> Iter
 
 
 @contextmanager
-def running_proxy(upstream: str, folder: Path, **settings: str) -> Iterator[str]:
-    """The proxy of this checkout, started as a user starts it, with these extra settings. Yields its root URL."""
+def running_proxy(upstream: str | dict[str, str], folder: Path, **settings: str) -> Iterator[str]:
+    """The proxy of this checkout, started as a user starts it, with these extra settings. Yields its root URL.
+
+    `upstream` is the value of UPSTREAM_BASE_URL. Or it is the address of a stand-in for each of several
+    providers: UPSTREAM_BASE_URL is then not set, and the start line puts the stand-ins in the place of
+    the real addresses. Any other address is out of reach: HTTPS_PROXY names a closed port.
+    """
     port = free_port()
+    start = "from llm_shield_proxy.cli import main; main()"
+    if isinstance(upstream, str):
+        settings = {"UPSTREAM_BASE_URL": upstream, "UPSTREAM_API_KEY": "unused", **settings}
+    else:
+        start = f"from llm_shield_proxy.api import provider_routes as r; r.ADDRESSES.update({upstream!r}); {start}"
+        settings = {"HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1", **settings}
     env = clean_env(
         folder / "proxy-home",
         VALID_VIRTUAL_KEYS=CLIENT_KEY,
-        UPSTREAM_BASE_URL=upstream,
-        UPSTREAM_API_KEY="unused",
         SHIELD_ENCRYPTION_KEY=secrets.token_hex(32),
         TELEMETRY_ENABLED="false",
         # This process's import path: packages in the user's own site folder are not found
@@ -442,7 +451,6 @@ def running_proxy(upstream: str, folder: Path, **settings: str) -> Iterator[str]
         PYTHONPATH=os.pathsep.join([str(REPO_ROOT), *filter(None, sys.path)]),
         **settings,
     )
-    start = "from llm_shield_proxy.cli import main; main()"
     command = [sys.executable, "-c", start, "--host", "127.0.0.1", "--port", str(port)]
     url = f"http://127.0.0.1:{port}"
     with running(command, f"{url}/healthz", folder / "proxy.log", env=env, cwd=folder):

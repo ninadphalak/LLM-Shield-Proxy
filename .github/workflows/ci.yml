@@ -219,6 +219,12 @@ jobs:
         run: |
           pytest -v tests/test_real_clients_under_each_profile.py tests/test_real_clients_token_metering.py
 
+      - name: Run the real SDKs of several providers through one proxy
+        env:
+          SHIELD_REQUIRE_SDKS: "1"
+        run: |
+          pytest -v tests/test_every_sdk_path_has_one_provider.py tests/test_real_clients_one_proxy_several_providers.py
+
   envoy-listener:
     runs-on: ubuntu-latest
     timeout-minutes: 20
