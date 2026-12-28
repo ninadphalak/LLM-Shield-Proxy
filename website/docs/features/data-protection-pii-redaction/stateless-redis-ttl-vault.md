@@ -34,7 +34,8 @@ the reply, and the next request that names this id gets them back, over any numb
   not encrypt them.
 - **How long:** `NEXT_TURN_VALUES_SECONDS` after the last use, 8 hours by default. `SESSION_TTL_SECONDS` is for sessions
   only and does not change this. In memory each process keeps at most `MAX_SESSION_VAULTS` replies and 32 MiB in all.
-  Past that the least recently used one is dropped first, so a busy process can lose values before the 8 hours are
+  Callers share both limits fairly: past one, the caller that holds the most loses its least recently used reply. All
+  callers whose key is not in `VALID_VIRTUAL_KEYS` count as one caller for this, and share that part in the same way. So a busy process can lose values before the 8 hours are
   over. The next turn of that conversation is then refused, as below. The values of
   all turns of one conversation count together toward `VAULT_MAX_ENTRIES_PER_SESSION`.
 - **More than one process or replica:** set `REDIS_URL`. Without it only the process that handled the earlier turn
@@ -49,7 +50,8 @@ the reply, and the next request that names this id gets them back, over any numb
 - **How the proxy knows that:** for a reply whose turn had values it also keeps a marker, for 30 days
   (`EXPIRED_TURN_MARKER_SECONDS`). A marker is a hash of the reply's id, the caller's key fingerprint and its role. It holds no value
   and no id in clear. The hash is keyed with `SHIELD_ENCRYPTION_KEY` when that is set. Markers are in Redis with
-  `REDIS_URL`, else in memory, at most 16,384 of them (about 4 MiB) in each process, oldest dropped first.
+  `REDIS_URL`, else in memory, at most 16,384 of them (up to 12 MiB) in each process,
+  shared between callers in the same way.
 - **When the earlier turn is not known at all:** the request is answered. This is so for a conversation that began before
   you installed the proxy, and for a caller with another key. It is also so when the marker is lost: after a restart or in
   another process without Redis, while Redis fails, or after the 30 days. The reply has the header

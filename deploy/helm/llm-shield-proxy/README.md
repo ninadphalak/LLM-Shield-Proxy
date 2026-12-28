@@ -158,7 +158,7 @@ lists every value with comments.
 | `service.type` | `ClusterIP` | Service type. |
 | `service.httpPort` | `8000` | Port of the Service. The proxy listens on 8000 in the pod. |
 | `resources.requests` | `cpu: 100m`, `memory: 128Mi` | Resources reserved for the pod. |
-| `resources.limits` | `cpu: 500m`, `memory: 256Mi` | Resource limits of the pod. Without Redis, each worker process may use up to 36 MiB of this memory to keep values for [follow-up turns](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#follow-up-turns-without-a-session-id). |
+| `resources.limits` | `cpu: 500m`, `memory: 256Mi` | Resource limits of the pod. Without Redis, each worker process may use up to 44 MiB of this memory to keep values for [follow-up turns](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#follow-up-turns-without-a-session-id). |
 | `extraVolumes` | `[]` | Extra volumes, for example a policies file or an audit disk. |
 | `extraVolumeMounts` | `[]` | Where the extra volumes are mounted. |
 | `config.redisUrl` | `""` | `REDIS_URL` shared by all replicas. Stored in plain text in the pod spec. |

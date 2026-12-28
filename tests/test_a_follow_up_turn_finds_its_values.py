@@ -414,7 +414,7 @@ def _lose_copies(store):
 def _markers(store):
     if store.fake:
         return [key for key in store.fake.keys() if key.startswith("vault:turn-marker:")]
-    return list(previous_turns.memory_store._markers)
+    return list(previous_turns.memory_store.markers._sessions)
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -486,21 +486,75 @@ def test_a_marker_ends_too(talk, store, monkeypatch):
     if store.fake:
         assert store.fake.ttl(_markers(store)[0]) == 60
         return
-    now = time.monotonic()
-    monkeypatch.setattr(previous_turns, "time", types.SimpleNamespace(monotonic=lambda: now + 40))
+    clock = [time.time() + 40]
+    for module in (previous_turns, vault_module):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic, time_ns=time.time_ns))
     assert talk("who?", "resp_1")[1] == "refused"
-    monkeypatch.setattr(previous_turns, "time", types.SimpleNamespace(monotonic=lambda: now + 70))
+    clock[0] += 30  # to have been read did not renew it
     assert talk("who?", "resp_1")[1] == "unknown"
     previous_turns.memory_store._evict_expired()
     assert not _markers(store)
 
 
-def test_the_markers_in_memory_are_bounded(monkeypatch):
-    monkeypatch.setattr(previous_turns, "MAX_MARKERS", 2)
-    copies = previous_turns.ReplyCopies()
+def test_the_markers_in_memory_are_bounded():
+    markers = previous_turns.Markers(2)
     for name in "abac":  # "a" again: "b" is now the oldest
-        copies.mark(name, 60)
-    assert [copies.marked(name) for name in "abc"] == [True, False, True]
+        markers.put(name, "k", 60)
+    assert [markers.has(name, "k") for name in "abc"] == [True, False, True]
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_a_caller_that_writes_much_does_not_push_out_the_markers_of_another(talk, store, monkeypatch, configured):
+    if store.fake:
+        pytest.skip("Redis has its own limits")
+    monkeypatch.setattr(previous_turns.memory_store, "markers", previous_turns.Markers(20))
+    if not configured:  # each caller sends a provider key of its own
+        monkeypatch.setattr(settings, "valid_virtual_keys_set", set())
+        monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
+    quiet, busy = ("client-key-two", KEY) if configured else ("sk-proj-quiet-caller-0123456789", "sk-proj-busy-caller-0123456789")
+    talk(f"mail {ADA}", key=quiet)
+    markers = previous_turns.memory_store.markers
+    talk(f"mail {ADA}", key=busy)
+    busy_id = list(markers._key_tenant.values())[-1]
+    for number in range(500):
+        markers.put(f"n{number}", busy_id, 60 * 60)
+        assert len(markers._sessions) <= 20
+    talk(f"mail {ADA}", key=busy)
+    assert len(markers._sessions) == 20
+    _lose_copies(store)
+    assert talk("who?", "resp_1", key=quiet)[1] == "refused"
+
+
+def test_callers_share_the_markers_fairly(monkeypatch):
+    monkeypatch.setattr(settings, "valid_virtual_keys_set", set())
+    markers = previous_turns.Markers(20)
+    for number in range(30):
+        markers.put(f"q{number}", "quiet", 60)
+    for number in range(500):
+        markers.put(f"b{number}", "busy", 60)
+    held = [sum(markers.has(f"{letter}{number}", key) for number in range(500)) for letter, key in (("q", "quiet"), ("b", "busy"))]
+    assert held == [10, 10] and markers.has("q29", "quiet") and not markers.has("q19", "quiet")
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_callers_share_the_bytes_of_the_copies_fairly(monkeypatch, configured):
+    from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+    quiet, busy = get_virtual_key_id(KEY), get_virtual_key_id("client-key-two")
+    monkeypatch.setattr(settings, "valid_virtual_keys_set", {KEY, "client-key-two"} if configured else set())
+    slot = previous_turns._SLOT_BYTES
+    copies = previous_turns.ReplyCopies(max_bytes=10 * (slot + 1000))
+    for number in range(3):  # more copies than the busy caller will have, but fewer bytes
+        copies.put(f"q{number}", quiet, b"x" * 1000)
+    for number in range(50):
+        copies.put(f"b{number}", busy, b"x" * (3 * (slot + 1000) - slot))
+        assert copies.held_bytes <= copies.max_bytes
+    assert all(copies.read(f"q{number}", quiet) for number in range(3))
+    assert [number for number in range(50) if copies.read(f"b{number}", busy)] == [48, 49]
+    assert copies.held_bytes == sum(copies._bytes_of.values()) == 9 * (slot + 1000)
+    copies.ttl_seconds = -1
+    copies._evict_expired()
+    assert copies.held_bytes == 0 and not copies._bytes_of
 
 
 def test_a_marker_that_cannot_be_read_does_not_refuse(talk, store, monkeypatch):
@@ -564,7 +618,7 @@ def test_a_marker_lives_at_least_as_long_as_the_copy(talk, store, monkeypatch):
     monkeypatch.setattr(settings, "EXPIRED_TURN_MARKER_SECONDS", 1)
     talk(f"mail {ADA}")
     [marker] = _markers(store)
-    left = store.fake.ttl(marker) if store.fake else previous_turns.memory_store._markers[marker] - time.monotonic()
+    left = store.fake.ttl(marker) if store.fake else previous_turns.memory_store.markers.ttl_seconds
     assert left > settings.NEXT_TURN_VALUES_SECONDS - 60
 
 

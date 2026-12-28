@@ -29,7 +29,6 @@ import hashlib
 import hmac
 import logging
 import time
-from collections import OrderedDict
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional
 
 from llm_shield_proxy.core import jsonio
@@ -37,7 +36,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.request_scan import RequestRefused
 from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.scan_cache import state_digest
-from llm_shield_proxy.engines.vault import Vault, VaultStore
+from llm_shield_proxy.engines.vault import _POOL_BUCKET, Vault, VaultStore
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +49,8 @@ _PAUSE_SECONDS = 10.0
 # For the copies in the memory of one process. An empty one takes about 4.5 KB.
 MEMORY_LIMIT_BYTES = 32 * 1024 * 1024
 _SLOT_BYTES = 4608
-# For the markers in the memory of one process: 4 MiB, at about 256 bytes each.
-MAX_MARKERS = 4 * 1024 * 1024 // 256
+# For the markers in the memory of one process: at most 12 MiB, at 420 to 720 bytes each.
+MAX_MARKERS = 16384
 # JSON longer than this is read and written in a worker thread.
 _INLINE_BYTES = 64 * 1024
 
@@ -62,15 +61,42 @@ class StorePaused(Exception):
     """The store failed, now or a moment ago."""
 
 
+class Markers(VaultStore):
+    """Markers in memory: the places of a VaultStore, all with one empty vault, so that callers share
+    its limit as they share that of the sessions. Reading one does not renew it."""
+
+    def __init__(self, max_capacity: int) -> None:
+        super().__init__(max_capacity=max_capacity)
+        self._empty = Vault()
+
+    def _new_vault(self, session_id: str, virtual_key_id: str) -> Vault:
+        return self._empty
+
+    def put(self, name: str, virtual_key_id: str, seconds: int) -> None:
+        self.ttl_seconds = seconds
+        self.get_vault(name, virtual_key_id)
+
+    def has(self, name: str, virtual_key_id: str) -> bool:
+        with self._lock:
+            made = self._timestamps.get(f"{virtual_key_id}:{name}")
+            return made is not None and time.time() - made <= self.ttl_seconds
+
+    def sweep(self) -> None:
+        with self._lock:
+            self._evict_expired()
+
+
 class ReplyCopies(VaultStore):
     """Copies in memory. Each rides on an empty vault of the store, for its count and its lifetime.
-    Past `max_bytes` the least recently used go first. A copy larger than that is not kept."""
+    Past `max_bytes` the caller that holds the most bytes loses its least recently used copy. A copy
+    larger than that is not kept."""
 
     def __init__(self, max_bytes: int = MEMORY_LIMIT_BYTES, **limits: Any) -> None:
         super().__init__(**{"ttl_seconds": settings.NEXT_TURN_VALUES_SECONDS, **limits})
         self.max_bytes, self.held_bytes = max_bytes, 0
         self._copies: Dict[str, bytes] = {}
-        self._markers: OrderedDict[str, float] = OrderedDict()  # name -> when it ends
+        self._bytes_of: Dict[str, int] = {}  # by caller
+        self.markers = Markers(MAX_MARKERS)
 
     def put(self, name: str, virtual_key_id: str, copy: bytes) -> None:
         if _SLOT_BYTES + len(copy) > self.max_bytes:
@@ -82,9 +108,9 @@ class ReplyCopies(VaultStore):
                 return  # another thread's reply took the place
             self._forget_copy(place)
             self._copies[place] = copy
-            self.held_bytes += _SLOT_BYTES + len(copy)
+            self._count_bytes(virtual_key_id, _SLOT_BYTES + len(copy))
             while self.held_bytes > self.max_bytes and self._sessions:
-                self._drop(next(iter(self._sessions)))
+                self._drop(next(iter(self._tenant_keys[self._holds_most_bytes(virtual_key_id)])))
 
     def read(self, name: str, virtual_key_id: str) -> Optional[bytes]:
         if self.get_existing_vault(name, virtual_key_id) is None:  # this renews its lifetime
@@ -92,27 +118,30 @@ class ReplyCopies(VaultStore):
         with self._lock:
             return self._copies.get(f"{virtual_key_id}:{name}")
 
-    def mark(self, name: str, seconds: int) -> None:
-        with self._lock:
-            self._markers[name] = time.monotonic() + seconds
-            self._markers.move_to_end(name)
-            while len(self._markers) > MAX_MARKERS:
-                self._markers.popitem(last=False)
-
-    def marked(self, name: str) -> bool:
-        with self._lock:
-            return self._markers.get(name, 0.0) > time.monotonic()
-
     def _evict_expired(self) -> None:
         super()._evict_expired()
-        now = time.monotonic()
-        for name in [name for name, end in self._markers.items() if end <= now]:
-            del self._markers[name]
+        self.markers.sweep()
+
+    def _count_bytes(self, virtual_key_id: str, change: int) -> None:
+        self.held_bytes += change
+        held = self._bytes_of.pop(virtual_key_id, 0) + change
+        if held:
+            self._bytes_of[virtual_key_id] = held
+
+    def _holds_most_bytes(self, requester: str) -> str:
+        """As _evict_one_for chooses by count: callers without a configured key are one bucket."""
+        configured = self._configured_tenants()
+        pool = {key_id: held for key_id, held in self._bytes_of.items() if key_id not in configured}
+        buckets = {key_id: held for key_id, held in self._bytes_of.items() if key_id in configured}
+        if pool:
+            buckets[_POOL_BUCKET] = sum(pool.values())
+        most = self._largest(buckets, requester if requester in configured else _POOL_BUCKET)
+        return (self._largest(pool, requester) if most == _POOL_BUCKET else most) or requester
 
     def _forget_copy(self, place: str) -> None:
         copy = self._copies.pop(place, None)
         if copy is not None:
-            self.held_bytes -= _SLOT_BYTES + len(copy)
+            self._count_bytes(self._key_tenant[place], -_SLOT_BYTES - len(copy))
 
     def _drop(self, vault_key: str) -> None:
         self._forget_copy(vault_key)
@@ -329,12 +358,12 @@ class Turn:
 
     async def _marked(self, name: str) -> bool:
         if self._redis is None:
-            return memory_store.marked(name)
+            return memory_store.markers.has(name, self._key_id)
         return bool(await self._redis.get(_REDIS_MARKER_PREFIX + name))
 
     async def _mark(self, name: str) -> None:
         seconds = max(settings.EXPIRED_TURN_MARKER_SECONDS, settings.NEXT_TURN_VALUES_SECONDS)
         if self._redis is None:
-            memory_store.mark(name, seconds)
+            memory_store.markers.put(name, self._key_id, seconds)
         else:
             await self._redis.setex(_REDIS_MARKER_PREFIX + name, seconds, "1")
