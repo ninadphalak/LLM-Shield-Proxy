@@ -155,7 +155,7 @@ def test_the_start_logs_the_profile_and_strict_needs_no_pdf_reader(app_dir, stub
 def test_permissive_logs_what_fail_open_does(app_dir, stub):  # noqa: F811
     output = _start_and_stop(app_dir, stub, SHIELD_PROFILE="permissive")
     assert "  Profile: permissive (SHIELD_FAILURE_MODE=FAIL_OPEN, NER_PLUGIN_ON_ERROR=warn)\n" in output
-    assert "FAIL_OPEN is on (SHIELD_PROFILE=permissive)" in output and "can reach the provider" in output
+    assert "WARNING: FAIL_OPEN is on (SHIELD_PROFILE=permissive)" in output and "can reach the provider" in output
 
 
 # --- Over HTTP --------------------------------------------------------------------------------
