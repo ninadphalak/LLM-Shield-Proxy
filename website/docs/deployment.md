@@ -59,7 +59,7 @@ Before you choose `strict`:
   longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (8192 characters). If you send such pictures, set
   `UNMAPPED_BLOB_POLICY=warn` beside `strict`. See
   [Request field coverage](features/data-protection-pii-redaction/request-field-coverage.md#blobs).
-- `block` refuses a large binary file in a field the proxy does not know as a file field, and in a few
+- `block` can refuse a large binary file in a field the proxy does not know as a file field, and in a few
   known ones, such as a Responses `input_file` and a Bedrock Converse document. It does not refuse every file.
 - It does not read PDF or Word files. Most of them, and most pictures, are still sent to the provider
   unread. To have PDF and Word files read, which is a separate setting (`DOCUMENT_SCAN`), see
