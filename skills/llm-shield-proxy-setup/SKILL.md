@@ -23,7 +23,8 @@ Work through the six steps in order. Read a reference file only when a step name
   and wait for a yes. A yes to the plan covers what the plan shows and nothing more.
 - **Keep the safe defaults.** `SHIELD_FAILURE_MODE` stays `FAIL_CLOSED`. `VALID_VIRTUAL_KEYS` is
   always set. The proxy listens on `127.0.0.1` unless other machines must reach it.
-  `TELEMETRY_ENABLED` stays off.
+  `TELEMETRY_ENABLED` stays off. Never choose the profile `permissive` unless the person asks for it
+  and you have told them that personal data can then reach the provider when a scan fails.
 - **Sign nobody up.** Do not subscribe the person to anything, add them to a list of users, or open
   an issue for them.
 - **Use invented data only.** Never test with a real person's data or a real key in a message.
@@ -61,9 +62,19 @@ message, with the options and your recommendation. Skip each question the projec
    project uses now.*
 3. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
    machine.*
-4. **Must replies be scanned too?** The proxy always puts the person's own values back. It does not
-   remove personal data the model writes itself, unless this is on. *Recommended: no. With it on, a
-   value the model rephrases can be removed from the reply.*
+4. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
+   personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
+   `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
+   provider. *Recommended: `balanced`, the default.*
+
+   **Check the version before you write `SHIELD_PROFILE`.** It needs 1.16.0 or later. First find the
+   version you are about to run: the pinned package, image tag or chart version, or
+   `pip show llm-shield-proxy` for an installed one. Older versions ignore the profile without a
+   message, and replies are then not scanned. On an older version leave it out and set the single
+   settings. For `strict`: `ENABLE_RESPONSE_PII_REDACTION=true` and `UNMAPPED_BLOB_POLICY=block`. For
+   `permissive`: `SHIELD_FAILURE_MODE=FAIL_OPEN` and `NER_PLUGIN_ON_ERROR=warn`. For `balanced`, set
+   nothing. After the start, look for the line `Profile:` with the chosen name in the start-up log. If
+   the line is not there, the profile is not active: set the single settings instead.
 5. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
    needs Redis. *Recommended: no, one copy.*
 
@@ -98,6 +109,9 @@ First start the proxy. Read the one file that matches:
 - pip or one Docker container: [run-local.md](references/run-local.md)
 - Docker Compose: [run-compose.md](references/run-compose.md)
 - Kubernetes: [run-kubernetes.md](references/run-kubernetes.md)
+
+If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
+that line the profile is not active. Then set the single settings of question 4 and start again.
 
 Then point each client at it: [wire-clients.md](references/wire-clients.md).
 

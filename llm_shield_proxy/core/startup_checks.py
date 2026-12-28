@@ -680,6 +680,26 @@ def _session_store_state(settings: Any) -> str:
     return "this process only"
 
 
+def profile_state(settings: Any) -> str:
+    """The profile, what it changes from the defaults, and the settings of its group that differ from it.
+
+    The settings of a profile take fixed words only, so no secret can show here.
+    """
+    from llm_shield_proxy.core.config import PROFILES, Settings
+
+    group = PROFILES[settings.SHIELD_PROFILE]
+    applied, own = [], []
+    for name in dict.fromkeys(name for values in PROFILES.values() for name in values):
+        value = getattr(settings, name)
+        shown = f"{name}={str(value).lower() if isinstance(value, bool) else value}"
+        if value != group.get(name, Settings.model_fields[name].default):
+            own.append(shown)
+        elif name in group:
+            applied.append(shown)
+    changes = ", ".join(applied) or ("no setting changed" if group else "the defaults")
+    return f"{settings.SHIELD_PROFILE} ({changes})" + (f"; set by you: {', '.join(own)}" if own else "")
+
+
 def _document_scan_state(settings: Any) -> str:
     mode = settings.DOCUMENT_SCAN
     if mode == "off":
@@ -758,6 +778,7 @@ def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
         lines.append(f"  Types off: {', '.join(types_off)}")
     lines.append(f"  PDF and Word documents: {_document_scan_state(settings)}")
     lines.append(f"  Session store: {_session_store_state(settings)}")
+    lines.append(f"  Profile: {profile_state(settings)}")
     lines.append(f"  Failure mode: {settings.SHIELD_FAILURE_MODE}")
     lines.append(f"  FIPS 140-3 self-test: {'passed' if settings.FIPS_STRICT_MODE else 'not enforced (FIPS_STRICT_MODE=false)'}")
     if settings.ENABLE_VAULT_SECRETS:
