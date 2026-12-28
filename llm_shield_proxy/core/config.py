@@ -335,6 +335,7 @@ def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
     import difflib
 
     fields = {name.upper() for name in Settings.model_fields}
+    near = sorted(fields | ENVIRONMENT_ONLY_SETTINGS)
     found: list[tuple[str, str, str]] = []
     for path in paths:
         try:
@@ -346,7 +347,7 @@ def unknown_setting_names(paths: Any) -> list[tuple[str, str, str]]:
             if upper in fields or upper in NAMES_FOR_OTHER_PROGRAMS:
                 continue
             known = upper in _KNOWN_ENVIRONMENT_NAMES
-            close = [] if known else difflib.get_close_matches(upper, sorted(fields), n=1, cutoff=_SUGGESTION_CUTOFF)
+            close = [] if known else difflib.get_close_matches(upper, near, n=1, cutoff=_SUGGESTION_CUTOFF)
             found.append((str(path), name, close[0] if close else ""))
     return found
 
@@ -359,7 +360,7 @@ def misspelt_environment_names() -> list[tuple[str, str]]:
     import difflib
 
     fields = {name.upper() for name in Settings.model_fields}
-    near = sorted(fields - _COMMON_SETTING_NAMES)
+    near = sorted((fields | ENVIRONMENT_ONLY_SETTINGS) - _COMMON_SETTING_NAMES)
     found: list[tuple[str, str]] = []
     for name in sorted(name for name, value in os.environ.items() if value):
         known = name.upper() in fields | _KNOWN_ENVIRONMENT_NAMES

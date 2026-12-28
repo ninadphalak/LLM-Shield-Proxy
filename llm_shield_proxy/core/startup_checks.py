@@ -253,11 +253,14 @@ def _check_before_workers(settings: Any) -> None:
         raise StartupRefusal(refusal)
 
 
-def inbound_tls_refusal(cert: Optional[str], key: Optional[str], client_ca: Optional[str]) -> str:
+def inbound_tls_refusal(
+    cert: Optional[str], key: Optional[str], client_ca: Optional[str], one_process: bool = False
+) -> str:
     """The refusal line for the files of inbound TLS, or "". With none of the three the proxy serves http.
 
     A part of them used to start plain http without a word. The files are loaded with the function
     uvicorn uses. No path is shown: a key pasted in place of its path would be printed.
+    A pipe can be read once, so with ``one_process`` it is left to the server.
     """
     if not cert and not key:
         if not client_ca:
@@ -272,12 +275,18 @@ def inbound_tls_refusal(cert: Optional[str], key: Optional[str], client_ca: Opti
             f"{given} is set but {absent} is not, so the proxy cannot serve https. Set both "
             "(--tls-cert-file, --tls-key-file), or unset both to serve plain http."
         )
+    import os
     import ssl
+    import stat
 
+    given_paths = [path for path in (cert, key, client_ca) if path and os.path.exists(path)]
+    pipes = {path for path in given_paths if one_process and stat.S_ISFIFO(os.stat(path).st_mode)}
     try:
         for name, path in (("TLS_CERT_FILE", cert), ("TLS_KEY_FILE", key), ("CLIENT_CA_FILE", client_ca)):
-            if path:
+            if path and path not in pipes:
                 _require_readable(name, path)
+        if pipes:
+            return ""
         with open(key, "rb") as stream:
             if b"ENCRYPTED" in stream.read():
                 return ""  # the server asks for the password; asking here too would be one time more

@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import os
 import ssl
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -90,11 +92,12 @@ def test_the_start_stops_with_status_2_and_one_line(case, workers, folder):
 
 
 @pytest.mark.parametrize("workers", ["1", "2"])
-def test_a_file_that_is_no_certificate_is_one_line(workers, folder):
-    (folder / "cert.pem").write_text(PASTED, encoding="utf-8")
-    code, output = _refused(folder, WORKERS=workers, **{CERT: "cert.pem", KEY: "key.pem"})
+@pytest.mark.parametrize("named", [CERT, CLIENT_CA])
+def test_a_file_that_is_no_certificate_is_one_line(named, workers, folder):
+    (folder / "bad.pem").write_text(PASTED, encoding="utf-8")
+    code, output = _refused(folder, WORKERS=workers, **{CERT: "cert.pem", KEY: "key.pem", named: "bad.pem"})
     assert code == 2 and len(output.splitlines()) == 1, output[-3000:]
-    assert CERT in output and PASTED not in output
+    assert named in output and PASTED not in output
 
 
 @pytest.mark.parametrize(
@@ -109,9 +112,9 @@ def test_the_options_and_a_dotenv_file_are_checked_the_same_way(option, line, fo
     assert (code, output.splitlines()) == (2, [line])
 
 
-def test_both_files_serve_https_as_before(folder):
+def _serves_https(folder: Path, key: str) -> None:
     port = free_port()
-    proc = _start(folder, port, **{CERT: "cert.pem", KEY: "key.pem"})
+    proc = _start(folder, port, **{CERT: "cert.pem", KEY: key})
     trust = ssl.create_default_context(cafile=str(folder / "cert.pem"))
 
     def up() -> bool:
@@ -125,6 +128,31 @@ def test_both_files_serve_https_as_before(folder):
     finally:
         output = _stop(proc)
     assert f"Listen address: https://127.0.0.1:{port}" in output
+
+
+def test_both_files_serve_https_as_before(folder):
+    _serves_https(folder, "key.pem")
+
+
+@pytest.fixture
+def key_pipe(folder: Path) -> str:
+    """The key as a named pipe that gives it once, as `<(command)` in a shell does."""
+    if sys.platform == "win32":
+        pytest.skip("Windows has no named pipe in a folder")
+    os.mkfifo(folder / "pipe")
+    content = (folder / "key.pem").read_bytes()
+    threading.Thread(target=lambda: (folder / "pipe").write_bytes(content), daemon=True).start()
+    return "pipe"
+
+
+def test_a_key_from_a_pipe_is_left_to_the_server(folder, key_pipe):
+    """The check read the pipe empty, so the server found no key or waited without a word."""
+    _serves_https(folder, key_pipe)
+
+
+def test_a_missing_certificate_beside_a_pipe_is_one_line(folder, key_pipe):
+    code, output = _refused(folder, **{CERT: PASTED, KEY: key_pipe})
+    assert (code, output.splitlines()) == (2, [_unreadable(CERT)])
 
 
 def test_no_tls_setting_serves_http_as_before(folder):
