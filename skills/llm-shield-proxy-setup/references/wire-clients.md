@@ -32,8 +32,9 @@ them, so no code changes, unless the code passes an address of its own. The Open
       key: SHIELD_CLIENT_KEY
 ```
 
-Streamed replies and tool calls need no setting. The proxy puts the values back in both. Calls to an MCP server
-go another way: see [MCP tools](https://llmshieldproxy.com/docs/guides/mcp-tool-governance).
+Streamed replies and tool calls need no setting. The proxy puts the values back in both. For boto3 see
+[Amazon Bedrock](#amazon-bedrock). Calls to an MCP server go another way: see
+[MCP tools](https://llmshieldproxy.com/docs/guides/mcp-tool-governance).
 
 Change every place that you found in step 1. A client that still calls the provider directly goes past
 the proxy.
@@ -92,6 +93,9 @@ HTTPS only, so the proxy needs [TLS](https://llmshieldproxy.com/docs/deployment#
 ```python
 client = boto3.client("bedrock-runtime", region_name="<region>", endpoint_url="https://<proxy>:8000")
 ```
+
+Use this for `converse`. If the project streams its replies, use the OpenAI SDK as above, on Bedrock's
+OpenAI-compatible route. That changes the application's code, so show it in the plan.
 
 For the proxy with an AWS role in place of a Bedrock key:
 [Bedrock with an AWS role](https://llmshieldproxy.com/docs/deployment#bedrock-with-an-aws-role).

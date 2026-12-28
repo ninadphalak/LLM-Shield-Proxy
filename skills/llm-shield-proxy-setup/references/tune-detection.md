@@ -48,6 +48,8 @@ proxy's log. Then use the narrowest setting that does the job:
 - Ordinary numbers, such as a build number, and addresses such as `postgres://app@db.internal:5432` stay as
   written by default. If they are replaced, check that `REDACT_LOOKALIKES` is not `true`, and that the
   proxy is 1.13.0 or later.
+- A 10-digit number that fits a US or Canadian phone number, such as an order number, is still replaced as
+  `PHONE`. For those, the person chooses between leaving it so and turning `PHONE` off for that one application.
 
 After the change, run `redact` again with two invented texts: one with the value that should stay, and one
 with another person's value of the same type, which should still be replaced.
@@ -73,6 +75,7 @@ custom_patterns:
 - Do not use `^` and `$`. With them a pattern matches only when the whole text is the id.
 - `\b` stops a match in the middle of a longer word. Leave it out beside an accented letter, as at the end of
   `Nestlé`: there it keeps the name from being found.
+  In a list, give each name its own: `(?i)(\bBluebird\b|\bNestlé)`.
 - `(?i)` ignores upper and lower case. A list of names is one pattern, with `|` between the names. A name with
   a dot or another special character needs a `\` in front of it.
 - Lookbehind and backreferences do not work. The proxy does not start with a pattern it cannot use, and the
