@@ -10,7 +10,8 @@ LLM-Shield-Proxy sits between an application and an LLM provider. The applicatio
 key to the proxy. The proxy replaces the personal data and secrets it detects, sends the request on
 with the provider key, and puts the real values back in the reply.
 
-Work through the six steps in order. Read a reference file only when a step names it.
+Work through the six steps in order. Read a reference file when a step names it. Step 3 names
+the ones that the plan needs.
 
 ## Rules for the whole job
 
@@ -45,7 +46,9 @@ Read the project before you ask anything. Find:
 | Whether Redis is there | A Compose service, a dependency, a `REDIS_URL` name. |
 | Whether a proxy is there already | The name `llm-shield-proxy` in Compose files, manifests or requirements, or a base URL that is not the provider's. |
 
-If LLM-Shield-Proxy is there already, change that set-up. Do not add a second one.
+If LLM-Shield-Proxy is there already, change that set-up. Do not add a second one. A base URL that is not
+the provider's can also be a company gateway. Then the gateway is the provider of question 2, with its own
+base URL. If you cannot tell which one it is, ask.
 
 If the person only wants a coding agent (Claude Code or Codex CLI) to go through the proxy, one
 command does it, with no server to set up. See [wire-clients.md](references/wire-clients.md).
@@ -61,7 +64,8 @@ message, with the options and your recommendation. Skip each question the projec
 2. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
    project uses now.*
 3. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this
-   machine.*
+   machine.* For Kubernetes ask instead: only applications in this cluster, or callers outside it too.
+   *Recommended: only this cluster.*
 4. **How strict?** `strict`: when in doubt, refuse the request or remove the value; it also removes
    personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
    `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
@@ -82,8 +86,11 @@ If the person has no preference, take the recommended answers and say so in the 
 
 ## Step 3: show the plan and wait
 
-Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Then show
-a plan with these parts:
+Read [choose-settings.md](references/choose-settings.md) to turn the answers into settings. Read the one
+file for the way of running, [run-local.md](references/run-local.md),
+[run-compose.md](references/run-compose.md) or [run-kubernetes.md](references/run-kubernetes.md), and the
+client's part of [wire-clients.md](references/wire-clients.md). Change nothing yet. Then show a plan with
+these parts:
 
 ```text
 Way of running:   <pip | Docker | Docker Compose | Kubernetes>, version <X.Y.Z>
@@ -92,7 +99,7 @@ Settings:         <NAME=value>: <one-line reason>   (one line each; key names wi
 Files to change:  <path>: <what changes>
 You run yourself: <each command that needs a key's value>
 Not covered:      <what goes past the proxy, and what it does not detect>
-To undo it:       <put the old base URL and key name back, stop the proxy>
+To undo it:       <put the old base URL and key back, stop the proxy>
 ```
 
 Under "Not covered", always say that names of people are not detected with the default settings and
@@ -104,7 +111,7 @@ Do not change anything before the person says yes.
 
 ## Step 4: apply it
 
-First start the proxy. Read the one file that matches:
+First start the proxy. Follow the file for the way of running that you read in step 3:
 
 - pip or one Docker container: [run-local.md](references/run-local.md)
 - Docker Compose: [run-compose.md](references/run-compose.md)
@@ -113,13 +120,15 @@ First start the proxy. Read the one file that matches:
 If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
 that line the profile is not active. Then set the single settings of question 4 and start again.
 
-Then point each client at it: [wire-clients.md](references/wire-clients.md).
+Then do parts 1 to 3 of [check-it-works.md](references/check-it-works.md), while the application still calls
+its provider as before. If one fails, stop there. When they pass, point each client at the proxy:
+[wire-clients.md](references/wire-clients.md).
 
 If a step fails, stop and show the message. Do not switch a safe default off to get past an error.
 
 ## Step 5: prove it works
 
-Follow [check-it-works.md](references/check-it-works.md). Report results as they are. Do not say it
+Follow part 4 of [check-it-works.md](references/check-it-works.md). Report results as they are. Do not say it
 works if a check failed or could not run.
 
 ## Step 6: close
