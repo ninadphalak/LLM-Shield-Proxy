@@ -263,6 +263,8 @@ def test_lookalikes_next_to_other_findings_are_judged_as_by_comparing_every_pair
     dropped = 0
     for count in list(range(12)) * 120 + [200]:
         text, spans = _text_and_spans(rng, count)
+        # A few of the random texts hold a number in groups of 3, 7 and 7 digits, which goes first.
+        spans = pii_engine_module._without_versions_times_and_orders(text, spans, [])
         expected = []
         # Two lookalikes over each other say nothing for each other.
         real = [span for span in spans if not pii_engine_module._lookalike(text, span)]

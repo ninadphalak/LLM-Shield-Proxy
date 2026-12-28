@@ -38,6 +38,7 @@ AS_WRITTEN = [
     # Part of a longer dotted number.
     "SNMP id is 1.3.6.1.2.1.1.5.0",
     "OID 1.3.6.1.4.1.311.21.20 200 ok",
+    "OID 1.3.6.1.4.1.2.8 is set",
     "see 192.168.1.1.5 there",
     # Right after a word that names a version or a place in a document.
     "version 4.18.2.1",
