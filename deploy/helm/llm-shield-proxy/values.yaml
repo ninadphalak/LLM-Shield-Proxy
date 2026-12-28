@@ -219,6 +219,8 @@ extraEnv: []
 # private CA, client certificates, an audit signing key, a disk for the audit log. Written as in a
 # pod spec and added after the chart's own volumes. The deployment guide lists the setting that
 # goes with each file and has a complete example.
+# A policies file that holds client keys or other secrets belongs in a Secret
+# (secret: {secretName: ...}), not in a ConfigMap.
 extraVolumes: []
 #  - name: policies
 #    configMap:
