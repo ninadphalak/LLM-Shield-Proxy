@@ -167,7 +167,7 @@ lists every value with comments.
 | `config.sharedStateCheck` | `warn` | With more than one expected replica and no Redis, `warn` logs a warning and `refuse` stops the pod. Needs proxy 1.13.0 or later. |
 | `config.profile` | `""` | `SHIELD_PROFILE`: `strict`, `balanced`, `permissive` or the path of a mounted [profile file](#a-profile-of-your-own). Empty means `balanced`, the defaults. Needs proxy 1.16.0 or later. An older version ignores it. |
 | `config.expectedReplicas` | `""` | Most pods that can run. Empty means `replicaCount`, or `autoscaling.maxReplicas` with the autoscaler. Needs proxy 1.13.0 or later. |
-| `config.auditLogFormat` | `RFC6902_DIFF` | `AUDIT_LOG_FORMAT`: `RFC6902_DIFF` or `STANDARD`. |
+| `config.auditLogFormat` | `RFC6902_DIFF` | `AUDIT_LOG_FORMAT`: `RFC6902_DIFF` or `STANDARD`. The proxy's own records are the same with both. |
 | `config.fipsStrictMode` | `"true"` | `FIPS_STRICT_MODE`: stop the start if the cryptographic self-test fails. This is not a FIPS validation. |
 | `autoscaling.enabled` | `false` | Create a HorizontalPodAutoscaler. |
 | `autoscaling.minReplicas` | `2` | Fewest pods with the autoscaler. |

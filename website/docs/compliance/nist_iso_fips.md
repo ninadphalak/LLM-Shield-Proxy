@@ -22,8 +22,8 @@ public key, the verifier checks continuity and authenticity within the supplied 
 storage is not WORM, the default delivery mode can drop events, and an external anchor is needed
 to detect deletion from the end of a chain.
 
-RFC 6902 output can describe selected mutation operations without storing the original matched
-value. Verify errors, custom fields, traces, and downstream log systems because the format alone
+A redaction record gives the type and the count of what was replaced, not the value. The proxy's own
+routes write no RFC 6902 patch operations; the audit function takes them from code of your own. Verify errors, custom fields, traces, and downstream log systems because the format alone
 does not guarantee data minimization.
 
 ## FIPS 140-3 boundary

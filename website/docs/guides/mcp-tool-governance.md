@@ -352,6 +352,8 @@ The proxy dynamically filters `tools/list` responses based on the caller's allow
 
 Configure clients to pass the `X-Shield-Virtual-Key` and `X-Shield-Upstream-URL` headers. With `AIR_GAPPED_MODE` on, leave `X-Shield-Upstream-URL` out and set `UPSTREAM_MCP_BASE_URL` on the proxy. Do the same for an MCP server on a private address: a server named in the header must have a public one.
 
+The proxy reads `UPSTREAM_MCP_BASE_URL` from its process environment, not from a `.env` file in its working folder. Export it before you start the proxy. With `docker run --env-file .env`, or `env_file` in Docker Compose, the variable is in the environment and works.
+
 ### 4.1 Claude Desktop
 
 Not run with the real client. The handshake is tested with the official SDK.
