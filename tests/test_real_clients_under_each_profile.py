@@ -642,19 +642,21 @@ def test_the_results_of_a_message_batch_read_through_the_proxy(shield, made):
     assert line["result"]["message"]["content"][0]["text"] == f"Send it to {person[0]} or call {person[1]}."
 
 
-_strict_changes_it = pytest.mark.xfail(strict=True, raises=AssertionError, reason="reply scanning changes some values of responseId")
-
-
 @_needs_genai
 @whole_and_streamed
-@pytest.mark.parametrize("shield", ["balanced", pytest.param("strict", marks=_strict_changes_it), "permissive"], indirect=True)
-def test_a_gemini_response_id(shield, made, stream):
-    """About one random id in a hundred holds no character twice, or nearly so. This is one of them."""
-    made.gemini_id = "".join(made.rng.sample(LETTERS, 23))
-    talk = Gemini(shield[1], stream, 0)
-    talk.say(_about(_person(made)))
-    talk.send()
-    assert talk.response_ids == {made.gemini_id}, "the response_id is not the one the provider sent"
+def test_a_gemini_response_id(shield, provider, made, stream):
+    """About one random id in a hundred holds no character twice, or nearly so: every other round has one."""
+
+    def one_round(number: int):
+        made.gemini_id = "".join(made.rng.choices(LETTERS, k=23) if number % 2 else made.rng.sample(LETTERS, 23))
+        talk = Gemini(shield[1], stream, number)
+        person = _person(made)
+        talk.say(_about(person))
+        talk.send()
+        assert talk.response_ids == {made.gemini_id}, "the response_id is not the one the provider sent"
+        return (person,)
+
+    _repeat(provider, one_round)
 
 
 @pytest.mark.parametrize("encoding", ["base64", "float"])
