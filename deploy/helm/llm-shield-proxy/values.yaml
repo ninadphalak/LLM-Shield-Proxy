@@ -245,7 +245,7 @@ config:
   # unset. "warn" logs one warning and starts; "refuse" stops the pod with one line.
   sharedStateCheck: "warn"
   # SHIELD_PROFILE: "strict", "balanced" or "permissive". Empty: not set, so the proxy uses
-  # "balanced", its defaults.
+  # "balanced", its defaults. Needs proxy 1.16.0 or later.
   profile: ""
   vaultAddr: ""
   auditLogFormat: "RFC6902_DIFF"

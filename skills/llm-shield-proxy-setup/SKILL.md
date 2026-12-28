@@ -66,6 +66,15 @@ message, with the options and your recommendation. Skip each question the projec
    personal data the model writes itself. `balanced`: a request that cannot be scanned is refused.
    `permissive`: when a scan fails, keep the traffic flowing, so personal data can reach the
    provider. *Recommended: `balanced`, the default.*
+
+   **Check the version before you write `SHIELD_PROFILE`.** It needs 1.16.0 or later. First find the
+   version you are about to run: the pinned package, image tag or chart version, or
+   `pip show llm-shield-proxy` for an installed one. Older versions ignore the profile without a
+   message, and replies are then not scanned. On an older version leave it out and set the single
+   settings. For `strict`: `ENABLE_RESPONSE_PII_REDACTION=true` and `UNMAPPED_BLOB_POLICY=block`. For
+   `permissive`: `SHIELD_FAILURE_MODE=FAIL_OPEN` and `NER_PLUGIN_ON_ERROR=warn`. For `balanced`, set
+   nothing. After the start, look for the line `Profile:` with the chosen name in the start-up log. If
+   the line is not there, the profile is not active: set the single settings instead.
 5. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
    needs Redis. *Recommended: no, one copy.*
 
@@ -100,6 +109,9 @@ First start the proxy. Read the one file that matches:
 - pip or one Docker container: [run-local.md](references/run-local.md)
 - Docker Compose: [run-compose.md](references/run-compose.md)
 - Kubernetes: [run-kubernetes.md](references/run-kubernetes.md)
+
+If you set a profile, check now that the start-up log has the `Profile:` line with its name. Without
+that line the profile is not active. Then set the single settings of question 4 and start again.
 
 Then point each client at it: [wire-clients.md](references/wire-clients.md).
 

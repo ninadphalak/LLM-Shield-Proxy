@@ -76,7 +76,7 @@ llm-shield-proxy subscribe you@example.org
 | `UPSTREAM_BASE_URL` | Where requests go after redaction. Default `https://api.openai.com`. |
 | `VALID_VIRTUAL_KEYS` | The keys clients may use. Required. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `UPSTREAM_API_KEY` | The provider key the proxy sends upstream. |
-| `SHIELD_PROFILE` | `strict`, `balanced` (default) or `permissive`: a group of settings at once. See [How strict: profiles](deployment.md#how-strict-profiles). |
+| `SHIELD_PROFILE` | `strict`, `balanced` (default) or `permissive`: a group of settings at once. See [How strict: profiles](deployment.md#how-strict-profiles). Needs 1.16.0 or later. An older version ignores it without a message. |
 | `SHIELD_FAILURE_MODE` | `FAIL_CLOSED` (default) or `FAIL_OPEN`. |
 | `UNMAPPED_BLOB_POLICY` | `warn` (default), `skip` or `block` for large binary attachments the proxy does not scan. |
 | `PAYLOAD_MAX_SCAN_CHARS` | The most characters of request text one request may scan. More gets HTTP 413. |

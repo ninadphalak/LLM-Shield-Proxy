@@ -60,7 +60,9 @@ extraEnv:
 - Leave `extraEnv` out if nothing needs it. Do not set `PORT` there: the proxy listens on 8000 in the
   pod. The Service's port is `service.httpPort`.
 - Put a value that `extraEnv` holds in quotes if it is `true`, `false` or a number.
-- For a profile other than `balanced`, set `config.profile`.
+- For a profile other than `balanced`, set `config.profile`. This needs chart version 1.16.0 or later. An older
+  chart ignores it without a message: put the single settings from
+  [choose-settings.md](choose-settings.md#from-a-need-to-a-setting) in `extraEnv` instead.
 - Leave `resources` as the chart sets it.
 - An empty `image.tag` means the version that belongs to the chart. Leave it empty.
 
