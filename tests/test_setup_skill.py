@@ -12,10 +12,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import TypeAdapter
 
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.cli import SUBCOMMANDS
-from llm_shield_proxy.core.config import Settings
+from llm_shield_proxy.core.config import _KNOWN_ENVIRONMENT_NAMES, Settings
+from llm_shield_proxy.core.policy_file import ROLE_KEYS
 from tests.test_demo_and_redact_commands import _run
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +29,7 @@ KUBERNETES = SKILL / "references" / "run-kubernetes.md"
 SIDECAR = SKILL / "references" / "run-sidecar.md"
 AUDIT = SKILL / "references" / "audit-ready.md"
 TUNE = SKILL / "references" / "tune-detection.md"
+INDEX = SKILL / "references" / "all-features.md"
 CUSTOM_RULES = DOCS / "features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules.md"
 
 # Names in capitals that are not settings of the proxy: values, a log event, other programs' variables.
@@ -48,9 +51,24 @@ NOT_SETTINGS = {
     "EMAIL_1",
     "CUSTOMER_ID",
     "PROJECT_NAME",
+    # Values of settings, and audit records.
+    "STATELESS_CRYPTO",
+    "RFC6902_DIFF",
+    "REQUEST_HEADER_PII",
+    "REQUEST_PATH_PII",
+    "QUERY_PARAMETER_DROPPED",
+}
+# Pages under website/docs/features/ about something that the proxy does not do as they describe it, with the reason.
+NOT_IN_CODE = {
+    "enterprise-auditing-compliance/grc-webhook-sidecar-file-transport.md": "two classes that nothing in the proxy uses",
+    "enterprise-auditing-compliance/universal-decision-trace-exporter.md": "works only with code of the person's own",
+    "pluggable-tool-call-rbac-mcp-governance.md": "tool calls in a model's reply are not checked; /v1/mcp has its own page",
+    "ultra-low-latency-streaming-traffic-engineering/context-aware-mcp-discovery-pruner.md": (
+        "the cache it describes is not part of the app; the filter of /v1/mcp is on the tool policy pages"
+    ),
 }
 # Results the leak check and audit-verify print, and other words in capitals that stand in backticks.
-NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID", "PHONE", "SYNTHETIC", "SCRUB"}
+NOT_SETTINGS_WORDS = {"NAME", "CLEAN", "LEAK", "VALID", "PHONE", "SYNTHETIC", "SCRUB", "TRIPPED"}
 
 FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
@@ -105,7 +123,9 @@ def test_every_setting_exists(path: Path) -> None:
     text = _text(path)
     names = set(re.findall(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", text)) - NOT_SETTINGS
     names |= {c for c in _inline_code(text) if re.fullmatch(r"[A-Z]{2,}", c)} - NOT_SETTINGS_WORDS
-    assert not names - set(Settings.model_fields)
+    # The proxy reads this one from the environment. It is not a field of Settings.
+    environment_only = {"UPSTREAM_MCP_BASE_URL"} & _KNOWN_ENVIRONMENT_NAMES
+    assert not names - set(Settings.model_fields) - environment_only
 
 
 @pytest.mark.parametrize("name, at_least", [("choose-settings.md", 16), ("audit-ready.md", 7), ("tune-detection.md", 3)])
@@ -161,11 +181,13 @@ def _missing_values(given: object, known: object, at: str = "") -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "text", [_text(KUBERNETES), _section(AUDIT, "Kubernetes")], ids=["run-kubernetes.md", "audit-ready.md"]
+    "text, has_yaml",
+    [(_text(KUBERNETES), True), (_section(AUDIT, "Kubernetes"), True), (_text(INDEX), False)],
+    ids=["run-kubernetes.md", "audit-ready.md", "all-features.md"],
 )
-def test_every_chart_value_exists(text: str) -> None:
+def test_every_chart_value_exists(text: str, has_yaml: bool) -> None:
     blocks = [yaml.safe_load(body) for language, body in FENCE.findall(text) if language == "yaml"]
-    assert blocks
+    assert bool(blocks) == has_yaml
     missing = [name for block in blocks for name in _missing_values(block, VALUES)]
     # In this text a dotted or camelCase name in backticks is a chart value.
     paths = {c for c in _inline_code(text) if re.fullmatch(r"[a-z]+[A-Za-z]*(\.[A-Za-z]+)+|[a-z]+[A-Z]\w*|resources", c)}
@@ -353,3 +375,68 @@ def test_the_gap_form_is_the_one_the_skill_links() -> None:
     ids = [field["id"] for field in form["body"] if field["type"] != "markdown"]
     assert ids == ["goal", "step", "version", "runs", "client", "worked"]
     assert "No keys, no real data" in form["body"][0]["attributes"]["value"]
+
+
+def test_every_feature_page_is_linked_from_the_skill() -> None:
+    pages = {p.relative_to(DOCS / "features").as_posix() for p in (DOCS / "features").rglob("*.md*")}
+    routes = _docs_routes()
+    links = {link.partition("#")[0] for path in FILES for link in LINK.findall(_text(path))}
+    linked = {routes.get(link.removeprefix("https://llmshieldproxy.com/docs")) for link in links}
+    names = {p.relative_to(DOCS / "features").as_posix() for p in linked if p and DOCS / "features" in p.parents}
+    missing = pages - names - set(NOT_IN_CODE)
+    assert not missing, (
+        f"{sorted(missing)}: no file of the setup skill links to these feature pages. Add a row to "
+        f"{INDEX.relative_to(REPO_ROOT).as_posix()} with the settings that turn the feature on. Only if the code does "
+        "not have what the page describes, add the page to NOT_IN_CODE here, with the reason."
+    )
+    assert not set(NOT_IN_CODE) - pages, "NOT_IN_CODE names a page that does not exist. Remove it."
+    assert not set(NOT_IN_CODE) & names, "The skill links to a page that is in NOT_IN_CODE. Remove one of the two."
+
+
+def test_every_subcommand_is_in_the_skill() -> None:
+    code = "\n".join(c for path in FILES for c in _inline_code(_text(path)))
+    missing = [name for name in SUBCOMMANDS if not re.search(rf"\bllm-shield-proxy {name}(?![\w-])", code)]
+    assert not missing, f"{missing}: add each to the command line table in {INDEX.relative_to(REPO_ROOT).as_posix()}."
+
+
+def _index_rows() -> list[list[str]]:
+    """The cells of each feature row of the index."""
+    rows = [line.strip("| ").split(" | ") for line in _text(INDEX).splitlines() if line.startswith("| ")]
+    return [row for row in rows if len(row) == 7 and row[0] != "Need" and not row[0].startswith(":")]
+
+
+def test_every_row_of_the_index_is_complete() -> None:
+    rows = _index_rows()
+    broken = [line for line in _text(INDEX).splitlines() if line.startswith("| ") and line.count(" | ") not in (2, 6)]
+    assert rows and not broken
+    for need, _, _, on, status, check, docs in rows:
+        assert status in {"ordinary", "beta", "experimental", "research"}, need
+        assert on and check and LINK.search(docs), need
+
+
+def test_the_values_in_the_index_are_accepted_and_change_the_default() -> None:
+    checked = 0
+    for need, _, given, on, *_ in _index_rows():
+        for name, value in re.findall(r"`([A-Z][A-Z0-9_]+)=([^`]+)`", given):
+            field = Settings.model_fields[name]
+            read = TypeAdapter(field.annotation).validate_python(value)
+            assert read != field.default, f"{need}: {name}={value} is the default already"
+            # What a row turns on is off by default, and the other way round.
+            if read is True:
+                assert not on.startswith("yes") or "wider no" in on or name.startswith("RETRY_"), f"{need}: {name}"
+            checked += 1
+    assert checked >= 40
+
+
+def test_every_role_key_in_the_index_exists() -> None:
+    cells = " ".join(re.findall(r"role keys? ((?:`\w+`(?:, )?)+)", _text(INDEX)))
+    keys = {key for key in INLINE_CODE.findall(cells) if key.islower()}
+    assert len(keys) >= 10 and not keys - ROLE_KEYS
+
+
+def test_the_skill_points_to_the_index() -> None:
+    link = "(references/all-features.md)"
+    for step in ("Rules for the whole job", "Step 2: ask what is left", "Step 6: close"):
+        assert link in _section(SKILL / "SKILL.md", step), step
+    top = " ".join(_text(INDEX).split("\n## ")[0].split())
+    assert "Bring them up only if the person asks" in top and "is the person's decision" in top

@@ -29,7 +29,8 @@ the ones that the plan needs.
 - **Sign nobody up.** Do not subscribe the person to anything, or add them to a list of users. Open
   no issue and no pull request for them.
 - **Use invented data only.** Never test with a real person's data or a real key in a message.
-- **Do not guess a setting.** If a setting is not in this skill, look it up in the
+- **Do not guess a setting.** [all-features.md](references/all-features.md) lists every feature with its
+  settings. If a setting is not in this skill, look it up in the
   [deployment guide](https://llmshieldproxy.com/docs/deployment).
 
 ## Step 1: find out
@@ -101,6 +102,9 @@ message, with the options and your recommendation. Skip each question the projec
    the line is not there, the profile is not active: set the single settings instead.
 6. **Must a conversation survive a restart of the proxy, or will more than one copy run?** Either one
    needs Redis. *Recommended: no, one copy.*
+
+If the person asks for something these questions do not cover, look for it in
+[all-features.md](references/all-features.md) before you say that the proxy cannot do it.
 
 If the person has no preference, take the recommended answers and say so in the plan.
 
@@ -174,6 +178,8 @@ Tell the person, in a few lines:
   [operations](https://llmshieldproxy.com/docs/operations).
 - What to do when a value is replaced by mistake or a reply shows a made-up one:
   [tune-detection.md](references/tune-detection.md).
+- What else it can do, in one line, such as backup providers, tool rules for agents or traces. Offer to look up
+  more in [all-features.md](references/all-features.md). Turn nothing on now.
 - How to undo the set-up.
 - For an audit: where the audit files are, who copies them to storage that cannot be changed, and what stays
   the person's job.
