@@ -51,7 +51,10 @@ from llm_shield_proxy.engines.pii_engine import (
     _is_base64_data_uri,
     _is_blob,
     _is_media_field,
+    _known_values,
+    _ReadText,
     _reference_memo,
+    _scan_budget,
     _token_minter,
     answers_in,
     field_label,
@@ -63,6 +66,7 @@ from llm_shield_proxy.engines.pii_engine import (
     request_scan_budget,
 )
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.provider_values import _is_uuid_id
 
 # ---------------------------------------------------------------------------------------------
 # The table, part 1: key sets the rows and the generic rules use.
@@ -133,7 +137,8 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
 )
 
 # ---------------------------------------------------------------------------------------------
-# The table of places: where a number is left as sent. Everywhere else it is data and is checked.
+# The table of places: where a number, or an id the provider issued, is left as sent. Everywhere else
+# a number is data and is checked, and a string is text.
 # ---------------------------------------------------------------------------------------------
 #
 # There is one table per request format, and the ROUTE says which one a request gets
@@ -149,7 +154,11 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
 # - NUMBER: a number directly here is left as sent (a setting, a token id).
 # - SCHEMA: a JSON schema. Numbers below a schema keyword (bounds, `default`, `enum`) are.
 # - TOOLS: a list of tool definitions. Every number is.
-NUMBER, SCHEMA, TOOLS = "number", "schema", "tools"
+# - ID: an id the provider issued and the client sends back. A string directly here is left as sent
+#   when only the detector for long random strings finds something in it (_is_provider_id).
+NUMBER, SCHEMA, TOOLS, ID = "number", "schema", "tools", "id"
+# A longer string at an ID place is no id. A gateway packs the model and the provider's id into one of a few hundred.
+_MAX_ID = 1024
 
 
 class Place:
@@ -195,6 +204,8 @@ _ANTHROPIC: Rows = (
     (NUMBER, ("max_tokens", "top_k", "thinking.budget_tokens")),
     (SCHEMA, ("output_config.format.schema", "output_format.schema")),
 )
+# Of the Messages API itself: a request, and each one in a batch.
+_ANTHROPIC_IDS = (ID, ("container", "container.id"))
 _GEMINI: Rows = tuple(
     (kind, tuple(f"{config}.{path}" for config in ("generationConfig", "generation_config") for path in paths))
     for kind, paths in (
@@ -228,11 +239,15 @@ FORMAT_PLACES: Dict[str, Rows] = {
             "input[tool_search_output].tools[].parameters", "input[tool_search_output].tools[].tools[].parameters",
             "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
         )),
+        (ID, (
+            "previous_response_id", "conversation", "conversation.id", "tools[file_search].vector_store_ids[]",
+            "tools[code_interpreter].container", "tools[code_interpreter].container.file_ids[]",
+        )),
     ),
     "openai embeddings": ((NUMBER, ("dimensions", *_TOKEN_IDS[3:])),),
     "llama.cpp completion": ((NUMBER, ("seed", "top_k", *_TOKEN_IDS[:3])), (SCHEMA, ("json_schema",))),
-    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",))),
-    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
+    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",)), _ANTHROPIC_IDS),
+    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)), _ANTHROPIC_IDS)),
     "gemini": (*_GEMINI, (TOOLS, ("tools",)), *_below("generateContentRequest", _GEMINI_NESTED)),
     "gemini batch": (
         *_below("batch.input_config.requests.requests[].request", _GEMINI_NESTED),
@@ -1715,8 +1730,8 @@ class RequestWalk:
         `text_keys` is scanned in full, past the blob ceiling too; one directly under a key in
         `reference_keys` gets the reference scan. `scan_numbers` False leaves every number in
         the subtree unchanged; `place`, that of `node` in the table of places, says which others are
-        (leaves_numbers). `label` is the key `node` is the value of: a string under a key
-        that names a password or a key is replaced whole (pii_engine.field_label). `file_text`: a
+        (leaves_numbers), and where a string is an id of the provider. `label` is the key `node` is
+        the value of: a string under a key that names a password or a key is replaced whole (pii_engine.field_label). `file_text`: a
         string here is a file in base64, or an object here holds one in its `file_data` or `data`,
         and whether it is said to be text. `conversations`: an object that holds a conversation is
         walked as a request (see _conversations).
@@ -1726,6 +1741,8 @@ class RequestWalk:
         engine = self.engine
 
         if isinstance(node, str):
+            if place is not None and place.kind == ID and self._is_provider_id(node, vault, profile):
+                return node
             if _is_base64_data_uri(node):
                 return engine._redact_data_uri(
                     node, vault, profile, restorable, json_path, unclaimed=max_string_length is not None
@@ -1832,6 +1849,29 @@ class RequestWalk:
             return engine._redact_number(node, vault, profile, restorable)
 
         return node
+
+    def _is_provider_id(self, value: str, vault: Vault, profile: Optional[CompiledProfile]) -> bool:
+        """True when `value`, at an ID place, reads as an id: a single word that is a UUID with at most a
+        word in front, or in which no detector but the one for long random strings finds anything. The
+        reply side has the same rule (streaming/provider_values.py).
+
+        Nor may it hold a value that the session knows from another text, such as a key after its label.
+        It goes on the list of the texts read, so such a value found later in the request is replaced
+        here too (replace_values_found_later). An id that a text quotes can be such a value.
+        """
+        if len(value) > _MAX_ID or not value.isascii() or not value.isprintable() or " " in value:
+            return False
+        if not _is_uuid_id(value) and self.engine.detect_spans(value, profile, entropy_tier=False):
+            return False
+        known = _known_values(vault)
+        if known.find(value):
+            return False
+        budget = _scan_budget.get()
+        if budget is not None:
+            if not budget.texts:
+                budget.known_before = known.added
+            budget.texts.append(_ReadText(value, value, [], [], True))
+        return True
 
     def _converse_bytes(
         self,

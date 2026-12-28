@@ -46,6 +46,7 @@ if openai is None:
 
 ROUNDS = 20
 HEX = "0123456789abcdef"
+LETTERS = string.ascii_letters + string.digits
 SEED = os.environ.get("REAL_CLIENTS_SEED") or str(random.SystemRandom().randrange(10**9))
 PROFILES = ["balanced", "strict", "permissive"]
 SCHEMA = {"type": "object", "properties": {"to": {"type": "string"}}}
@@ -62,11 +63,12 @@ class Made:
         self.rng = rng
         self.issued: set[str] = set()
         self.calls = 0
+        self.responses = 0
         self.vector: list[float] = []
         self.encoded = ""  # the picture or sound of the last reply
         self.own_address = ""  # an address the model wrote by itself in the last reply
 
-    def new_id(self, prefix: str, length: int, alphabet: str = string.ascii_letters + string.digits) -> str:
+    def new_id(self, prefix: str, length: int, alphabet: str = LETTERS) -> str:
         made = prefix + "".join(self.rng.choices(alphabet, k=length))
         self.issued.add(made)
         return made
@@ -80,6 +82,18 @@ class Made:
         made = made if self.calls % 8 else f"{prefix}{made}"
         self.issued.add(made)
         return made
+
+    def response_id(self) -> str:
+        """Hex, as OpenAI writes it, or one of three forms of compatible servers. The form changes with
+        every fourth reply: a round of a tool call is two, and every other round names one by its id."""
+        form = self.responses // 4 % 4
+        self.responses += 1
+        if form == 3:
+            made = f"resp_{uuid.UUID(int=self.rng.getrandbits(128), version=4)}"
+            self.issued.add(made)
+            return made
+        length, alphabet = [(48, HEX), (48, LETTERS), (24, LETTERS)][form]
+        return self.new_id("resp_", length, alphabet)
 
     def encoded_bytes(self, header: bytes) -> str:
         self.encoded = base64.b64encode(header + self.rng.randbytes(6000)).decode()
@@ -123,8 +137,8 @@ class Provider(StubHandler):
             call = (new, "send_mail", json.dumps({"to": email}))
         self.fresh = {
             "chatcmpl-stub": made.new_id("chatcmpl-", 29),
-            # OpenAI writes these three in hex, its call ids in letters and digits.
-            "resp_stub": made.new_id("resp_", 48, HEX),
+            "resp_stub": made.response_id(),
+            # OpenAI writes these two in hex, its call ids in letters and digits.
             "msg_stub": made.new_id("msg_01", 22),
             "msg_1": made.new_id("msg_", 48, HEX),
             f"fc_{call[0] if call else ''}": made.new_id("fc_", 48, HEX),
