@@ -47,3 +47,15 @@ What does not go through the Shield: web search, speech and image tools, and emb
 have an address of their own in Open WebUI's settings.
 
 Tested with Open WebUI 0.14.3 on 2026-12-23
+
+## A filter function, if you must keep your connections
+
+Use the filter only if you cannot make the Shield your OpenAI connection. The connection set-up above
+stays the complete one, because titles, tags, follow-up questions and memories go through the proxy
+there.
+
+The source is in
+[`examples/integrations/openwebui/filter/`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/examples/integrations/openwebui/filter).
+It was run on Open WebUI 0.14.3 with proxy 1.16.0 and a stand-in provider. Its
+[README](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/examples/integrations/openwebui/filter/README.md)
+has the set-up steps and the limits.
