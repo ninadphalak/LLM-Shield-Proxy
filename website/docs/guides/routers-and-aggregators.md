@@ -44,7 +44,8 @@ It depends on how the router's address ends.
 | The router's address | With `UPSTREAM_BASE_URL` | With a name in `EXTRA_PROVIDERS` |
 | --- | --- | --- |
 | Ends in `/v1` | `http://127.0.0.1:8000/v1` | `http://127.0.0.1:8000/<name>/v1` |
-| Ends in something else | `http://127.0.0.1:8000`, without `/v1` | `http://127.0.0.1:8000/<name>`, without `/v1` |
+| Is only a host and port, such as `http://localhost:11434` | `http://127.0.0.1:8000/v1` | `http://127.0.0.1:8000/<name>/v1` |
+| Ends in another path | `http://127.0.0.1:8000`, without `/v1` | `http://127.0.0.1:8000/<name>`, without `/v1` |
 
 ## Addresses
 
