@@ -22,6 +22,7 @@ import contextlib
 import hashlib
 import hmac
 import logging
+import random
 import secrets
 import threading
 from typing import TYPE_CHECKING, Any, Dict, Iterator
@@ -54,12 +55,14 @@ def _load_engine() -> None:
     package_logger = logging.getLogger("llm_shield_proxy")
     with _load_lock, _built_in_defaults():
         level = package_logger.level
+        random_state = random.getstate()  # a library can draw from it while it is imported (rich does)
         package_logger.setLevel(logging.ERROR)
         try:
             import llm_shield_proxy.engines.request_scan
             import llm_shield_proxy.streaming.streaming  # noqa: F401
         finally:
             package_logger.setLevel(level)
+            random.setstate(random_state)
 
 
 def _new_vault() -> Vault:

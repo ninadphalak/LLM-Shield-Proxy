@@ -32,8 +32,8 @@ Write to sara35@example.com
 Done: Write to jane.doe@example.com
 ```
 
-`redact` finds the same values as the proxy does with its default settings. Nothing is sent anywhere, and no
-key, environment variable or file is read. The first `Shield()` in a process takes a few seconds, because it
+`redact` finds the same values as the proxy does with its default settings. Nothing is sent anywhere. It
+needs no key, and takes no setting from the environment or a file. The first `Shield()` in a process takes a few seconds, because it
 loads the detectors. The next ones are quick.
 
 **Names of people are not replaced,** and detection is not complete. Read the
@@ -127,4 +127,6 @@ Some limits of `Shield` itself:
   the original text instead.
 - A stand-in that the model changed, for example by translating it, is not restored.
 - In a URL that was not in your text, a value is not filled in. It shows as a marker.
+- The address of a Markdown image that holds a value comes back as `[IMAGE_EXFILTRATION_BLOCKED]`, also when the
+  image was in your own text. Loading such an image would send the value to its server.
 - Do not use it in the process that runs the proxy. After a `Shield()`, the proxy refuses to start there.

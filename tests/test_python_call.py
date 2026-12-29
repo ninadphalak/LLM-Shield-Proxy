@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy import Shield
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.pii_engine import CompiledProfile, pii_engine, request_scan_budget
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EMAIL = "john.doe@example.com"
@@ -121,6 +122,60 @@ except RuntimeError as error:
     assert "Run the proxy in a process of its own" in run_alone(code, tmp_path)
 
 
+def test_the_tracing_of_the_program_is_its_own(tmp_path):
+    """The global tracer provider can be set only once, so a Shield must not set it."""
+    code = f"""
+from llm_shield_proxy import Shield
+Shield().redact({PROMPT!r})
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+exporter, provider = InMemorySpanExporter(), TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+trace.set_tracer_provider(provider)
+with trace.get_tracer("theirs").start_as_current_span("their span"):
+    Shield().redact({PROMPT!r})
+print([span.name for span in exporter.get_finished_spans()])
+"""
+    assert run_alone(code, tmp_path) == "['their span']\n"
+
+
+def test_nothing_else_of_the_program_changes(tmp_path):
+    code = """
+import asyncio, logging, os, random, signal, sys, threading, warnings
+OURS = ("llm_shield", "opentelemetry.sdk")  # the loggers of the package and of a library it loads
+def state():
+    others = [logging.getLogger()] + [
+        logger for name, logger in sorted(logging.root.manager.loggerDict.items())
+        if isinstance(logger, logging.Logger) and not name.startswith(OURS)
+    ]
+    return dict(
+        loggers=[(l.name, l.level, l.handlers, l.filters, l.disabled) for l in others
+                 if l is logging.root or l.level or l.handlers or l.filters or l.disabled],
+        logging=(logging.root.manager.disable, logging.getLogRecordFactory(), logging.getLoggerClass()),
+        warnings=list(warnings.filters),
+        signals=[signal.getsignal(number) for number in signal.valid_signals()],
+        hooks=(sys.excepthook, sys.unraisablehook, threading.excepthook, sys.getrecursionlimit()),
+        random=random.getstate(),
+        folder=os.getcwd(),
+        environment=dict(os.environ),
+    )
+random.seed(7)
+before = state()
+from llm_shield_proxy import Shield
+for profile in ("balanced", "strict"):
+    shield = Shield(profile)
+    text = shield.restore(shield.redact("a@example.com, +1 415 555 0123, 4111 1111 1111 1111, 8.8.8.8, 123-45-6789"))
+after = state()
+print([name for name in before if before[name] != after[name]])
+for name in before:
+    if before[name] != after[name]:
+        print(name, [item for item in after[name] if item not in before[name]])
+"""
+    assert run_alone(code, tmp_path) == "[]\n"
+
+
 def test_the_settings_of_a_running_proxy_are_left_alone(monkeypatch):
     monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "EMAIL")
     assert EMAIL not in Shield("strict").redact(PROMPT)
@@ -173,6 +228,12 @@ def test_it_does_what_the_guard_api_does(text, monkeypatch):
     ).replace(by_guard, sent)
 
 
+def test_the_address_of_an_image_that_holds_a_value_is_blocked():
+    shield = Shield()
+    sent = shield.redact(f"![x](https://a.example/i.png?u={EMAIL})")
+    assert shield.restore(sent) == "![x]([IMAGE_EXFILTRATION_BLOCKED])"
+
+
 def test_a_streamed_reply_cut_at_every_place():
     shield = Shield()
     reply = f"Sure. {shield.redact(PROMPT)} today, ![x](https://a.example/i.png) done"
@@ -191,7 +252,7 @@ def test_a_stream_shows_no_part_of_a_stand_in_and_does_not_wait_for_the_end():
     restorer = shield.stream_restorer()
     assert restorer.feed("Write to ") == "Write to "
     assert restorer.feed(stand_in[:6]) == ""
-    assert restorer.feed(stand_in[6:] + " now") == f"{EMAIL} now"
+    assert restorer.feed(stand_in[6:] + " now. ") == f"{EMAIL} now. "
     assert restorer.finish() == ""
 
 
@@ -253,6 +314,25 @@ def test_threads_can_share_one_object():
     for thread in threads:
         thread.join()
     assert results == [True] * 80
+
+
+def test_the_calls_on_one_object_take_turns():
+    shield = Shield()
+    thread = threading.Thread(target=shield.redact, args=(EMAIL,))
+    with shield._in_use():
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()
+    thread.join(30)
+    assert not thread.is_alive()
+
+
+def test_the_patterns_and_the_scan_budget_of_the_proxy_are_not_used(monkeypatch):
+    custom = CompiledProfile(name="custom", tier1_patterns=[("TICKET", re.compile(r"TICKET-\d+"))])
+    monkeypatch.setattr(pii_engine, "_global_strict_profile", custom)
+    with request_scan_budget(limit=5):
+        sent = Shield().redact(f"TICKET-42 {EMAIL}")
+    assert sent.startswith("TICKET-42 ") and EMAIL not in sent
 
 
 def test_wrong_calls_say_what_is_wrong(monkeypatch):
