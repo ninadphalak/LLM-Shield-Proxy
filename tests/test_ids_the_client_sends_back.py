@@ -8,6 +8,7 @@ when no other detector finds anything in it.
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 import re
@@ -26,6 +27,7 @@ from llm_shield_proxy.engines.vault import Vault
 
 LETTERS = string.ascii_letters + string.digits
 RESPONSES, MESSAGES, BATCHES = "/v1/responses", "/v1/messages", "/v1/messages/batches"
+GEMINI, CONVERSE = "/v1beta/models/g:generateContent", "/model/us.anthropic.claude-v1:0/converse"
 
 
 def _uuid(rng: random.Random) -> str:
@@ -51,6 +53,19 @@ def _tool(**fields: Any) -> Dict[str, Any]:
     return {"input": "hi", "tools": [fields]}
 
 
+def _said(block: Dict[str, Any]) -> Dict[str, Any]:
+    return {"messages": [{"role": "assistant", "content": [block]}]}
+
+
+def _use(**fields: Any) -> Dict[str, Any]:
+    return {"type": "tool_use", "id": "t", "name": "f", "input": {}, **fields}
+
+
+def _cited(sent: str) -> Dict[str, Any]:
+    source = {"type": "web_search_result_location", "url": "https://www.example.org/a", "encrypted_index": sent}
+    return {"type": "text", "text": "Mild.", "citations": [source]}
+
+
 FIELDS: Dict[str, Any] = {
     "previous_response_id": (RESPONSES, lambda sent: {"input": "hi", "previous_response_id": sent}),
     "conversation": (RESPONSES, lambda sent: {"input": "hi", "conversation": sent}),
@@ -63,6 +78,38 @@ FIELDS: Dict[str, Any] = {
     "container.id": (MESSAGES, lambda sent: {"messages": [], "container": {"id": sent}}),
     "container in a batch": (BATCHES, lambda sent: _batch({"container": sent})),
     "container.id in a batch": (BATCHES, lambda sent: _batch({"container": {"id": sent}})),
+    "skill_id": (MESSAGES, lambda sent: {"messages": [], "container": {"skills": [{"type": "custom", "skill_id": sent}]}}),
+    "tool_id of a caller": (MESSAGES, lambda sent: _said(_use(caller={"type": "code_execution_20260120", "tool_id": sent}))),
+    "tool_use in a batch": (BATCHES, lambda sent: _batch(_said(_use(id=sent)))),
+    "tool_result in a batch": (BATCHES, lambda sent: _batch(_said({"type": "tool_result", "tool_use_id": sent, "content": "ok"}))),
+    "encrypted_index": (MESSAGES, lambda sent: _said(_cited(sent))),
+    "encrypted_index in a batch": (BATCHES, lambda sent: _batch(_said(_cited(sent)))),
+    "encrypted_index in a tool result": (
+        MESSAGES, lambda sent: _said({"type": "tool_result", "tool_use_id": "t", "content": [_cited(sent)]})),
+    "container of a shell tool": (
+        RESPONSES, lambda sent: _tool(type="shell", environment={"type": "container_reference", "container_id": sent})),
+    "tunnel_id": (RESPONSES, lambda sent: _tool(type="mcp", server_label="s", tunnel_id=sent)),
+    "container of a listed tool": (
+        RESPONSES, lambda sent: {"input": [{"type": "additional_tools", "tools": [{"type": "code_interpreter", "container": sent}]}]}),
+    "items of a conversation": (
+        "/v1/conversations/conv_1/items",
+        lambda sent: {"items": [{"type": "function_call_output", "call_id": sent, "output": "ok"}]}),
+    "vector store file_id": ("/v1/vector_stores/vs_1/files", lambda sent: {"file_id": sent}),
+    "vector store file_ids": ("/v1/vector_stores", lambda sent: {"name": "Docs", "file_ids": [sent]}),
+    "input_file_id": ("/v1/batches", lambda sent: {"input_file_id": sent}),
+    "training_file": ("/v1/fine_tuning/jobs", lambda sent: {"training_file": sent}),
+    "assistant_id": ("/v1/threads/thread_1/runs", lambda sent: {"assistant_id": sent}),
+    "assistant_id with a thread": ("/v1/threads/runs", lambda sent: {"assistant_id": sent}),
+    "file_ids of an assistant": (
+        "/v1/assistants", lambda sent: {"tool_resources": {"code_interpreter": {"file_ids": [sent]}}}),
+    "tool_outputs": (
+        "/v1/threads/thread_1/runs/run_1/submit_tool_outputs", lambda sent: {"tool_outputs": [{"tool_call_id": sent}]}),
+    "cachedContent": (GEMINI, lambda sent: {"contents": [], "cachedContent": sent}),
+    "cached_content": (GEMINI, lambda sent: {"contents": [], "cached_content": sent}),
+    "functionCall": (GEMINI, lambda sent: {"contents": [{"parts": [{"functionCall": {"id": sent, "name": "f"}}]}]}),
+    "previous_interaction_id": ("/v1beta/interactions", lambda sent: {"input": "hi", "previous_interaction_id": sent}),
+    "toolUseId": (CONVERSE, lambda sent: _said({"toolUse": {"toolUseId": sent, "name": "f", "input": {}}})),
+    "toolUseId of a result": (CONVERSE, lambda sent: _said({"toolResult": {"toolUseId": sent, "content": []}})),
 }
 every_field = pytest.mark.parametrize("name", FIELDS)
 
@@ -119,14 +166,22 @@ FIELD_AND_LABEL = [
 ]
 
 
+def _joined(first: Dict[str, Any], then: Dict[str, Any]) -> Dict[str, Any]:
+    """One request with the fields of both, and the turns of both."""
+    body = {**first, **then}
+    for key in {"input", "messages"} & first.keys() & then.keys():
+        turns = [[{"role": "user", "content": part}] if isinstance(part, str) else part for part in (first[key], then[key])]
+        body[key] = [turn for part in turns for turn in part]
+    return body
+
+
 @every_label
 @pytest.mark.parametrize(("name", "where"), FIELD_AND_LABEL)
 def test_a_value_the_request_labels_is_replaced_in_the_field_too(name, where, said):
     value, label = SAID[said]
     route, build = FIELDS[name]
-    field = {key: part for key, part in build(value).items() if key not in ("input", "messages")}
-    text = LABELLED[where][1](label.format(value))
-    for body in ({**text, **field}, {**field, **text}):  # the label before the field, and after it
+    field, text = build(value), LABELLED[where][1](label.format(value))
+    for body in (_joined(text, field), _joined(field, text)):  # the label before the field, and after it
         sent = json.dumps(
             pii_engine.redact_payload(body, Vault(synthetic=False), request_format=request_format(route)))
         stand_ins = re.findall(r"\[[A-Z_]+_\d+\]", sent)
@@ -206,3 +261,84 @@ def test_the_provider_gets_the_id_through_the_app(httpx_mock, monkeypatch):
     assert reply.status_code == 200, reply.text
     sent = json.loads(httpx_mock.get_requests()[-1].content)
     assert sent["previous_response_id"] == LONG and "marta" not in sent["input"]
+
+
+SEALED: Dict[str, Any] = {
+    **{name: FIELDS[name] for name in ("encrypted_index", "encrypted_index in a batch", "encrypted_index in a tool result")},
+    "signature in a batch": (
+        BATCHES, lambda sent: _batch(_said({"type": "thinking", "thinking": "Mild.", "signature": sent}))),
+    "redacted thinking in a batch": (BATCHES, lambda sent: _batch(_said({"type": "redacted_thinking", "data": sent}))),
+    "reasoning of a conversation": (
+        "/v1/conversations", lambda sent: {"items": [{"type": "reasoning", "summary": [], "encrypted_content": sent}]}),
+    "signature in Converse": (
+        CONVERSE, lambda sent: _said({"reasoningContent": {"reasoningText": {"text": "Mild.", "signature": sent}}})),
+}
+
+
+@pytest.mark.parametrize("name", SEALED)
+def test_a_value_the_provider_sealed_is_sent_as_written(name):
+    (route, build), rng = SEALED[name], random.Random(name)
+    head = bytes.fromhex("128f010a2a08021801")
+    for _ in range(100):
+        inner = head + b'"$' + _uuid(rng).encode() + rng.randbytes(96)  # as Anthropic writes it: a UUID among random bytes
+        body = build(base64.b64encode(rng.choice((inner, head + rng.randbytes(131), rng.randbytes(700)))).decode())
+        assert _walked(route, body) == body
+
+
+# The token the client gives the provider for a remote MCP server.
+_MCP = {"type": "mcp", "server_label": "crm", "server_url": "https://mcp.example.com/mcp"}
+CREDENTIALS: Dict[str, Any] = {
+    "authorization": (RESPONSES, lambda sent: _tool(**_MCP, authorization=sent)),
+    "Authorization header": (RESPONSES, lambda sent: _tool(**_MCP, headers={"Authorization": f"Bearer {sent}"})),
+    "X-Api-Key header": (RESPONSES, lambda sent: _tool(**_MCP, headers={"X-Api-Key": sent})),
+    "a listed tool": (
+        RESPONSES, lambda sent: {"input": [{"type": "additional_tools", "tools": [{**_MCP, "authorization": sent}]}]}),
+    "authorization_token": (
+        MESSAGES, lambda sent: {"messages": [], "mcp_servers": [{"type": "url", "name": "crm", "authorization_token": sent}]}),
+    "authorization_token in a batch": (
+        BATCHES, lambda sent: _batch({"mcp_servers": [{"type": "url", "name": "crm", "authorization_token": sent}]})),
+}
+every_credential = pytest.mark.parametrize("name", CREDENTIALS)
+
+
+@every_credential
+@pytest.mark.parametrize("sent", [LONG, f"sk-proj-{LONG[5:]}", "hunter2-Blue!"], ids=["random", "provider key", "short"])
+def test_the_token_for_an_mcp_server_is_sent_as_written(name, sent):
+    route, build = CREDENTIALS[name]
+    assert _walked(route, build(sent)) == build(sent)
+
+
+@every_credential
+def test_the_same_token_in_a_text_is_replaced(name):
+    route, build = CREDENTIALS[name]
+    body = {**build(LONG), "metadata": {"note": f"api_key={LONG}"}}
+    sent = _walked(route, body)
+    assert LONG not in json.dumps(sent["metadata"]) and {**sent, "metadata": 0} == {**body, "metadata": 0}
+
+
+def test_other_headers_and_fields_of_an_mcp_tool_are_scanned():
+    tool = {**_MCP, "headers": {"X-User": "marta.kowalczyk@corp-mail.org"}, "server_description": f"api_key={LONG}"}
+    sent = json.dumps(_walked(RESPONSES, _tool(**tool)))
+    assert "marta" not in sent and LONG not in sent
+
+
+FIELD_NAMES = {
+    "file_id": LONG, "encrypted_index": LONG, "toolUseId": LONG, "cachedContent": LONG, "authorization": LONG,
+    "authorization_token": LONG, "headers": {"Authorization": LONG}, "container": {"skills": [{"skill_id": LONG}]},
+    "citations": [{"type": "web_search_result_location", "encrypted_index": LONG}],
+}
+
+
+@pytest.mark.parametrize(("route", "body"), [
+    (MESSAGES, _said({"type": "text", "text": json.dumps(FIELD_NAMES)})),
+    (MESSAGES, _said(_use(input=FIELD_NAMES))),
+    (MESSAGES, _said({"type": "tool_result", "tool_use_id": "t", "content": json.dumps(FIELD_NAMES)})),
+    (MESSAGES, {"messages": [], "metadata": {"note": FIELD_NAMES}}),
+    (BATCHES, _batch(_said(_use(input=FIELD_NAMES)))),
+    (RESPONSES, _tool(type="function", name="f", parameters={"default": FIELD_NAMES}, authorization=LONG)),
+    (GEMINI, {"contents": [{"parts": [{"functionResponse": {"name": "f", "response": FIELD_NAMES}}]}]}),
+    (CONVERSE, _said({"toolUse": {"toolUseId": "t", "name": "f", "input": {**FIELD_NAMES, "file_id": 1}}})),
+    ("/v1/vector_stores", {"metadata": FIELD_NAMES, "name": LONG}),
+], ids=["text", "tool input", "tool result", "metadata", "batch input", "function tool", "gemini result", "converse input", "store"])  # fmt: skip
+def test_the_new_names_anywhere_else_are_scanned(route, body):
+    assert LONG not in json.dumps(_walked(route, body))
