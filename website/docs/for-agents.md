@@ -96,9 +96,11 @@ their use.
 Before pointing an application at the proxy, run the self-check. It plays the model provider
 itself, so it needs no API key and calls no real model.
 Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
+The first three settings keep test records out of a real audit log and telemetry collector.
 
 ```bash
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
+AUDIT_DURABILITY=best_effort AUDIT_DURABLE_PATH= TELEMETRY_ENABLED=false \
+  UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
   llm-shield-proxy --host 127.0.0.1 --port 4000 &
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```

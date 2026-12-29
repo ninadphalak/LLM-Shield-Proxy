@@ -99,11 +99,13 @@ out of date: please
 Ours, so this one is exact and kept working. Installing it brings the check along with it, so
 there is nothing else to fetch.
 Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
+The first three settings keep test records out of a real audit log and telemetry collector.
 
 ```bash
 pip install llm-shield-proxy
 
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
+AUDIT_DURABILITY=best_effort AUDIT_DURABLE_PATH=trial-audit.jsonl TELEMETRY_ENABLED=false \
+  UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
@@ -113,9 +115,11 @@ On Windows PowerShell, where per-command environment variables and `&` do not wo
 ```powershell
 pip install llm-shield-proxy
 
+$env:AUDIT_DURABILITY = "best_effort"; $env:AUDIT_DURABLE_PATH = "trial-audit.jsonl"; $env:TELEMETRY_ENABLED = "false"
 $env:UPSTREAM_BASE_URL = "http://127.0.0.1:8765"; $env:UPSTREAM_API_KEY = "unused"; $env:VALID_VIRTUAL_KEYS = "sk-demo"
 Start-Process -NoNewWindow llm-shield-proxy -ArgumentList "--host 127.0.0.1 --port 4000"
 Remove-Item Env:UPSTREAM_BASE_URL, Env:UPSTREAM_API_KEY, Env:VALID_VIRTUAL_KEYS
+Remove-Item Env:AUDIT_DURABILITY, Env:AUDIT_DURABLE_PATH, Env:TELEMETRY_ENABLED
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
@@ -124,7 +128,7 @@ pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v
 proxy sends on to the capture, which ignores it. Without the first every request gets a 401;
 without the second every request gets a 500.
 
-The started process keeps the settings, and the third line takes them back out of your shell.
+The started process keeps the settings, and the `Remove-Item` lines take them back out of your shell.
 Without it they last as long as the window, and the next gateway you start in it would be
 pointed at the capture without saying so. The POSIX form scopes them to the one command already.
 
