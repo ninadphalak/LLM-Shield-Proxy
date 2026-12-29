@@ -331,3 +331,66 @@ def test_tool_arguments_and_a_tool_result_on_the_provider_routes(httpx_mock, rou
         assert VALUES[name] not in sent
         assert json.loads(sent)["n"].startswith(json.loads(f'"line one{escape}"'))
     assert _parts(route, response.json()) == [text, text]
+
+
+# Values that are read decoded: percent signs and HTML entities.
+ENCODED = {
+    "percent": "jane.doe%40example.com",
+    "percent-in-a-name": "arn:aws:bedrock:us-east-1:123456789012:inference-profile%2Fus.anthropic.claude-x",
+    "entity": "jane.doe&#64;example.com",
+    "plain": EMAIL,
+}
+
+
+@pytest.mark.parametrize("ending", ['" now', '"\ny', "\\ now", "\\", "\ny", "\ty", '",\n "b": "', " now"])
+@pytest.mark.parametrize("name", list(ENCODED))
+def test_the_escape_after_an_encoded_value_stays(guard, name, ending):
+    text = json.dumps({"s": f'see "{ENCODED[name]}{ending}'})
+
+    [redacted], [restored] = _both(guard, text)
+
+    note = json.loads(redacted)["s"]
+    assert ENCODED[name] not in note
+    assert note.startswith('see "') and note.endswith(ending)
+    assert restored == text
+
+
+@pytest.mark.parametrize("escape", ESCAPES)
+@pytest.mark.parametrize("name", [*VALUES, *ENCODED])
+def test_json_stays_json(guard, name, escape):
+    value = {**VALUES, **ENCODED}[name]
+    text = '{"s":"see ' + BS + '"' + value + escape + BS + '" now' + escape + value + escape + '"}'
+
+    [redacted], [restored] = _both(guard, text)
+
+    assert json.loads(redacted)
+    if name not in ("url", *FROM_THE_BACKSLASH, *ENCODED) or escape not in SPELLS_A_CHARACTER:
+        assert name == "url" or restored == text
+
+
+def test_every_encoded_value_between_escapes_is_replaced(guard):
+    text = json.dumps({"s": f"{ENCODED['percent']}\n{ENCODED['percent'].replace('jane', 'nancy')}\n{ENCODED['entity']}\tx"})
+    [redacted], [restored] = _both(guard, text)
+    assert "%40" not in redacted and "&#64;" not in redacted
+    assert re.fullmatch(r"\S+\n\S+\n\S+\tx", json.loads(redacted)["s"])
+    assert restored == text
+
+
+def test_json_that_is_cut_off_keeps_the_escaped_quote(guard):
+    text = '{"s": "see ' + BS + '"' + ENCODED["percent"] + BS + '" now'
+    [redacted], [restored] = _both(guard, text)
+    assert ENCODED["percent"] not in redacted and redacted.endswith(BS + '" now')
+    assert restored == text
+
+
+@pytest.mark.parametrize("name", list(ENCODED))
+def test_the_escape_after_an_encoded_value_stays_in_the_arguments_of_a_call(httpx_mock, monkeypatch, name):
+    monkeypatch.setattr(settings, "RATE_LIMIT_RPM", 10**6)
+    httpx_mock.add_response(json={"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
+    arguments = json.dumps({"s": f'see "{ENCODED[name]}" now\ny'})
+    response = client.post("/v1/chat/completions", headers=_provider_headers(), json=_chat(arguments))
+    assert response.status_code == 200, response.text
+    sent = json.loads(httpx_mock.get_requests()[-1].content)
+    [call] = [one for message in sent["messages"] for one in message.get("tool_calls") or ()]
+    note = json.loads(call["function"]["arguments"])["s"]
+    assert ENCODED[name] not in note and note.startswith('see "') and note.endswith('" now\ny')

@@ -7,7 +7,7 @@ import copy
 import json
 import re
 import unicodedata
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 Span = Tuple[int, int, str, str]
 
@@ -47,6 +47,26 @@ def _is_json(text: str) -> bool:
     except (ValueError, RecursionError):
         return False
     return True
+
+
+def run_in_json(delimiters: str) -> "re.Pattern[str]":
+    """A run without `delimiters` (as a character class writes them) in JSON text, as group 1. It also
+    ends before an escape: "\\n" is a line break. "\\/" and a character written as \\uXXXX are part of it."""
+    inside = rf"((?:[^{delimiters}\\]|\\(?:/|u(?!00[01]|002[02])[0-9A-Fa-f]{{4}}))+)"
+    return re.compile(inside + r"|\\(?:u[0-9A-Fa-f]{4}|.)")
+
+
+def runs_in_json(text: str, runs: "re.Pattern[str]") -> Optional[Iterator[Tuple[int, int]]]:
+    """Start and end of the `runs` (run_in_json) of `text`, or None when it is no JSON object or array."""
+    if "\\" not in text or not _is_json(text):
+        return None
+    return (run.span(1) for run in runs.finditer(text) if run[1])
+
+
+def before_an_escaped_quote(text: str, start: int, end: int) -> int:
+    """`end` of the run that starts at `start`, or the backslash before it when that escapes a quote."""
+    escaping = end - start - len(text[start:end].rstrip("\\"))
+    return end - 1 if escaping % 2 and text[end : end + 1] == '"' else end
 
 
 def written_in_json(text: str, values: List[str]) -> List[str]:

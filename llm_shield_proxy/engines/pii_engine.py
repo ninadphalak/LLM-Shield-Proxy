@@ -43,10 +43,13 @@ from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, 
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.json_text import (
     DecodedCopy,
+    before_an_escaped_quote,
     decoded_copy,
     joined,
     keep_escapes,
     keep_json,
+    run_in_json,
+    runs_in_json,
     written_in_json,
 )
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
@@ -109,7 +112,9 @@ MAX_PERCENT_INSPECTION_CHARS = 8_192
 # A run longer than the limit is not skipped. Its edges are still decoded.
 PERCENT_BOUNDARY_SCAN_CHARS = 256
 # Finds runs of non-delimiter characters in one C-level pass.
-PERCENT_RUN_PATTERN: re.Pattern[str] = re.compile(r"[^\s\"'<>{}\[\],;()]+")
+_PERCENT_RUN_DELIMITERS = r"\s\"'<>{}\[\],;()"
+PERCENT_RUN_PATTERN: re.Pattern[str] = re.compile(f"[^{_PERCENT_RUN_DELIMITERS}]+")
+_PERCENT_RUN_IN_JSON = run_in_json(_PERCENT_RUN_DELIMITERS)
 
 # Cross-script look-alikes, from the UTS #39 confusables table.
 _CONFUSABLE_TRANSLATION = str.maketrans(CONFUSABLE_TO_ASCII)
@@ -125,6 +130,37 @@ ENTITY_BOUNDARY_SCAN_CHARS = 256
 BLOB_BOUNDARY_SCAN_CHARS = 256
 # Deliberately NOT `_PERCENT_RUN_DELIMITERS`.
 _ENTITY_RUN_DELIMITERS = frozenset(" \t\r\n\f\v\"'<>{}[](),")
+_ENTITY_RUN_IN_JSON = run_in_json(r" \t\r\n\f\v\"'<>{}\[\](),")
+
+
+def _percent_runs(text: str) -> Iterator[Tuple[int, int]]:
+    """The runs of `text` that can hold a percent escape, in JSON text without the escapes around them."""
+    if "%" not in text:
+        return
+    runs = runs_in_json(text, _PERCENT_RUN_IN_JSON)
+    for start, end in runs or (run.span() for run in PERCENT_RUN_PATTERN.finditer(text)):
+        yield start, before_an_escaped_quote(text, start, end)
+
+
+def _entity_runs(text: str) -> Iterator[Tuple[int, int]]:
+    """The runs of `text` around its HTML entities, in JSON text without the escapes around them."""
+    if HTML_ENTITY_PATTERN.search(text) is None:
+        return
+    runs = runs_in_json(text, _ENTITY_RUN_IN_JSON)
+    if runs is not None:
+        yield from (run for run in runs if HTML_ENTITY_PATTERN.search(text, *run))
+        return
+    end = -1
+    for entity in HTML_ENTITY_PATTERN.finditer(text):
+        if entity.start() < end:
+            continue  # already inside a run this loop captured
+        start, end = entity.span()
+        while start > 0 and text[start - 1] not in _ENTITY_RUN_DELIMITERS:
+            start -= 1
+        while end < len(text) and text[end] not in _ENTITY_RUN_DELIMITERS:
+            end += 1
+        yield start, before_an_escaped_quote(text, start, end)
+
 
 # Indirect prompt injection override patterns in tool / retrieval contexts. The request walk
 # applies it (engines/request_walk.py, INJECTION_FILTER_ROLES).
@@ -4347,12 +4383,11 @@ class PIIEngine:
                 probe = nested
 
         # Obfuscated Percent-Encoded Candidate Inspection.
-        for run in PERCENT_RUN_PATTERN.finditer(text):
-            token = run.group(0)
+        for start, end in _percent_runs(text):
+            token = text[start:end]
             # Two C-level rejections before any Python work.
             if "%" not in token or not PERCENT_ESCAPE_PATTERN.search(token):
                 continue
-            start, end = run.span()
             if end - start > MAX_PERCENT_INSPECTION_CHARS:
                 # Decode the edges only.
                 probes = (
@@ -4375,17 +4410,7 @@ class PIIEngine:
                     break
 
         # Obfuscated HTML-Entity Candidate Inspection.
-        run_end = -1
-        for entity in HTML_ENTITY_PATTERN.finditer(text):
-            if entity.start() < run_end:
-                continue  # already inside a run this loop captured
-            start = entity.start()
-            while start > 0 and text[start - 1] not in _ENTITY_RUN_DELIMITERS:
-                start -= 1
-            end = entity.end()
-            while end < len(text) and text[end] not in _ENTITY_RUN_DELIMITERS:
-                end += 1
-            run_end = end
+        for start, end in _entity_runs(text):
             token = text[start:end]
             if end - start > MAX_ENTITY_INSPECTION_CHARS:
                 # Decode the edges only, rather than skipping the run.
