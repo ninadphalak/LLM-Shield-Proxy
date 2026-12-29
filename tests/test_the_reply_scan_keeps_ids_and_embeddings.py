@@ -558,3 +558,180 @@ def test_the_same_names_where_the_model_writes_are_scanned(httpx_mock, vk, form)
 def test_a_reply_in_another_format_gives_the_gemini_names_no_place():
     for walk in WALKS.values():
         assert CALL not in json.dumps(walk(_gemini(CALL)))
+
+
+# Pictures, sound and links inside a chat, Responses or Gemini reply: by the route and every step to the field.
+
+REDIRECT = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/" + INDEX.replace("+", "-").replace("/", "_")
+CHAT, RESPONSES, GEMINI = "/v1/chat/completions", "/v1/responses", GEMINI_PATHS["whole"]
+PICTURE_EVENT = "response.image_generation_call.partial_image"
+
+
+def _sound(value: Any, holder: str = "message") -> Dict[str, Any]:
+    sound = {"id": "audio_1", "data": value, "expires_at": 1}
+    if holder == "message":  # in a stream the words can leave in a later event
+        sound["transcript"] = "ok"
+    return {"id": "c", "choices": [{"index": 0, holder: {"role": "assistant", "content": None, "audio": sound}}]}
+
+
+def _drawn(value: Any, **more: Any) -> Dict[str, Any]:
+    return {"type": "image_generation_call", "id": "ig_1", "status": "completed", "result": value, **more}
+
+
+def _blob(value: Any, mime: Any = "image/png") -> Dict[str, Any]:
+    parts = [{"text": "ok"}, {"inlineData": {"mimeType": mime, "data": value}}]
+    return {"candidates": [{"index": 0, "content": {"role": "model", "parts": parts}, "finishReason": "STOP"}]}
+
+
+def _links(value: str) -> Dict[str, Any]:
+    """`sdkBlob` holds the search terms and the links again, as JSON in base64."""
+    blob = base64.b64encode(json.dumps([["weather", value]] * 3).encode()).decode()
+    chunks = [{"web": {"uri": value, "title": "ok"}}, {"image": {"sourceUri": value, "imageUri": value}}]
+    chunks += [{"maps": {"uri": value}}, {"retrievedContext": {"uri": value}}]
+    grounding = {"groundingChunks": chunks, "searchEntryPoint": {"sdkBlob": blob}}
+    content = {"role": "model", "parts": [{"text": "ok"}]}
+    return {"candidates": [{"index": 0, "content": content, "groundingMetadata": grounding, "finishReason": "STOP"}]}
+
+
+# (the path, the reply around the value; a list is a stream)
+MEDIA: Dict[str, Any] = {
+    "chat": (CHAT, _sound),
+    "azure chat": ("/openai/deployments/d/chat/completions", _sound),
+    "chat stream": (CHAT, lambda v: [_sound(v, "delta"), _sound(v, "delta")]),
+    "responses": (RESPONSES, lambda v: _response(_drawn(v, output_format="png"))),
+    "responses item event": (RESPONSES, lambda v: [{"type": "response.output_item.done", "output_index": 0, "item": _drawn(v)}]),
+    "responses last event": (RESPONSES, lambda v: [{"type": "response.completed", "response": _response(_drawn(v))}]),
+    "responses preview": (RESPONSES, lambda v: [{"type": PICTURE_EVENT, "output_index": 0, "partial_image_b64": v}] * 2),
+    "responses sound": (RESPONSES, lambda v: [{"type": "response.audio.delta", "delta": v}] * 2),
+    "images stream": ("/v1/images/generations", lambda v: [
+        {"type": "image_generation.partial_image", "b64_json": v}, {"type": "image_generation.completed", "b64_json": v},
+    ]),
+    "images edit stream": ("/v1/images/edits", lambda v: [{"type": "image_edit.completed", "b64_json": v}]),
+    "gemini": (GEMINI, _blob),
+    "gemini sound": (GEMINI, lambda v: _blob(v, "audio/L16;codec=pcm;rate=24000")),
+    "gemini stream": (GEMINI_PATHS["streamed"], lambda v: [_blob(v), _blob(v)]),
+}
+media = pytest.mark.parametrize(("path", "reply_with"), MEDIA.values(), ids=MEDIA)
+ASK = {
+    "model": "m", "prompt": "hi", "input": "hi", "messages": [{"role": "user", "content": "hi"}],
+    "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+}
+
+
+def _ask(httpx_mock, vk, path: str, reply: Any) -> Any:
+    return _post(httpx_mock, vk, path, reply, {**ASK, "stream": isinstance(reply, list)})
+
+
+@media
+def test_a_picture_or_a_sound_in_a_reply_comes_back_as_sent(httpx_mock, vk, path, reply_with):
+    reply = reply_with(VECTOR)
+    assert _ask(httpx_mock, vk, path, reply) == reply
+    if not isinstance(reply, list):
+        assert json.loads(_restore_whole_reply(json.dumps(reply).encode(), Vault(), path) or b"") == reply  # Envoy
+
+
+@media
+@pytest.mark.parametrize("on", [True, False], ids=["scanning", "no scanning"])
+def test_what_is_encoded_in_a_picture_is_passed_on_and_what_is_written_there_is_not(httpx_mock, vk, monkeypatch, path, reply_with, on):
+    """The limit of keeping the field: its bytes are not read, so text in them is not found."""
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", on)
+    inside = reply_with(VALUES["encoded text"][0])
+    assert _ask(httpx_mock, vk, path, inside) == inside
+    for kind in ("e-mail", "phone", "ssn", "card", "sentence", "key", "password", "api key"):
+        value, private = VALUES[kind]
+        assert (private in json.dumps(_ask(httpx_mock, vk, path, reply_with(value)))) is not on, kind
+
+
+@pytest.mark.parametrize(
+    ("path", "reply"),
+    [
+        *[(GEMINI, _blob(VALUES["encoded text"][0], mime)) for mime in ("text/csv", "image/svg+xml", "application/json", "", None, 7)],
+        (RESPONSES, _response(_drawn(VALUES["encoded text"][0], output_format="svg"))),
+        (RESPONSES, [{"type": PICTURE_EVENT, "output_format": "svg", "partial_image_b64": VALUES["encoded text"][0]}]),
+    ],
+)
+def test_a_file_whose_type_is_text_is_scanned(httpx_mock, vk, path, reply):
+    assert VALUES["encoded text"][1] not in json.dumps(_ask(httpx_mock, vk, path, reply))
+
+
+@media
+def test_the_same_reply_on_another_route_is_scanned(httpx_mock, vk, path, reply_with):
+    for other in {CHAT, RESPONSES, GEMINI, "/v1/completions", "/v1/messages"} - {path}:
+        if not (path.endswith(CHAT[3:]) and other == CHAT) and not ("/models/" in path and other == GEMINI):
+            assert VECTOR not in json.dumps(_ask(httpx_mock, vk, other, reply_with(VECTOR)))
+
+
+@pytest.mark.parametrize("path", [CHAT, RESPONSES, GEMINI, "/v1/images/generations"])
+def test_a_picture_where_the_model_writes_is_scanned(httpx_mock, vk, path):
+    """As the arguments of a call, a decoded answer, or beside the field with the right name."""
+    shapes = [reply_with(VECTOR) for _, reply_with in MEDIA.values()]
+    made = [shape[0] if isinstance(shape, list) else shape for shape in shapes]
+    made += [_drawn(VECTOR), {"audio": {"data": VECTOR}}, {"inlineData": {"mimeType": "image/png", "data": VECTOR}}]
+    for one in made:
+        call = {"functionCall": {"name": "f", "args": one}}
+        for reply in (
+            {"choices": [{"index": 0, "message": {"role": "assistant", "content": one, "parsed": one}}]},
+            {"choices": [{"index": 0, "message": {"audio": {"note": one}, "tool_calls": [{"function": {"arguments": one}}]}}]},
+            _response({"type": "function_call", "arguments": one}, {"type": "mcp_call", "output": one, "result": VECTOR}),
+            _response({"type": "message", "content": [{"type": "output_text", "text": "ok", "parsed": one}]}),
+            {"candidates": [{"content": {"parts": [call, {"functionResponse": {"response": one}}], "note": one}}]},
+            {"result": one, "metadata": one},
+        ):
+            assert VECTOR not in json.dumps(_ask(httpx_mock, vk, path, reply))
+
+
+# The right name one step away from its place, or an id below a place that holds none.
+NEAR: Dict[str, Any] = {
+    "gemini part": (GEMINI, {"candidates": [{"content": {"parts": [{"mimeType": "image/png", "data": VECTOR}]}}]}),
+    "chat message": (CHAT, {"choices": [{"message": {"data": VECTOR}}]}),
+    "picture in a message": (RESPONSES, _response({"type": "message", "content": [_drawn(VECTOR)]})),
+    "event in a message": (
+        RESPONSES, _response({"type": "message", "content": [{"type": PICTURE_EVENT, "partial_image_b64": VECTOR}]})
+    ),
+    "call in a chat message": (
+        CHAT, {"choices": [{"message": {"type": "message", "content": [{"type": "function_call", "call_id": CALL}]}}]}
+    ),
+    "data of a chat reply": (CHAT, {"data": [{"type": "function_call", "call_id": CALL}]}),
+}
+
+
+@pytest.mark.parametrize(("path", "reply"), NEAR.values(), ids=NEAR)
+def test_a_field_one_step_away_from_its_place_is_scanned(httpx_mock, vk, path, reply):
+    out = json.dumps(_ask(httpx_mock, vk, path, reply))
+    assert VECTOR not in out and CALL not in out
+
+
+def test_a_drawn_picture_read_again_later_is_kept(httpx_mock, vk):
+    item = _drawn(VECTOR)
+    for path, reply, is_kept in (
+        ("/v1/responses/resp_1", _response(item), True),
+        ("/v1/conversations/conv_1/items", {"object": "list", "data": [item], "has_more": False}, True),
+        ("/v1/conversations/conv_1/items/ig_1", item, True),
+        ("/v1/responses/resp_1", item, False),
+        ("/v1/files/file-1/content", _response(item), False),
+        ("/v1/other/1", _response(item), False),
+    ):
+        httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=reply)
+        assert (client.get(path, headers=vk).json() == reply) is is_kept, path
+
+
+@gemini
+def test_the_links_of_a_gemini_search_come_back_as_sent(httpx_mock, vk, form):
+    reply = _links(REDIRECT)
+    assert redact_model_originated_text(REDIRECT, Vault()) != REDIRECT
+    assert _ask_gemini(httpx_mock, vk, form, reply) == reply
+
+
+@gemini
+@pytest.mark.parametrize("value", [EMAIL, "4111-1111-1111-1111", KEY, f"api_key={UUID}"])
+def test_a_value_in_a_link_of_a_gemini_search_is_replaced(httpx_mock, vk, form, value):
+    link = f"https://example.org/find?q={value}"
+    reply = _links(link)
+    text = json.dumps(_ask_gemini(httpx_mock, vk, form, reply))
+    assert value not in text and reply["candidates"][0]["groundingMetadata"]["searchEntryPoint"]["sdkBlob"] not in text
+
+
+def test_a_link_where_the_model_writes_is_scanned(httpx_mock, vk):
+    parts = [{"functionCall": {"name": "f", "args": _links(REDIRECT)}}, {"web": {"uri": REDIRECT}}, _links(REDIRECT)]
+    reply = {"candidates": [{"content": {"role": "model", "parts": parts}, "web": {"uri": REDIRECT}}], "web": {"uri": REDIRECT}}
+    assert INDEX[:20].replace("+", "-").replace("/", "_") not in json.dumps(_ask_gemini(httpx_mock, vk, "whole", reply))

@@ -33,7 +33,7 @@ from llm_shield_proxy.security.canary import (
 from llm_shield_proxy.streaming.citations import restore_citation
 from llm_shield_proxy.streaming.json_lexer import StreamingJSONLexer
 from llm_shield_proxy.streaming.logprobs import in_arguments, match_text, without_logprobs
-from llm_shield_proxy.streaming.provider_values import ROOT, Place, id_keys, is_provider_value, place_below
+from llm_shield_proxy.streaming.provider_values import ROOT, Place, id_keys, is_provider_value, place_below, reply_place
 from llm_shield_proxy.streaming.reply_scan import ReplyScan, ReplyScanFailed
 
 logger = logging.getLogger(__name__)
@@ -170,6 +170,10 @@ _ANTHROPIC_EVENT_TYPES = frozenset(
 
 # A retention window's identity: `(choice index, tool-call index or None)`.
 _WindowKey = tuple
+
+
+# The window key of `delta.audio.transcript`.
+_TRANSCRIPT = "audio.transcript"
 
 
 def _entry_index(entry: Any) -> int:
@@ -309,7 +313,7 @@ def redact_model_originated_tree(
             key: (
                 value
                 if key in _SSE_STRUCTURAL_KEYS or key in skip_keys or _is_sealed(key, value, sealed)
-                or is_provider_value(key, value, ids, place, vault, raise_on_error)
+                or is_provider_value(node, key, value, ids, place, vault, raise_on_error)
                 else redact_model_originated_tree(
                     value, vault, skip_keys, arguments or key in ("input", "args", "arguments"), raise_on_error,
                     place_below(node, key, place),
@@ -464,7 +468,7 @@ def _redact_sibling_strings(
                 or (skip_content and key in _BUFFERED_CHANNEL_KEYS)
                 or (node_id, key) in aside
                 or _is_sealed(key, value, sealed)
-                or is_provider_value(key, value, ids, place, buffer.vault)
+                or is_provider_value(node, key, value, ids, place, buffer.vault)
                 # Structural keys are skipped BEFORE the path is extended, so an `id` or a
                 # `model` never becomes a tracked path. They are stable across events, so
                 # probing them would join a value to itself and match on every event.
@@ -1093,6 +1097,7 @@ async def rehydrate_sse_stream(
 
     session_id = getattr(vault, "session_id", "stateless-session")
     attestation = StreamDigestReceipt(session_id=session_id)
+    reply_at = reply_place(path) or ROOT
 
     async def _inner_stream() -> AsyncGenerator[bytes, None]:
         nonlocal watermark_text
@@ -1207,6 +1212,17 @@ async def rehydrate_sse_stream(
             """
             flushed = None
             for key in sorted((k for k in buffers if k[0] == choice_index and not isinstance(k[1], int)), key=str):
+                if key[1] == _TRANSCRIPT:
+                    audio = delta.get("audio")
+                    said = audio.get("transcript") if isinstance(audio, dict) else None
+                    if (audio is None or isinstance(audio, dict)) and (said is None or isinstance(said, str)):
+                        remaining = _flush_window(key)
+                        if remaining:
+                            flushed = buffers[key]
+                            delta["audio"] = audio = audio or {}
+                            audio["transcript"] = (said or "") + remaining
+                            drained.append((choice_position, ("audio", "transcript")))
+                    continue
                 details = key in reasoning_detail_shapes
                 name = "reasoning_details" if details else ("content" if key[1] is None else key[1])
                 if delta.get(name) is not None and not isinstance(delta[name], list if details else str):
@@ -1264,7 +1280,8 @@ async def rehydrate_sse_stream(
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if isinstance(tool_index, str):
-                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": {tool_index: remaining}}]}
+                    held_delta = {"audio": {"transcript": remaining}} if tool_index == _TRANSCRIPT else {tool_index: remaining}
+                    flush_obj = {**chunk_envelope, "choices": [{"index": choice_index, "delta": held_delta}]}
                     yield f"data: {json.dumps(flush_obj).decode('utf-8')}\n\n".encode()
                     continue
                 if tool_index is None and choice_index in completion_choices:
@@ -1474,7 +1491,7 @@ async def rehydrate_sse_stream(
         canary_token = settings.CANARY_TOKEN if settings.ENABLE_CANARY_TRIPWIRE else None
         canary_tail = ""
         canary_len = len(canary_token) if canary_token else 0
-        responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails)
+        responses_events = ResponsesStreamRestorer(vault, max_output_piece_bytes, canary_token, sibling_tails, reply_at)
 
         async def _restore_failed_event(exc: Exception, data: str, received: str) -> str:
             """The line to send for an event the branches below could not handle.
@@ -1756,6 +1773,16 @@ async def rehydrate_sse_stream(
                                                 sibling_buffer = sibling_buffer or reasoning_window
                                             else:
                                                 _sent_past_window((choice_index, reasoning_key), delta.get(reasoning_key))
+                                        # The words of a spoken answer, beside its sound.
+                                        audio = delta.get("audio")
+                                        if isinstance(audio, dict) and isinstance(audio.get("transcript"), str):
+                                            scanned_line = True
+                                            spoken_window = _buffer_for((choice_index, _TRANSCRIPT))
+                                            audio["transcript"] = spoken_window.process_delta_text(audio["transcript"])
+                                            aside.add((id(audio), "transcript"))
+                                            sibling_buffer = sibling_buffer or spoken_window
+                                        elif isinstance(audio, dict):
+                                            _sent_past_window((choice_index, _TRANSCRIPT), audio.get("transcript"))
                                         # reasoning_details entries: each entry's text is its own
                                         # ordered channel. Sealed entries are not touched.
                                         details = delta.get("reasoning_details")
@@ -1835,7 +1862,8 @@ async def rehydrate_sse_stream(
                                                 holder = _container(choices[c_pos]["delta"], field_path)
                                                 aside.add((id(holder), field_path[-1]))
                                             data_obj = _redact_sibling_strings(
-                                                data_obj, sibling_buffer, skip_content=False, tails=sibling_tails, aside=aside
+                                                data_obj, sibling_buffer, skip_content=False, tails=sibling_tails, aside=aside,
+                                                place=reply_at,
                                             )
                                             scanned_line = True
                                             for c_pos, field_path, text in windowed_reasoning:
@@ -2060,7 +2088,7 @@ async def rehydrate_sse_stream(
                                         # With the per-path tails, so a value this shape carries
                                         # across events is caught at the join, not only whole.
                                         swept = _redact_sibling_strings(
-                                            data_obj, sweep_buffer, skip_content=False, tails=sibling_tails
+                                            data_obj, sweep_buffer, skip_content=False, tails=sibling_tails, place=reply_at
                                         )
                                         if swept != data_obj:
                                             line = f"data: {event_json(swept)}"
