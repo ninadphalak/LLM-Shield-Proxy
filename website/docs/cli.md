@@ -74,13 +74,16 @@ reads standard input (up to 20,000 characters). `--json` prints one JSON object 
 ```bash
 llm-shield-proxy agent claude
 llm-shield-proxy agent codex exec "explain this repo"
+llm-shield-proxy agent gemini -p "explain this repo"
 llm-shield-proxy agent --dry-run claude
 ```
 
-Starts the proxy on a free local port, runs Claude Code or Codex CLI through it, and stops the
+Starts the proxy on a free local port, runs Claude Code, Codex CLI or Gemini CLI through it, and stops the
 proxy when the agent exits. Everything after the agent name goes to the agent unchanged. It
-needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex CLI). With no
+needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex CLI,
+`GEMINI_API_KEY` for Gemini CLI). With no
 key set, Claude Code uses [its own claude.ai login](coding-agents.md#with-a-claudeai-login).
+Gemini CLI does not work with a Google login.
 `--dry-run` prints what it would run without starting anything. See
 [Coding agents](coding-agents.md#one-command-for-claude-code-and-codex-cli).
 

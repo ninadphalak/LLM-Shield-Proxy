@@ -52,7 +52,7 @@ If LLM-Shield-Proxy is there already, change that set-up. Do not add a second on
 the provider's can also be a company gateway. Then the gateway is the provider of question 3, with its own
 base URL. If you cannot tell which one it is, ask.
 
-If the person only wants a coding agent (Claude Code or Codex CLI) to go through the proxy, one
+If the person only wants a coding agent (Claude Code, Codex CLI or Gemini CLI) to go through the proxy, one
 command does it, with no server to set up. See [wire-clients.md](references/wire-clients.md).
 
 ## Step 2: ask what is left

@@ -166,18 +166,19 @@ key. An HTTP Request node or another credential needs its own change. More:
 
 ## Coding agents
 
-For Claude Code or Codex CLI on the person's own machine, no set-up is needed. This starts the proxy,
+For Claude Code, Codex CLI or Gemini CLI on the person's own machine, no set-up is needed. This starts the proxy,
 runs the agent through it and stops the proxy at the end:
 
 ```bash
 llm-shield-proxy agent claude
 llm-shield-proxy agent codex
+llm-shield-proxy agent gemini
 ```
 
-It needs `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment. For Claude Code without an API key, set
+It needs `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` in the environment. For Claude Code without an API key, set
 neither `ANTHROPIC_API_KEY` nor `UPSTREAM_API_KEY`: it then uses the person's own claude.ai login
 ([how](https://llmshieldproxy.com/docs/coding-agents#with-a-claudeai-login)). A sign-in with a
-Claude Console account needs `ANTHROPIC_API_KEY`. A ChatGPT login does not work with Codex here. The person starts the command in their own terminal.
+Claude Console account needs `ANTHROPIC_API_KEY`. A ChatGPT login does not work with Codex here, nor a Google login with Gemini CLI. The person starts the command in their own terminal.
 
 For Claude Code with a proxy that already runs, the person sets these two variables:
 

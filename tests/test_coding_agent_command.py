@@ -1,4 +1,4 @@
-"""`llm-shield-proxy agent claude|codex` starts the proxy and runs the agent through it.
+"""`llm-shield-proxy agent claude|codex|gemini` starts the proxy and runs the agent through it.
 
 The plan tests check what each side gets without starting anything. The run tests start
 the real proxy as a subprocess, a stand-in provider in this process, and a small Python
@@ -160,6 +160,49 @@ def test_codex_gets_a_provider_of_its_own_on_the_command_line():
     assert flat[prefix + "http_headers"] == {"X-Session-ID": plan.session_id}
 
 
+def test_gemini_reaches_the_proxy_and_no_saved_sign_in_can_take_it_elsewhere():
+    environ = _environ(GEMINI_API_KEY=PROVIDER_KEY, GOOGLE_API_KEY="g", GOOGLE_GENAI_USE_GCA="true",
+                       GOOGLE_VERTEX_BASE_URL="https://vertex.example", SANDBOX_ENV="MINE=1")
+    plan = build_plan("gemini", ["-p", "hi"], environ, port=4321, encryption_key=KEY)
+
+    assert plan.upstream == plan.proxy_env["UPSTREAM_BASE_URL"] == "https://generativelanguage.googleapis.com"
+    assert plan.proxy_env["GEMINI_API_KEY"] == PROVIDER_KEY and PROVIDER_KEY not in json.dumps(plan.agent_env)
+    assert plan.agent_argv == ["gemini", "-p", "hi"]
+    env = plan.agent_env
+    assert env["GOOGLE_GEMINI_BASE_URL"] == "http://127.0.0.1:4321"
+    assert env["GEMINI_API_KEY"] == plan.client_key
+    assert env["GEMINI_CLI_CUSTOM_HEADERS"] == f"X-Session-ID: {plan.session_id}"
+    assert not set(coding_agent.GEMINI_PROVIDER_SWITCHES) & set(env)
+    assert [n.split()[0] for n in plan.notes] == ["GOOGLE_API_KEY", "GOOGLE_GENAI_USE_GCA"]
+
+    # The API key is forced, and each address of another sign-in is one that does not exist.
+    closed = coding_agent.GEMINI_CLOSED_ADDRESS
+    forced = {"GEMINI_CLI_AUTH_OVERRIDE": "gemini-api-key", "CODE_ASSIST_ENDPOINT": closed, "GOOGLE_VERTEX_BASE_URL": closed}
+    assert closed.endswith(".invalid")
+    assert {name: env[name] for name in forced} == forced
+    assert env["SANDBOX_ENV"].split(",") == ["MINE=1", *(f"{name}={value}" for name, value in forced.items())]
+
+
+def test_gemini_without_a_key_is_refused_before_anything_starts(tmp_path, monkeypatch, capsys):
+    for name in PROXY_SECRETS:
+        monkeypatch.delenv(name, raising=False)
+    key_file = tmp_path / "key"
+    assert coding_agent.agent_main(["--key-file", str(key_file), "gemini"]) == coding_agent.EXIT_COULD_NOT_RUN
+    err = capsys.readouterr().err
+    assert "Set GEMINI_API_KEY" in err and "does not use a Google login" in err
+    assert not key_file.exists()
+
+
+def test_the_gemini_dry_run_shows_no_whole_key(monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", PROVIDER_KEY)
+    assert coding_agent.agent_main(["--dry-run", "gemini"]) == 0
+    out = capsys.readouterr().out
+    line = next(line for line in out.splitlines() if line.startswith("Gemini CLI environment: "))
+    env = json.loads(line.split(": ", 1)[1])
+    assert env["GOOGLE_GEMINI_BASE_URL"].startswith("http://127.0.0.1:")
+    assert env["GEMINI_API_KEY"] == "sk-shield-agent-..." and PROVIDER_KEY not in out
+
+
 def test_another_upstream_needs_upstream_api_key():
     environ = _environ(ANTHROPIC_API_KEY=PROVIDER_KEY)
     with pytest.raises(LaunchError, match="UPSTREAM_API_KEY"):
@@ -243,7 +286,7 @@ _CREDENTIALS_AND_THEIR_PATHS = {
 }
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("agent", ["claude", "codex", "gemini"])
 def test_the_agent_gets_no_proxy_setting_and_the_proxy_keeps_them(agent):
     environ = _environ(**_CREDENTIALS_AND_THEIR_PATHS)
     plan = build_plan(agent, [], environ, port=1234, encryption_key=KEY)
@@ -381,7 +424,14 @@ class _Provider:
                             "content": [{"type": "output_text", "text": "ok", "annotations": []}]}],
             })
 
+        async def gemini(request: Request) -> Any:
+            assert request.headers["x-goog-api-key"] == PROVIDER_KEY
+            self.bodies.append((await request.body()).decode())
+            content = {"role": "model", "parts": [{"text": "ok"}]}
+            return JSONResponse({"candidates": [{"index": 0, "content": content, "finishReason": "STOP"}]})
+
         return Starlette(routes=[
+            Route("/v1beta/models/m:generateContent", gemini, methods=["POST"]),
             Route("/v1/messages", messages, methods=["POST"]),
             Route("/v1/responses", responses, methods=["POST"]),
         ])
@@ -423,6 +473,11 @@ if "--settings" in args:
     session = settings["env"]["ANTHROPIC_CUSTOM_HEADERS"].split(": ", 1)[1]
     url, body = base + "/v1/messages", {{"model": "m", "max_tokens": 5,
         "messages": [{{"role": "user", "content": "mail {email} key {aws}"}}]}}
+elif "GOOGLE_GEMINI_BASE_URL" in os.environ:
+    base, token = os.environ["GOOGLE_GEMINI_BASE_URL"], os.environ["GEMINI_API_KEY"]
+    session = os.environ["GEMINI_CLI_CUSTOM_HEADERS"].split(": ", 1)[1]
+    url, body = base + "/v1beta/models/m:generateContent", {{
+        "contents": [{{"role": "user", "parts": [{{"text": "mail {email} key {aws}"}}]}}]}}
 else:
     flat = {{}}
     for i, arg in enumerate(args):
@@ -444,7 +499,8 @@ if os.environ.get("WAIT_FOR_SIGINT"):
     report["sigint"] = True
 
 request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={{
-    "Authorization": "Bearer " + token, "Content-Type": "application/json", "X-Session-ID": session}})
+    **({{"x-goog-api-key": token}} if "v1beta" in url else {{"Authorization": "Bearer " + token}}),
+    "Content-Type": "application/json", "X-Session-ID": session}})
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
 with opener.open(request, timeout=30) as response:
     report["reply"] = json.loads(response.read())
@@ -478,7 +534,7 @@ def _prepare(monkeypatch, tmp_path: Path, provider: _Provider) -> None:
 
 
 @posix_only
-@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("agent", ["claude", "codex", "gemini"])
 def test_the_agent_runs_through_the_proxy_and_the_proxy_stops_after(agent, tmp_path, monkeypatch):
     with _Provider() as provider:
         _prepare(monkeypatch, tmp_path, provider)
@@ -494,7 +550,7 @@ def test_the_agent_runs_through_the_proxy_and_the_proxy_stops_after(agent, tmp_p
         assert report["url"].startswith(f"http://127.0.0.1:{port}/")
         assert report["args"][-2:] == ["--extra", "arg"]
         for name in PROXY_SECRETS:
-            if agent == "claude" and name == "ANTHROPIC_AUTH_TOKEN":
+            if (agent, name) in {("claude", "ANTHROPIC_AUTH_TOKEN"), ("gemini", "GEMINI_API_KEY")}:
                 continue
             assert name not in report["env_names"], name
 
