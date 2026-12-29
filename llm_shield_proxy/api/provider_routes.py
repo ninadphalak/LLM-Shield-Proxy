@@ -106,8 +106,10 @@ class Route(NamedTuple):
 
     @property
     def to_anthropic(self) -> bool:
-        """The request goes to Anthropic's own API: its path says so, or the address of the named entry."""
-        return self.provider == ANTHROPIC or bool(self.named and is_anthropic_host(urlsplit(self.address).hostname))
+        """The request goes to Anthropic's own API: its path says so, or the address the operator set
+        (UPSTREAM_BASE_URL or a named entry). An address the client chose is not one."""
+        by_address = bool(self.named) or self.rule == OPERATOR_ADDRESS
+        return self.provider == ANTHROPIC or (by_address and is_anthropic_host(urlsplit(self.address).hostname))
 
     def key(self) -> Optional[str]:
         """The key of the provider the path named. Read after the role of the caller is known."""
