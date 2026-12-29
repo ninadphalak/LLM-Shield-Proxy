@@ -25,6 +25,7 @@ except Aider, which stays at a fixed version.
 | [OpenAI and Anthropic SDKs](coding-agents.md#openai-and-anthropic-sdks) | `base_url` | Tested with the real client in CI (Python) |
 | [Vercel AI SDK](guides/vercel-ai-sdk.md) | `baseURL` of the provider | Tested with the real client in CI |
 | [LangChain and LlamaIndex](openwebui-langchain-recipe.md) | `base_url`, `api_base` | Tested with the real client in CI (Python) |
+| [Haystack](guides/haystack.md) | `api_base_url` of `OpenAIChatGenerator` | Tested with the real client in CI |
 | [OpenRouter](guides/openrouter.md) | `UPSTREAM_BASE_URL` of the proxy | Tested with a stand-in for the other side |
 | [Codex CLI](coding-agents.md#one-command-for-claude-code-and-codex-cli) | `llm-shield-proxy agent codex` | Tested with a stand-in for the other side. The real CLI, 0.178.0, was run once by hand |
 | [Gemini CLI](coding-agents.md#gemini-cli) | `llm-shield-proxy agent gemini`, with an API key (1.16.0 or later) | Tested with the real client in CI |

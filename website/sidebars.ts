@@ -50,6 +50,7 @@ const sidebars: SidebarsConfig = {
         'guides/openrouter',
         'guides/routers-and-aggregators',
         'guides/vercel-ai-sdk',
+        'guides/haystack',
         'pluggable-rbac-engine',
         'migration-from-presidio',
         'coming-from-llm-guard',
