@@ -186,6 +186,12 @@ In the **OpenAI** credential, **Base URL** is the proxy's address with `/v1` and
 key. An HTTP Request node or another credential needs its own change. More:
 [n8n](https://llmshieldproxy.com/docs/guides/n8n).
 
+## Dify
+
+The person installs the LLM-Shield-Proxy model plug-in and adds a model with the proxy's address, without
+`/v1`, and the client key. Knowledge-base embeddings and other providers' models in Dify do not go through
+the proxy. More: [Dify](https://llmshieldproxy.com/docs/guides/dify).
+
 ## Coding agents
 
 For Claude Code, Codex CLI or Gemini CLI on the person's own machine, no set-up is needed. This starts the proxy,

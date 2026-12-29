@@ -40,7 +40,7 @@ Read the project before you ask anything. Find:
 
 | What | Where to look |
 | :--- | :--- |
-| What calls the model | Dependencies and imports: OpenAI SDK, Anthropic SDK, LangChain, LlamaIndex, Haystack, Vercel AI SDK. Services: LiteLLM, Open WebUI, n8n. Or plain HTTP to a provider's URL. |
+| What calls the model | Dependencies and imports: OpenAI SDK, Anthropic SDK, LangChain, LlamaIndex, Haystack, Vercel AI SDK. Services: LiteLLM, Open WebUI, n8n, Dify. Or plain HTTP to a provider's URL. |
 | Which provider | Base URLs, model names, and the names of key variables. |
 | Every place that calls it | Search for provider host names, client constructors and base URL settings. One missed place goes past the proxy. |
 | How the project runs | A local process, a `Dockerfile`, a Compose file, Kubernetes manifests or a Helm chart. |

@@ -18,6 +18,7 @@ except Aider, which stays at a fixed version.
 | [LiteLLM](features/litellm-integration.md) | Built-in guardrail, LiteLLM 1.106.0 or later | Tested with the real client in CI |
 | [Open WebUI](guides/open-webui.md) | One compose file, or the connection's URL | Tested with the real client in CI |
 | [n8n](guides/n8n.md) | The Base URL of its OpenAI credential | Tested with the real client in CI |
+| [Dify](guides/dify.md) | A model plug-in, or the OpenAI-API-compatible provider's URL | Not yet run against the real thing in CI. The plug-in was run once by hand with Dify 1.21.1 |
 | [Claude Code](coding-agents.md#claude-code) | `ANTHROPIC_BASE_URL` | Tested with the real client in CI |
 | [Continue](coding-agents.md#continue) | `apiBase` in `config.yaml` | CLI: Tested with the real client in CI. Editor extension: Not yet run against the real thing |
 | [Cline](coding-agents.md#cline) | `cline auth` with a base URL | CLI: Tested with the real client in CI. Editor extension: Not yet run against the real thing |
