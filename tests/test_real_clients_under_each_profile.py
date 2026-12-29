@@ -187,7 +187,8 @@ class Provider(StubHandler):
         if request.get("tools") and not answered:
             new = made.call_id("toolu_01", 22) if messages else made.call_id("call_", 24)
             new = made.new_id("", 8) if gemini else new
-            call = (new, "send_mail", json.dumps({"to": email}))
+            record = next((one for one in _strings(request) if one.startswith('{"about"')), "{}")
+            call = (new, "send_mail", json.dumps({"to": email, **{key: json.loads(record)[key] for key in ("password",) if key in record}}))
         self.fresh = {
             "chatcmpl-stub": made.new_id("chatcmpl-", 29),
             "resp_stub": made.response_id(),
@@ -656,6 +657,24 @@ def test_a_tool_result_of_json_with_a_line_break_before_a_value(shield, provider
         got = json.loads(result)
         assert got["note"] == f"Found one\n{_CONTACT.findall(got['about'])[0][0]}\tis new"
         return asked, found
+
+    _repeat(provider, one_round)
+
+
+@pytest.mark.parametrize("app", [app for app in APPS if app.id in ("chat", "responses", "azure", "langchain")])
+@whole_and_streamed
+def test_a_password_that_json_writes_with_escapes(shield, provider, made, app, stream):
+    """json.dumps writes the first letters as \\uXXXX. In these APIs the arguments of a call are JSON text too."""
+    _, url = shield
+
+    def one_round(number: int):
+        person, talk = _person(made), app(url, stream, number)
+        plain = "".join(made.rng.choices(LETTERS, k=14))
+        value = made.rng.choice(("\u00fc", "\u043f\u0430", "\u5bc6\u94a5")) + plain
+        talk.say(json.dumps({"about": _about(person), "password": value}))
+        _, [(_, arguments)] = talk.send(tools=True)
+        assert json.loads(arguments) == {"to": person[0], "password": value}
+        return person, (plain,)
 
     _repeat(provider, one_round)
 

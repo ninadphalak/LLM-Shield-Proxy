@@ -20,6 +20,7 @@ from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
+from llm_shield_proxy.engines.json_text import JsonPlace
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, hold_with_whole_escape, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.tracing import tracer
@@ -212,16 +213,43 @@ def _json_string_body(value: str) -> str:
 class _JsonStringVaultView:
     """A vault whose restored values are escaped for a JSON string context."""
 
-    # Bound as class attributes so `type(vault).rehydrate is Vault.rehydrate` still
+    # Bound as a class attribute so `type(vault).rehydrate is Vault.rehydrate` still
     # holds and a stream restores with this view's escaped values.
     rehydrate = Vault.rehydrate
-    restore_prefix = Vault.restore_prefix
 
     def __init__(self, vault: Any, json_text: bool = True) -> None:
         self._vault = vault
         self.json_text = json_text
         self._escaped: Dict[str, str] = {}
         self._escaped_from = -1
+        # Where a stream stands before the next text it restores. None: at the start of a text.
+        self.begins_at: Optional[JsonPlace] = None
+        # Where the text being restored stands, read up to `_read_to`.
+        self._place = JsonPlace()
+        self._read_to = 0
+
+    def restore_prefix(
+        self,
+        text: str,
+        retention_length: int = 0,
+        max_output_bytes: Optional[int] = None,
+        preceding: str = "",
+        more: bool = False,
+        in_urls: bool = False,
+    ) -> Tuple[str, int]:
+        self._place, self._read_to = copy.copy(self.begins_at) or JsonPlace(), len(preceding)
+        self.begins_at = None
+        return Vault.restore_prefix(self, text, retention_length, max_output_bytes, preceding, more, in_urls)  # type: ignore[arg-type]
+
+    def _value_at(self, text: str, pos: int, token: str, tokens: Dict[str, str]) -> str:
+        """A value that is held as JSON text writes it goes back as it is. Inside a quotation in the
+        JSON string it is escaped once more, as every other value: that text can be JSON too."""
+        value = self._vault.token_to_original[token]
+        if value not in self._vault.json_written:
+            return tokens[token]
+        self._place.read(text[self._read_to : pos])
+        self._read_to = pos
+        return tokens[token] if self._place.is_quoted else value
 
     def __getattr__(self, name: str) -> Any:
         # Everything else -- the lock, session id, max_token_length -- is the real vault's.
@@ -819,6 +847,8 @@ class SSERehydrationBuffer:
         # A stand-in at the start of the buffer is read with what came before it, as in a whole
         # reply.
         self._sent_end: str = ""
+        # In JSON text: the place that the sent text ends at.
+        self._place = JsonPlace() if isinstance(vault, _JsonStringVaultView) else None
         self.lexer: StreamingJSONLexer = StreamingJSONLexer()
         self.max_output_bytes = max_output_bytes
         # The canary token, when the tripwire is on. A model streams it in pieces, one
@@ -884,6 +914,8 @@ class SSERehydrationBuffer:
         longer what stands before its next text, which is read as the start of a text. A URL that
         is not complete stays open, and so does `past_url`, one that the other text left open."""
         self._sent_end = after_a_gap(self._sent_end, getattr(self.vault, "json_text", False)) or past_url
+        if self._place is not None:
+            self._place.forget()
         if self._scan is not None:
             self._scan.forget_sent()
 
@@ -905,6 +937,8 @@ class SSERehydrationBuffer:
 
     def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
         """Restores the buffer up to the hold and keeps the rest, as it came."""
+        if isinstance(self.vault, _JsonStringVaultView):
+            self.vault.begins_at = self._place
         restored, consumed = self.vault.restore_prefix(
             self.content_buffer,
             retention_length=retention_length,
@@ -912,6 +946,8 @@ class SSERehydrationBuffer:
             preceding=self._sent_end,
             more=not is_final,
         )
+        if self._place is not None:
+            self._place.read(self.content_buffer[:consumed])
         # A vault without a token map (STATELESS_CRYPTO) has no image check of its own.
         if tokens := getattr(self.vault, "token_to_original", None):
             restored = self._hold_unfinished_image(restored, is_final)

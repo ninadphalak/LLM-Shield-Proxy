@@ -394,6 +394,29 @@ def test_a_copy_that_passes_the_limit_is_seen_as_large(value, count):
     assert previous_turns._is_large(vault) or len(copy) <= previous_turns._INLINE_BYTES
 
 
+_BACKSLASH = chr(92)
+_KEY_FILE = (("A" * 64 + _BACKSLASH + "n") * 30)[:-2]  # as JSON writes the lines of a key
+
+
+@pytest.mark.parametrize("value", ["\x01" * 500, _BACKSLASH * 4000, _KEY_FILE, _BACKSLASH + "u00fcber"], ids=["control", "backslashes", "key", "word"])
+@pytest.mark.parametrize("count", [1, 8, 30])
+def test_the_estimate_is_never_below_a_copy_with_values_as_json_writes_them(monkeypatch, value, count):
+    vault, values = Vault(), [f"{value}{number}" for number in range(count)]
+    for one in values:
+        vault.get_or_create_token(one, "PASSWORD")
+        vault.known_values.add(one, "PASSWORD")
+    vault.note_json_written(values)
+    monkeypatch.setattr(previous_turns, "_INLINE_BYTES", len(previous_turns._copy_of(vault, True)) - 1)
+    assert previous_turns._is_large(vault)
+
+
+def test_how_values_were_written_counts_for_the_size_by_itself():
+    vault = Vault()
+    vault.note_json_written([f"{_KEY_FILE}{number}" for number in range(40)])
+    assert len(previous_turns._copy_of(vault, True)) > previous_turns._INLINE_BYTES
+    assert previous_turns._is_large(vault)
+
+
 def test_a_value_known_by_its_label_and_a_sent_url_are_copied(talk):
     talk(f"password: kX9-blue7Q and https://files.example.com/u/{ADA}/list")
     text, _ = talk("I typed kX9-blue7Q", "resp_1")

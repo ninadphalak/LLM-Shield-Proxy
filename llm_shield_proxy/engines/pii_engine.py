@@ -41,7 +41,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
-from llm_shield_proxy.engines.json_text import keep_escapes, keep_json
+from llm_shield_proxy.engines.json_text import keep_escapes, keep_json, written_in_json
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
@@ -2241,6 +2241,13 @@ def _with_tokens(text: str, spans: List[_Span], tokens: List[str]) -> str:
         cursor = end
     pieces.append(text[cursor:])
     return "".join(pieces)
+
+
+def _note_json_written(text: str, spans: List[_Span], vault: Any, restorable: bool) -> None:
+    """Tells `vault` which values of `spans` it holds as JSON text writes them, escapes included."""
+    if restorable and "\\" in text and isinstance(vault, Vault):
+        if values := written_in_json(text, [span[3] for span in spans]):
+            vault.note_json_written(values)
 
 
 def _request_text(text: str, spans: List[_Span], tokens: List[str], vault: Any, restorable: bool) -> str:
@@ -4601,6 +4608,7 @@ class PIIEngine:
         # took tens of seconds.
         tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
         tokens.reverse()
+        _note_json_written(working_text, spans, vault, restorable)
         if not spans:
             sent = _as_written(text, working_text)
         elif metered:
@@ -4636,6 +4644,7 @@ class PIIEngine:
             minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}
             mint = _token_minter(vault, text.restorable)
             tokens = [minted.get(span[:2]) or mint(span[3], span[2]) for span in spans]
+            _note_json_written(text.working, spans, vault, text.restorable)
             rebuilt[id(text.sent)] = _request_text(text.working, spans, tokens, vault, text.restorable)
         # Found by the string object itself, so an equal string at a place no text is read from stays.
         holder = [body]

@@ -316,7 +316,9 @@ a text is found as in any text, for example by the name of its field (`{"custome
 text stays valid JSON: a made-up number is written as a number, and any other stand-in as a JSON string
 (`{"customer_id": "[PHONE_1]"}`). A line break or a tab before a value stays as it was sent, and
 only the value is replaced. This holds for the texts of the [guard API](../litellm-integration.md) too. When a
-tag in a tool call of the model is restored, the value is a JSON string there too.
+tag in a tool call of the model is restored, the value is a JSON string there too. When the
+text writes a value with JSON escapes (`"\u00fcber"` for `"über"`, or `\/` for `/`), the arguments of a tool
+call and a reply that is JSON get the value itself back.
 
 In a request body, a number is left as sent only at the places the request format of the route defines. The
 format comes from the path the client called, never from the body. The places of one format apply on that

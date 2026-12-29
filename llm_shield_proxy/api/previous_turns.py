@@ -176,6 +176,8 @@ def _is_large(vault: Vault) -> bool:
         if 128 * len(values) > _INLINE_BYTES:
             return True
         total += sum(128 + 24 * (len(value) + len(token)) for value, token in values.items())
+    # Each once more, in quotes and with a comma, in the list of those held as JSON writes them.
+    total += sum(3 + 6 * len(value) for value in vault.json_written)
     return total > _INLINE_BYTES
 
 

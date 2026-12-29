@@ -863,6 +863,8 @@ class Vault:
         self.own_urls = OwnUrls()
         # The type of each value, by its stand-in, for the marker a URL shows.
         self._token_types: Dict[str, str] = {}
+        # The values that came from JSON text and are kept as written there, escapes included.
+        self.json_written: set[str] = set()
 
     def _synthetic_seed(self, original_val: str, entity_type: str) -> int:
         """The seed for this value's stand-in, under a secret.
@@ -1119,6 +1121,18 @@ class Vault:
     def save_known(self, values: Dict[str, str], state: Tuple[Any, ...]) -> None:
         """Called after each request with the known values. A vault in this process keeps them itself."""
 
+    def note_json_written(self, values: list[str]) -> None:
+        """`values`, already in this vault, are held as JSON text writes them."""
+        with self._lock:
+            new = set(values) - self.json_written
+            self.json_written = self.json_written | new
+        if new:
+            self._store_json_written(sorted(new))
+            self._saved()
+
+    def _store_json_written(self, new: list[str]) -> None:
+        """Nothing to store: `dump_state` holds them."""
+
     def dump_state(self) -> Dict[str, Any]:
         """The vault's mappings as JSON-serialisable data, for a persistent store."""
         with self._lock:
@@ -1129,6 +1143,7 @@ class Vault:
                 "type_counters": dict(self.type_counters),
                 "token_types": dict(self._token_types),
                 "max_token_length": self.max_token_length,
+                "json_written": sorted(self.json_written),
             }
 
     def load_state(self, state: Dict[str, Any]) -> None:
@@ -1142,6 +1157,7 @@ class Vault:
             self._token_types = state.get("token_types", {})
             self.max_token_length = state.get("max_token_length", 0)
             self.stored_known = state.get("stored_known", {})
+            self.json_written = set(state.get("json_written", ()))
 
     def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
         """The caller sent URLs not remembered before. For a store that shares vaults."""
@@ -1361,7 +1377,7 @@ class Vault:
             if urls is None:
                 urls = ReplyUrls(text, self.json_text)
             token = text[pos:match_end]
-            original = tokens[token]
+            original = self._value_at(text, pos, token, tokens)
             if not in_urls and (url := urls.around(pos)):
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
                 host = address_is_host(text, url, (pos, match_end), original)
@@ -1402,6 +1418,10 @@ class Vault:
         end = max(stop, last)
         pieces.append(text[last:end])
         return "".join(pieces), end - skipped
+
+    def _value_at(self, _text: str, _pos: int, token: str, tokens: Dict[str, str]) -> str:
+        """What to write for the stand-in at `pos`. A view of the vault can go by the place."""
+        return tokens[token]
 
     def _holds_a_value(self, address: str) -> bool:
         """Whether `address` contains a value of four characters or more, or the stand-in of one.
@@ -1748,6 +1768,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
     """
     claimed: Dict[str, Tuple[str, str]] = {}
     stored_known: Dict[str, str] = {}
+    json_written: list[str] = []
     token_types: Dict[str, str] = {}
     minted: Dict[str, int] = {}
     numbering: Dict[str, int] = {}
@@ -1766,6 +1787,8 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
                     minted[parts[1]] = minted.get(parts[1], 0) + 1
             elif prefix == "k" and rest:
                 stored_known[rest] = value
+            elif prefix == "j" and rest:
+                json_written.append(rest)
             elif prefix == "c":
                 try:
                     numbering[rest] = int(value)
@@ -1824,6 +1847,7 @@ def _parse_redis_vault(fields: Any, legacy_raw: Any) -> Tuple[Dict[str, Any], se
         "token_types": token_types,
         "max_token_length": max((len(t) for t in token_to_original), default=0),
         "stored_known": stored_known,
+        "json_written": json_written,
     }
     seed = {t: c for t, c in legacy_counters.items() if c > numbering.get(t, 0)}
     # One-way tokens are taken too, and a second token for a value stays taken.
@@ -1906,6 +1930,16 @@ class RedisVault(Vault):
         except Exception as exc:  # noqa: BLE001
             # Without them a later reply shows a placeholder in these URLs. Type name only.
             logger.warning("The URLs of a request were not stored (%s)", type(exc).__name__)
+
+    def _store_json_written(self, new: list[str]) -> None:
+        try:
+            with self._client.pipeline(transaction=False) as pipe:
+                pipe.hset(self._redis_key, mapping={"j:" + value: "1" for value in new})
+                pipe.expire(self._redis_key, self._ttl)
+                pipe.execute()
+        except Exception as exc:  # noqa: BLE001
+            # Without it a later request restores these values with their escapes escaped again.
+            logger.warning("How the values of a request were written was not stored (%s)", type(exc).__name__)
 
     def _claim(self, token: str, claim: str) -> Optional[str]:
         """Claims `token` for `claim` ("<r|w>:<type>:<value>").

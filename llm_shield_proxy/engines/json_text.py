@@ -7,7 +7,7 @@ import copy
 import json
 import re
 import unicodedata
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 Span = Tuple[int, int, str, str]
 
@@ -21,10 +21,14 @@ _REST_OF_STRING = re.compile(r'(?s)[^"\\]*(?:\\.[^"\\]*)*')
 _WORD = re.compile(r'[^\s{}\[\],:"]*')
 _NUMBER_SO_FAR = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]*)?)?")
 _MAX_DEPTH = 1000
+# An edit tool looks for these arguments in a file, or writes them there: they are text of the file, escapes included.
+FILE_TEXT_KEYS = tuple(f'"{side}{name}"' for side in ("old", "new") for name in ("_string", "_str", "_text", "Text"))
+_PLACE_END = 40  # characters that JsonPlace keeps: such a key, its colon and the quote after it
 # An escape that the detector can take into the start of a value (pii_engine._ESCAPE_BODY).
 _ESCAPE = re.compile(r"\\(?:[bfnrt]|u([0-9A-Fa-f]{4}))")
 # What comes after a number in JSON, or the end of what is known. "[4155550132](tel:" is a link.
 _AFTER_NUMBER = re.compile(r"\s*(?:[,}]|\]\s*(?:[,\]}]|\Z)|\Z)")
+_BACKSLASHES_OR_QUOTE = re.compile(r'\\+|"')
 
 
 def _is_json(text: str) -> bool:
@@ -37,6 +41,58 @@ def _is_json(text: str) -> bool:
     except (ValueError, RecursionError):
         return False
     return True
+
+
+def written_in_json(text: str, values: List[str]) -> List[str]:
+    """Those of `values`, taken from `text` as it is written, that hold a JSON escape: `text` is a
+    JSON object or array, and the value reads as (part of) a JSON string."""
+    values = [value for value in values if "\\" in value]
+    return [value for value in values if _is_json(f'["{value}"]')] if values and _is_json(text) else []
+
+
+class JsonPlace:
+    """Where in JSON text a reader stands, read piece by piece: whether a value that goes there is
+    inside a quotation of its own, as in the text of a JSON file that a tool call writes:
+    {"content": "{\\"password\\": \\"<here>\\"}"}."""
+
+    __slots__ = ("_quoted", "_run", "_end", "_file_text")
+
+    def __init__(self) -> None:
+        self._quoted: Optional[bool] = False  # None: not known until the next string starts or ends
+        self._run = 0  # the backslashes at the end of what was read
+        self._end = ""
+        self._file_text = False  # in a string under one of FILE_TEXT_KEYS
+
+    def forget(self) -> None:
+        """Text that was not read here came in between."""
+        self._quoted, self._run, self._end = None, 0, ""
+
+    def read(self, text: str) -> None:
+        end = 0
+        for found in _BACKSLASHES_OR_QUOTE.finditer(text):
+            if found.start() > end:
+                self._run = 0
+            end = found.end()
+            if found[0] != '"':
+                self._run += end - found.start()
+                continue
+            if self._run % 2 == 0:
+                self._quoted = False  # the quote of a JSON string itself
+                at = found.start()
+                before = ((self._end if at < _PLACE_END else "") + text[max(0, at - _PLACE_END) : at]).rstrip()
+                self._file_text = before.endswith(":") and before[:-1].rstrip().endswith(FILE_TEXT_KEYS)
+            elif self._run % 4 == 1 and self._quoted is not None:
+                self._quoted = not self._quoted
+            self._run = 0
+        if end < len(text):
+            self._run = 0
+        self._end = (self._end + text[-_PLACE_END:])[-_PLACE_END:]
+
+    @property
+    def is_quoted(self) -> bool:
+        """Also after a sign that files of other kinds put before a value: KEY='<here>', KEY=<here>.
+        And in a string that is the text of a file (FILE_TEXT_KEYS)."""
+        return self._quoted is not False or self._file_text or self._end.endswith(("'", "`", "="))
 
 
 def _past_escapes(text: str, start: int, end: int) -> int:
