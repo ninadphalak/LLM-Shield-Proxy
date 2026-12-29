@@ -145,6 +145,65 @@ def test_a_named_provider_gets_its_own_key_or_none(name, caller, address, provid
     assert "callers-" not in str(request.headers.raw) and request.headers["x-team"] == "blue"
 
 
+OWN_VERSION = "2024-01-01"
+TOOL_CHAT = {**CHAT, "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]}
+
+
+@pytest.mark.parametrize("sent_version", [None, OWN_VERSION], ids=["", "the caller's own version"])
+@pytest.mark.parametrize("entry", ["team-claude", "keyless-claude"])
+@pytest.mark.parametrize(
+    "method, path, body",
+    [
+        ("GET", "/v1/models", None),
+        ("DELETE", "/v1/messages/batches/b_1", None),
+        ("POST", "/v1/messages", CHAT),
+        ("POST", "/v1/messages", {**CHAT, "stream": True}),
+        ("POST", "/v1/messages", {**CHAT, "model": "a-name-without-the-word"}),
+        ("POST", "/v1/messages/count_tokens", CHAT),
+    ],
+)
+def test_an_entry_at_anthropic_gets_what_anthropic_requires(method, path, body, entry, sent_version, provider, monkeypatch):
+    monkeypatch.setattr(settings, "EXTRA_PROVIDERS", settings.EXTRA_PROVIDERS + ",keyless-claude=https://api.anthropic.com")
+    headers = {"anthropic-version": sent_version} if sent_version else {}
+    assert _send(method, f"/{entry}{path}", body, **headers).status_code == 200
+    key = {"x-api-key": EXTRA_KEYS["TEAM_KEY"]} if entry == "team-claude" else {}
+    assert _sent(provider) == [(f"https://api.anthropic.com{path}", key)]
+    assert provider.get_requests()[0].headers["anthropic-version"] == (sent_version or settings.ANTHROPIC_API_VERSION)
+
+
+GEMINI = {"contents": [{"parts": [{"text": f"mail {EMAIL}"}]}]}
+SAME_AS_THE_ADDRESS = {
+    "messages": ("https://api.anthropic.com", "/v1/messages", CHAT),
+    "messages stream": ("https://api.anthropic.com", "/v1/messages", {**CHAT, "stream": True}),
+    "openai chat with a claude model": ("https://api.anthropic.com", "/v1/chat/completions", TOOL_CHAT),
+    "gemini": ("https://generativelanguage.googleapis.com", "/v1beta/models/m:generateContent", GEMINI),
+    "gemini v1": ("https://generativelanguage.googleapis.com", "/v1/models/m:generateContent", GEMINI),
+    "gemini stream": ("https://generativelanguage.googleapis.com", "/v1beta/models/m:streamGenerateContent?alt=sse", GEMINI),
+    "gemini models": ("https://generativelanguage.googleapis.com", "/v1beta/models", None),
+    "gemini in the openai format": ("https://generativelanguage.googleapis.com/v1beta/openai", "/v1/chat/completions", CHAT),
+}
+
+
+@pytest.mark.parametrize("name", SAME_AS_THE_ADDRESS)
+def test_an_entry_gets_what_the_same_address_gets_as_upstream_base_url(name, provider, monkeypatch):
+    address, path, body = SAME_AS_THE_ADDRESS[name]
+    for setting in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setattr(settings, setting, None)
+    monkeypatch.setattr(settings, "UPSTREAM_API_KEY", EXTRA_KEYS["TEAM_KEY"])
+    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", address)
+    monkeypatch.setattr(settings, "EXTRA_PROVIDERS", f"own={address} TEAM_KEY")
+    replies = [_send("POST" if body else "GET", prefix + path, body, X_Session_ID="one") for prefix in ("", "/own")]
+    assert [reply.status_code for reply in replies] == [200, 200] and replies[0].text == replies[1].text
+    plain, named = provider.get_requests()
+    assert _sent(provider)[0] == _sent(provider)[1] and len(_sent(provider)[0][1]) == 1
+    assert plain.content == named.content and plain.headers.get("anthropic-version") == named.headers.get("anthropic-version")
+    if name == "openai chat with a claude model":
+        assert named.url.path == "/v1/messages" and b"input_schema" in named.content
+    if "gemini" in name:
+        expected = "authorization" if name.endswith("format") else "x-goog-api-key"
+        assert expected in named.headers and "anthropic-version" not in named.headers
+
+
 def test_a_named_provider_on_the_operators_own_bedrock_host_is_not_signed_for(provider, monkeypatch):
     async def sign(request):
         raise AssertionError("signed")

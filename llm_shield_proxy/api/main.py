@@ -2296,7 +2296,7 @@ async def _proxy_catch_all_internal(
         )
         put_provider_key(headers, injected or settings.UPSTREAM_API_KEY, key_header)
 
-    if route.provider == provider_routes.ANTHROPIC:
+    if route.to_anthropic:
         # On every method and path: a model list or a batch read needs both headers too.
         _prepare_native_anthropic_headers(headers, "anthropic", keep_bearer=login_in_use)
 
@@ -2548,7 +2548,7 @@ async def _proxy_catch_all_internal(
 
                     # target_provider is refined with payload
                     target_provider = resolve_provider(dict(request.headers), redacted_payload, upstream_host)
-                    if route.named and not route.key_header and not request.headers.get("x-shield-provider"):
+                    if route.named and not route.to_anthropic and not request.headers.get("x-shield-provider"):
                         target_provider = "openai"  # DEFAULT_UPSTREAM_PROVIDER is about UPSTREAM_BASE_URL
                     converted_to_anthropic = uses_anthropic_adapter(target_provider, path)
 

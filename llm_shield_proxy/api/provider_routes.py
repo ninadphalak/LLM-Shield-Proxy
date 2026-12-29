@@ -104,6 +104,11 @@ class Route(NamedTuple):
         """The prefix of the path the client called: the entry's name, or ""."""
         return self.named.name if self.named else ""
 
+    @property
+    def to_anthropic(self) -> bool:
+        """The request goes to Anthropic's own API: its path says so, or the address of the named entry."""
+        return self.provider == ANTHROPIC or bool(self.named and is_anthropic_host(urlsplit(self.address).hostname))
+
     def key(self) -> Optional[str]:
         """The key of the provider the path named. Read after the role of the caller is known."""
         if self.named:
@@ -203,8 +208,8 @@ def _named_route(entry: extra_providers.ExtraProvider, headers: Mapping[str, str
                     f"{header}, or call the path without /{entry.name}.",
                     name=entry.name, code="address_is_fixed",
                 )  # fmt: skip
-    header = "x-api-key" if is_anthropic_host(urlsplit(entry.address).hostname) else ""
-    return Route(rule, entry.address, key_header=header, failover=False, recorded=True, named=entry)
+    route = Route(rule, entry.address, failover=False, recorded=True, named=entry)
+    return route._replace(key_header="x-api-key") if route.to_anthropic else route
 
 
 def claims(path: str, headers: Container[str]) -> List[str]:

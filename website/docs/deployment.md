@@ -254,6 +254,11 @@ EXTRA_PROVIDERS="ollama=http://localhost:11434,openrouter=https://openrouter.ai/
 
 The Azure client then uses `azure_endpoint="http://localhost:8000/azure"`.
 
+An entry can also be a second account at Anthropic or Gemini, such as `team-claude=https://api.anthropic.com TEAM_KEY`. The key
+goes in the header that provider reads. For Anthropic, the proxy adds an `anthropic-version` header when the client sends none.
+A request to `/team-claude/v1/chat/completions` with a model name that contains `claude` is converted to Anthropic's format and
+its reply is converted back, as with that address in `UPSTREAM_BASE_URL`.
+
 - **Names** have lower-case letters, digits and `-`. The first words of the proxy's own paths and of the cloud providers' paths are reserved (such as `v1`, `api`, `openai`, `model`, `metrics`).
 - **Keys.** An entry without a variable name needs no key: the proxy removes every key, cookie and other credential header (such as `X-Auth-Token`) from the request and sends none. An entry with one gets that key and no other. The variable must be in the process environment (`docker run -e`, Compose `environment`) or in Vault. It is not read from a `.env` file in the proxy's folder. It cannot be one of the proxy's own settings, such as `OPENAI_API_KEY`.
 - **Who can use it.** Every proxy key can use every entry. With `OVERRIDE_CLIENT_AUTH` every caller can. A caller that shows only its own provider key (`ENABLE_OPEN_BYOK_PASSTHROUGH`), and a proxy key whose [role](policies.md) has its own `upstream_api_key`, get HTTP 403.
