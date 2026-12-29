@@ -56,8 +56,21 @@ The `Profile:` line at start-up names the profile, the settings it changed and t
 
 Before you choose `strict`:
 
-- With reply scanning on, pictures and sound inside chat, Responses and Gemini replies can still be changed;
-  leave reply scanning off for those (`ENABLE_RESPONSE_PII_REDACTION=false`).
+- With reply scanning on, these arrive as the provider sent them: sound in a chat completion, pictures and sound
+  in a Responses reply, pictures from the images endpoint, and pictures, sound and video in a Gemini reply. The
+  proxy does not read their bytes, so text inside them is not found.
+- The source links of a Gemini search (`groundingChunks`) keep their long random part, so a random key without a
+  known form or label is not found there. An address, a card number and a known kind of key are still replaced.
+- With reply scanning on, these can still be changed, so the file or link can break:
+    - files whose type is text, such as SVG and CSV, and PDF files, also the ones an Anthropic web fetch returns;
+    - pictures at other places, such as OpenRouter's `message.images` and Bedrock replies, and speech from
+      `/v1/audio/speech` when it is streamed as events;
+    - links that hold a long number, such as Google Maps links (`?cid=...`), because the number reads as a card
+      or phone number;
+    - links with a long random part outside a Gemini reply's `groundingChunks`, for example in the text or in the
+      HTML that Gemini gives for its search suggestions (`renderedContent`).
+
+  If you need one of these unchanged, leave reply scanning off (`ENABLE_RESPONSE_PII_REDACTION=false`).
 - It refuses ordinary pictures sent as Ollama `images` or as Bedrock Converse images, when the base64 text is
   longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (8192 characters). If you send such pictures, set
   `UNMAPPED_BLOB_POLICY=warn` beside `strict`. See
@@ -475,7 +488,8 @@ settings against each other rather than as an end-to-end latency figure.
 | `EXPECTED_REPLICAS` | `1` | Most copies of the proxy that serve the same clients: pods, ECS tasks or hosts behind one load balancer. The proxy cannot count them itself; the Helm chart sets it from `replicaCount`, or `autoscaling.maxReplicas` with the HPA. Above 1 without `REDIS_URL`, start-up follows `SHARED_STATE_CHECK`. |
 | `SHARED_STATE_CHECK` | `warn` | What the proxy does at start-up when `EXPECTED_REPLICAS` or `WORKERS` is above 1 and `REDIS_URL` is not set: `warn` logs one warning and starts, `refuse` stops with one line and exit status 2. |
 | `SESSION_TTL_SECONDS` | `3600` | Expiration time (in seconds) for stateful PII mappings, counted from the last request of the session. A client that stops a streamed reply does not end its session. |
-| `MAX_SESSION_VAULTS` | `10000` | Most session vaults the in-memory cache holds. Past it the least recently used one is dropped. |
+| `MAX_SESSION_VAULTS` | `10000` | Most session vaults the in-memory cache holds. Past it the least recently used one is dropped. The replies kept for `KEEP_VALUES_FOR_NEXT_TURN` have the same limit, counted apart, and may take 32 MiB of memory in each process. |
+| `KEEP_VALUES_FOR_NEXT_TURN` | `True` | Keep the values of a Responses API request without `X-Session-ID` for `SESSION_TTL_SECONDS`, so a later request that names its reply in `previous_response_id` gets them restored. The real values are kept in clear text, like those of a session: in Redis with `REDIS_URL`, else in memory. `SHIELD_ENCRYPTION_KEY` does not encrypt them. After a change to `false`, values kept before are not used and expire on their own. Nothing is kept for a request with `"store": false`. See [follow-up turns](features/data-protection-pii-redaction/stateless-redis-ttl-vault.md#follow-up-turns-without-a-session-id). |
 | `VAULT_MAX_ENTRIES_PER_SESSION` | `10000` | Most distinct values one session vault may hold, in memory or in Redis. A request that would add one more gets `HTTP 413` (`vault_entry_limit_exceeded`) and nothing is forwarded, on the provider routes (`FAIL_OPEN` included) and `/v1/guard/redact`. A request without `X-Session-ID` has its own vault with the same limit. `0` means no limit, as before 1.8.0. Settable per role. The default admits 1,000,000 characters with one value every 100 characters, or a full default `/v1/guard/redact` batch (8,000,000 characters) with one value every 800 characters. Start a new session id for unrelated work rather than raising it. |
 | `SCAN_CACHE_ENABLED` | `False` | Scan a string only the first time a session sends it. On, a request to a provider route with `X-Session-ID` keeps, for each string it scanned, where the detectors found a value: the offsets and the type names, and how many values `REDACTION_ALLOW_VALUES` kept. It never keeps the text, a value or a token. When the session sends the same string again, the proxy reads the values from the request at those offsets and replaces them through the session vault as a scan would, so the provider receives the same bytes in every masking mode. The string still counts toward `PAYLOAD_MAX_SCAN_CHARS`. A change to the detector settings, the custom patterns, the key's role, the masking mode or the version means the string is scanned again. One session never uses another session's or another key's entries. Only string values of JSON request bodies use the cache. Headers, the query, object keys, strings shorter than 32 characters, plain-text bodies, requests without `X-Session-ID`, `/v1/guard/redact`, `/v1/mcp`, `ext_proc`, JSON-RPC messages that take the stateless branch, and the `FAIL_OPEN` fallback are always scanned in full. A JSON-RPC message under `SCRUB` or `HMAC` masking, or streamed with `ENABLE_RESPONSE_PII_REDACTION` on, takes the normal walk and uses the cache like any other JSON body. Settable per role. Metrics: `llm_shield_scan_cache_hits_total`, `llm_shield_scan_cache_misses_total`, `llm_shield_scan_cache_stores_skipped_total{reason}`. Measured on one laptop, later turns of a session took 113 ms without the cache and 23 ms with it at 200 messages, and 520 ms and 82 ms at 800 messages (see [Coding agents](coding-agents.md#added-time); reproduce with `benchmarks/scan_cache_latency.py`). |
 | `SCAN_CACHE_MAX_BYTES` | `33554432` | Memory the scan cache of one process may use, in bytes (32 MiB). Past it the least recently used entries are dropped; entries unused for `SESSION_TTL_SECONDS` are dropped too. An entry takes about 400 bytes plus 20 per value found. `0` turns the cache off. Not read from a role. Metrics: `llm_shield_scan_cache_bytes`, `llm_shield_scan_cache_entries`, `llm_shield_scan_cache_evictions_total{reason}`; a high `size` eviction rate means this value is too small. |

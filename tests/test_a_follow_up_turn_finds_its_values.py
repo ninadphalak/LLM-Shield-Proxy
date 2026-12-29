@@ -1,0 +1,397 @@
+"""api/previous_turns.py: whose values a follow-up turn finds, for how long, and what a client is
+told when there are none. In memory and in Redis, through the app with a stand-in provider."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import time
+import types
+
+import pytest
+from fastapi.testclient import TestClient
+
+from llm_shield_proxy.api import main as proxy_main
+from llm_shield_proxy.api import previous_turns
+from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import vault as vault_module
+from llm_shield_proxy.engines.vault import RedisVaultStore, Vault, VaultStore
+from tests.fake_redis import FakeRedisServer
+
+ADA = "ada.berg@acme-corp.com"
+BOB = "bob.lopez@acme-corp.com"
+HEADER = "x-shield-previous-response"
+KEY = "client-key-one"
+
+
+@pytest.fixture(params=["memory", "redis"])
+def store(request, monkeypatch):
+    monkeypatch.setattr(previous_turns, "memory_store", previous_turns.ReplyCopies())
+    monkeypatch.setattr(previous_turns, "_paused_until", 0.0)
+    if request.param == "memory":
+        made = VaultStore()
+        made.fake = None
+    else:
+        made = RedisVaultStore("redis://fake")
+        made.fake = FakeRedisServer()
+        made._sync_client, made._async_client = made.fake.sync_client(), made.fake.async_client()
+    monkeypatch.setattr(proxy_main, "vault_store", made)
+    return made
+
+
+@pytest.fixture
+def talk(store, monkeypatch, httpx_mock):
+    """talk(text, previous=..., **options) -> (reply text, header). The provider repeats what it got
+    in all turns; its reply ids are resp_1, resp_2, ..."""
+    for name, value in {
+        "valid_virtual_keys_set": {KEY, "client-key-two"}, "UPSTREAM_API_KEY": "unused", "UPSTREAM_BASE_URL": "https://api.openai.com",
+        "ENABLE_CANARY_TRIPWIRE": False, "ENABLE_SYNTHETIC_SWAPPING": True,
+    }.items():  # fmt: skip
+        monkeypatch.setattr(settings, name, value)
+    said: list[str] = []
+
+    def provider(request):
+        import httpx
+
+        body = json.loads(request.content)
+        said.append(body["input"] if isinstance(body["input"], str) else json.dumps(body["input"]))
+        reply = {"id": f"resp_{len(said)}", "object": "response", "status": "completed", "output": [
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " / ".join(said)}]}
+        ]}  # fmt: skip
+        if body.get("stream"):
+            events = [{"type": "response.created", "response": {**reply, "output": []}}, {"type": "response.completed", "response": reply}]
+            return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in events), headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=reply)
+
+    httpx_mock.add_callback(provider, is_reusable=True, is_optional=True)
+
+    with TestClient(proxy_main.app) as client:
+
+        def ask(text, previous=None, key=KEY, headers=(), path="/v1/responses", **options):
+            body = {"model": "m", "input": text, **({"previous_response_id": previous} if previous else {}), **options}
+            answer = client.post(path, json=body, headers={"Authorization": f"Bearer {key}", **dict(headers)})
+            assert answer.status_code == 200, answer.text
+            return answer.text, answer.headers.get(HEADER)
+
+        ask.said = said
+        yield ask
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG"])
+def test_turns_two_and_three_find_the_values_of_turn_one(talk, mode, stream):
+    ways = {"headers": {"X-Shield-Masking-Mode": mode}, "stream": stream}
+    talk(f"mail {ADA}", **ways)
+    text, header = talk(f"and mail {BOB}", "resp_1", **ways)
+    assert f"mail {ADA} / and mail {BOB}" in text and header is None
+    text, header = talk("who?", "resp_2", **ways)
+    assert f"mail {ADA} / and mail {BOB} / who?" in text and header is None
+    assert "acme-corp" not in "".join(talk.said)
+    assert talk.said[0].split()[-1] != talk.said[1].split()[-1], "two values got one stand-in"
+
+
+def test_two_follow_ups_of_one_reply_do_not_mix(talk):
+    tag = {"headers": {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"}}
+    talk("hello", **tag)
+    talk(f"mail {ADA}", "resp_1", **tag)
+    text, _ = talk(f"mail {BOB}", "resp_1", **tag)
+    assert talk.said[1:] == ["mail [EMAIL_1]", "mail [EMAIL_1]"]
+    assert ADA not in text and BOB in text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_reply_that_is_not_known_is_said_so_now_and_later(talk, caplog, stream):
+    with caplog.at_level(logging.WARNING, previous_turns.__name__):
+        assert talk("who?", "resp_from_before", stream=stream)[1] == "unknown"
+        assert talk("and now?", "resp_1", stream=stream)[1] == "unknown"
+    assert len(caplog.records) == 2 and "resp_" not in caplog.text
+
+
+def test_an_earlier_turn_without_a_value_is_known(talk):
+    talk("hello")
+    assert talk("and now?", "resp_1")[1] is None
+
+
+def test_another_key_or_role_finds_nothing(talk, store, monkeypatch):
+    talk(f"mail {ADA}")
+    text, header = talk("who?", "resp_1", key="client-key-two")
+    assert ADA not in text and header == "unknown"
+    name = previous_turns.Turn(store, "k", "analyst", Vault())._name
+    assert name("resp_1") != previous_turns.Turn(store, "k", "support", Vault())._name("resp_1")
+
+
+def test_callers_without_a_key_are_not_mixed(talk, monkeypatch):
+    monkeypatch.setattr(settings, "valid_virtual_keys_set", set())
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    talk(f"mail {ADA}", key="")
+    text, header = talk("who?", "resp_1", key="")
+    assert ADA not in text and header == "unknown"
+
+
+@pytest.mark.parametrize("off", ["store", "setting"])
+def test_nothing_is_kept_when_it_is_turned_off(talk, store, monkeypatch, off):
+    if off == "setting":
+        monkeypatch.setattr(settings, "KEEP_VALUES_FOR_NEXT_TURN", False)
+    talk(f"mail {ADA}", **({"store": False} if off == "store" else {}))
+    assert not previous_turns.memory_store._sessions and not (store.fake and store.fake.keys())
+    assert talk("who?", "resp_1")[1] == "unknown"
+
+
+def test_a_session_id_works_as_before(talk, store):
+    with_session = {"headers": {"X-Session-ID": "s1"}}
+    talk(f"mail {ADA}", **with_session)
+    text, header = talk("who?", "resp_1", **with_session)
+    assert f"mail {ADA} / who?" in text and header is None
+    assert not previous_turns.memory_store._sessions
+    assert not store.fake or not [key for key in store.fake.keys() if key.startswith("vault:reply:")]
+    # A copy is not made of a session, so a later turn without the header is told.
+    assert talk("who?", "resp_1")[1] == "unknown"
+
+
+def test_a_session_that_starts_later_is_told_that_it_lacks_the_values(talk):
+    with_session = {"headers": {"X-Session-ID": "s1"}}
+    talk(f"mail {ADA}")
+    text, header = talk("who?", "resp_1", **with_session)
+    assert ADA not in text and header == "unknown"
+    assert talk("and now?", "resp_2", **with_session)[1] == "unknown"
+    # Nothing is missing after an earlier turn that held no value.
+    talk.said.clear()
+    talk.said.extend(["-"] * 9)
+    talk("hello")
+    assert talk(f"mail {ADA}", "resp_10", **with_session)[1] is None
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="STRUCTURAL_TAG numbers start again after an earlier turn that is not known")
+def test_a_tag_of_an_unknown_turn_is_not_read_as_a_new_one(talk, store):
+    tag = {"headers": {"X-Shield-Masking-Mode": "STRUCTURAL_TAG"}}
+    talk(f"mail {ADA}", store=False, **tag)
+    text, header = talk(f"write {BOB}", "resp_1", **tag)
+    assert header == "unknown" and f"mail {BOB}" not in text
+
+
+def test_other_routes_are_left_alone(talk, store):
+    chat = {"path": "/v1/chat/completions", "messages": []}
+    talk(f"mail {ADA}", **chat)
+    assert talk("who?", "resp_1", **chat)[1] is None
+    assert not previous_turns.memory_store._sessions and not (store.fake and store.fake.keys())
+
+
+@pytest.mark.parametrize("mode", ["SCRUB", "HMAC", "STATELESS_CRYPTO"])
+def test_modes_without_a_stored_mapping_are_left_alone(talk, store, monkeypatch, mode):
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", "x" * 32)  # HMAC needs one
+    ways = {"headers": {"X-Shield-Masking-Mode": mode}}
+    talk(f"mail {ADA}", **ways)
+    assert talk("who?", "resp_1", **ways)[1] is None
+    assert not previous_turns.memory_store._sessions and not (store.fake and store.fake.keys())
+
+
+@pytest.mark.parametrize("elsewhere", [
+    {"text": '{"previous_response_id": "resp_1"}'},
+    {"text": "who?", "metadata": {"previous_response_id": "resp_1"}},
+    {"text": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": '{"previous_response_id": "resp_1"}'}]},
+])  # fmt: skip
+def test_the_id_is_read_from_its_own_place_only(talk, elsewhere):
+    talk(f"mail {ADA}")
+    text, header = talk(**elsewhere)
+    assert ADA not in text and header is None
+
+
+def test_a_copy_is_not_used_after_the_setting_is_turned_off(talk, monkeypatch):
+    talk(f"mail {ADA}")
+    monkeypatch.setattr(settings, "KEEP_VALUES_FOR_NEXT_TURN", False)
+    text, header = talk("who?", "resp_1")
+    assert ADA not in text and header == "unknown"
+
+
+def test_a_copy_ends_after_its_lifetime(talk, store, monkeypatch):
+    talk(f"mail {ADA}")
+    if store.fake:
+        assert [store.fake.ttl(key) for key in store.fake.keys()] == [settings.SESSION_TTL_SECONDS]
+        return
+    later = time.time() + settings.SESSION_TTL_SECONDS + 1
+    monkeypatch.setattr(vault_module, "time", types.SimpleNamespace(time=lambda: later, time_ns=time.time_ns))
+    assert talk("who?", "resp_1")[1] == "unknown"
+
+
+def test_use_renews_the_lifetime(talk, store, monkeypatch):
+    talk(f"mail {ADA}")
+    if store.fake:
+        [key] = store.fake.keys()
+        store.fake.ttls[key] = 5
+        talk("who?", "resp_1")
+        assert store.fake.ttl(key) == settings.SESSION_TTL_SECONDS
+        return
+    clock = [time.time()]
+    monkeypatch.setattr(vault_module, "time", types.SimpleNamespace(time=lambda: clock[0], time_ns=time.time_ns))
+    for _ in range(3):
+        clock[0] += settings.SESSION_TTL_SECONDS * 0.7
+        assert talk("who?", "resp_1")[1] is None
+
+
+def test_the_copies_in_memory_have_a_limit_in_bytes():
+    copies = previous_turns.ReplyCopies(max_bytes=3 * previous_turns._SLOT_BYTES + 3000)
+    for name in "abc":
+        copies.put(name, "k", b"x" * 1000)
+    assert copies.read("a", "k")  # now "b" is the oldest
+    copies.put("d", "k", b"x" * 1000)
+    assert [bool(copies.read(name, "k")) for name in "abcd"] == [True, False, True, True]
+    copies.put("d", "k", b"")  # in its own place
+    assert copies.held_bytes == 3 * previous_turns._SLOT_BYTES + 2000
+    copies.put("e", "k", b"x" * 1_000_000)  # larger than the limit: not kept, the others stay
+    assert [bool(copies.read(name, "k")) for name in "ace"] == [True, True, False]
+    assert copies.held_bytes == 3 * previous_turns._SLOT_BYTES + 2000 and len(copies._sessions) == 3
+    copies.ttl_seconds = -1
+    copies._evict_expired()
+    assert copies.held_bytes == 0 and not copies._copies
+
+
+def test_a_running_proxy_drops_old_copies_that_nobody_asks_for(store, monkeypatch):
+    if store.fake:
+        pytest.skip("Redis expires the key itself")
+    copies = previous_turns.memory_store
+    copies.put("a", "k", b"x")
+    copies.ttl_seconds = -1
+    monkeypatch.setattr(settings, "POLICIES_RELOAD_INTERVAL_SECONDS", 0.05)
+    with TestClient(proxy_main.app):
+        deadline = time.monotonic() + 5
+        while copies._copies and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert not copies._copies and copies.held_bytes == 0
+
+
+def test_a_copy_made_in_a_session_holds_no_values(talk, store):
+    talk(f"mail {ADA}")
+    talk(f"mail {BOB}", "resp_1", headers={"X-Session-ID": "s1"})
+    if store.fake:
+        copies = [value for key, value in store.fake.strings.items() if key.startswith("vault:reply:")]
+    else:
+        copies = [copy.decode() for copy in previous_turns.memory_store._copies.values()]
+    assert len(copies) == 2 and sum(ADA in copy for copy in copies) == 1
+    assert not any(BOB in copy for copy in copies)
+
+
+def test_the_copies_in_memory_are_bounded(talk, store, monkeypatch):
+    if store.fake:
+        pytest.skip("Redis has its own limits")
+    monkeypatch.setattr(previous_turns, "memory_store", previous_turns.ReplyCopies(max_capacity=2))
+    for _ in range(4):
+        talk(f"mail {ADA}")
+    assert len(previous_turns.memory_store._sessions) == 2 and not store._sessions
+    assert talk("who?", "resp_4")[1] is None
+
+
+def test_a_store_that_fails_does_not_stop_the_request(talk, store, monkeypatch, caplog):
+    if not store.fake:
+        pytest.skip("only Redis can fail")
+    talk(f"mail {ADA}")
+
+    def broken(*args, **kwargs):
+        raise ConnectionError(f"GET {ADA}")
+
+    monkeypatch.setattr(store.fake, "get", broken)
+    monkeypatch.setattr(store.fake, "setex", broken)
+    text, header = talk(f"mail {BOB}", "resp_1")
+    assert BOB in text and ADA not in text and header == "unknown"
+    assert "ConnectionError" in caplog.text and ADA not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_store_that_does_not_answer_is_asked_once_and_then_left_alone(talk, store, monkeypatch, caplog, stream):
+    if not store.fake:
+        pytest.skip("only Redis can be slow")
+    talk(f"mail {ADA}")
+    monkeypatch.setattr(previous_turns, "_STORE_WAIT_SECONDS", 0.2)
+    asked = []
+
+    async def hang(*args):
+        asked.append(args)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(previous_turns.Turn, "_read", hang)
+    monkeypatch.setattr(previous_turns.Turn, "_write", hang)
+    started = time.perf_counter()
+    assert talk("who?", "resp_1", stream=stream)[1] == "unknown"  # `_read` waits, `_write` is not tried
+    talk("hello", stream=stream)
+    assert talk("who?", "resp_3", stream=stream)[1] == "unknown"
+    assert len(asked) == 1 and time.perf_counter() - started < 5
+    assert [r.levelname for r in caplog.records if r.name == previous_turns.__name__] == ["WARNING"]
+
+    monkeypatch.setattr(previous_turns, "_paused_until", 0.0)  # the pause is over
+    talk("hello", stream=stream)  # now `_write` waits
+    assert len(asked) == 2
+
+
+def test_the_store_is_given_one_second():
+    assert previous_turns._STORE_WAIT_SECONDS == 1.0
+
+
+async def test_a_streamed_reply_is_kept_before_its_id_goes_out(store, monkeypatch):
+    event = b'data: {"type": "response.created", "response": {"id": "resp_a"}}\r\n\r\n'
+
+    async def provider():
+        for at in range(0, len(event), 7):
+            yield event[at : at + 7]
+
+    turn = previous_turns.Turn(store, "k", "r", Vault())
+    turn.scanned({})
+    sent = b""
+    async for piece in turn.watch(provider()):
+        sent += piece
+        if b'}}\r\n' in sent:
+            assert await turn._read(turn._name("resp_a"))
+    assert sent == event
+
+    monkeypatch.setattr(settings, "MAX_SSE_LINE_LENGTH", 20)  # a longer line is not gathered
+    turn = previous_turns.Turn(store, "k2", "r", Vault())
+    turn.scanned({})
+    assert b"".join([piece async for piece in turn.watch(provider())]) == event
+    assert not await turn._read(turn._name("resp_a"))
+
+
+@pytest.mark.parametrize("values, inline", [(5, True), (2000, False), (0, True)])
+async def test_a_large_copy_is_written_off_the_event_loop_and_once_a_stream(store, monkeypatch, values, inline):
+    vault = Vault()
+    vault.synthetic = False
+    for number in range(values):
+        vault.get_or_create_token(f"user{number}@acme-corp.com", "EMAIL")
+    threads, dumps = [], previous_turns.jsonio.dumps
+
+    def noted(value):
+        threads.append(threading.current_thread())
+        return dumps(value)
+
+    monkeypatch.setattr(previous_turns.jsonio, "dumps", noted)
+
+    async def provider():
+        for kind in ("created", "in_progress", "completed"):
+            yield f'data: {{"type": "response.{kind}", "response": {{"id": "resp_a"}}}}\n\n'.encode()
+
+    turn = previous_turns.Turn(store, "k", "r", vault)
+    turn.scanned({})
+    async for _ in turn.watch(provider()):
+        pass
+    assert [thread is threading.current_thread() for thread in threads] == [inline]
+    copy = await turn._read(turn._name("resp_a"))
+    assert (len(copy) <= previous_turns._INLINE_BYTES) is inline
+    later = previous_turns.Turn(store, "k", "r", Vault())
+    await later.load(b'{"previous_response_id": "resp_a"}')
+    assert later._vault.token_to_original == vault.token_to_original
+
+
+@pytest.mark.parametrize("value, count", [("\x01" * 300, 9), ("\U0001f600" * 300, 9), ("a", 500), ("x" * 3000, 1)])
+def test_a_copy_that_passes_the_limit_is_seen_as_large(value, count):
+    vault = Vault()
+    for number in range(count):
+        vault.get_or_create_token(f"{value}{number}", "PASSWORD")
+        vault.known_values.add(f"{value}{number}", "PASSWORD")
+    copy = previous_turns._copy_of(vault, True)
+    assert previous_turns._is_large(vault) or len(copy) <= previous_turns._INLINE_BYTES
+
+
+def test_a_value_known_by_its_label_and_a_sent_url_are_copied(talk):
+    talk(f"password: kX9-blue7Q and https://files.example.com/u/{ADA}/list")
+    text, _ = talk("I typed kX9-blue7Q", "resp_1")
+    assert "kX9-blue7Q" not in talk.said[1]
+    assert f"https://files.example.com/u/{ADA}/list" in text and "I typed kX9-blue7Q" in text

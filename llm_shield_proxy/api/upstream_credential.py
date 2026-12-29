@@ -72,18 +72,18 @@ def _has_login(headers: Mapping[str, Any]) -> bool:
     )
 
 
-def no_usable_login_message(headers: Mapping[str, Any], key_name: str) -> str:
-    """Why a request under ANTHROPIC_LOGIN_PASSTHROUGH is refused, and what to do. Holds no value from it."""
+def no_usable_login_message(headers: Mapping[str, Any], key_name: str, path: str) -> str:
+    """Why a request under ANTHROPIC_LOGIN_PASSTHROUGH is refused, and what to do. Holds its path and no other value."""
     if _has_login(headers):
         return (
             "A claude.ai login is sent to https://api.anthropic.com only, for /v1/messages and "
-            f"/v1/messages/count_tokens, and not in air-gapped mode. For this request, set {key_name} for the proxy."
+            f"/v1/messages/count_tokens, and not in air-gapped mode. For this request to {path[:200]}, set {key_name} for the proxy."
         )
     got = "no claude.ai login"
     if headers.get("x-api-key"):
         got = "an API key (from a Claude Console account or an apiKeyHelper), not a claude.ai login"
     return (
-        f"The proxy received {got}, and it has no provider key of its own. Sign in to Claude Code with a "
+        f"The proxy received {got} with the request to {path[:200]}, and it has no provider key for it. Sign in to Claude Code with a "
         f"claude.ai account (/login), or set {key_name} for the proxy."
     )
 

@@ -23,6 +23,43 @@ flowchart TD
     B -->|TTL expiry| D[Eligible for Redis removal]
 ```
 
+## Follow-up turns without a session id
+In the OpenAI Responses API a client can send only its new question and name the earlier reply in
+`previous_response_id`. The provider then keeps the conversation, and a reply can repeat a value of an earlier turn.
+
+The proxy restores such a value without `X-Session-ID`. It keeps the values of each Responses request under the id of
+the reply, and the next request that names this id gets them back, over any number of turns.
+
+- **What is kept:** the real values with their stand-ins, in clear text, like a session. `SHIELD_ENCRYPTION_KEY` does
+  not encrypt them.
+- **How long:** `SESSION_TTL_SECONDS` after the last use, one hour by default. In memory each process keeps at most
+  `MAX_SESSION_VAULTS` replies and 32 MiB in all. Past that the least recently used one is dropped. The values of
+  all turns of one conversation count together toward `VAULT_MAX_ENTRIES_PER_SESSION`.
+- **More than one process or replica:** set `REDIS_URL`. Without it only the process that handled the earlier turn
+  knows its values, and a restart forgets them.
+- **For whom:** only for the same client key in the same role. It does not work for callers who send no key at all.
+- **When the earlier turn is not known:** the request is still answered. The reply has the header
+  `X-Shield-Previous-Response: unknown`, and the proxy logs a warning. The text of such a reply can be wrong where it
+  repeats a value of an earlier turn:
+  - In the default mode, `SYNTHETIC`, the stand-in stays. It looks like a real address or number.
+  - In `STRUCTURAL_TAG` the numbers of the tags start again. A tag of the earlier turn, such as `[EMAIL_1]`, can then
+    come back as the real address of the new turn, so as the wrong person's.
+
+  An application that uses `previous_response_id` should check this header. All later turns of that conversation have
+  it too. To go on, start a new conversation and send the text again.
+- **When Redis fails or takes over a second:** the earlier turn counts as not known, and the proxy logs a warning. It
+  then does not ask Redis for these values for 10 seconds, so not every request waits.
+- **To turn it off:** set `KEEP_VALUES_FOR_NEXT_TURN` to `false`. Values kept before are then not used any more, and
+  expire on their own. Nothing is kept for a request with `"store": false`.
+
+A request with `X-Session-ID` uses its session instead. Send the header on every turn of a conversation or on none.
+Values of a turn without the header are not restored in a turn with it. That reply has
+`X-Shield-Previous-Response: unknown` too, for as long as the proxy still knows the turn without the header.
+
+This covers `previous_response_id` in the masking modes `SYNTHETIC` and `STRUCTURAL_TAG`. `STATELESS_CRYPTO` needs no
+stored values. Not covered are the `conversation` field, an `item_reference` in the input, a stored reply read again with
+`GET /v1/responses/{id}` (also the result of a request with `"background": true`), and the Assistants API.
+
 ## Performance Profile
 - **Latency Overhead:** The vault uses Redis connection pooling to maintain persistent sockets and avoid TCP handshake overhead on every request. Measure latency in your specific environment under expected loads.
 
@@ -32,6 +69,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | `REDIS_URL` | The connection string for the Redis cluster. | [View in deployment.md](/docs/deployment) |
 | `SESSION_TTL_SECONDS` | Duration before the vault automatically evicts session data (default 3600). | [View in deployment.md](/docs/deployment) |
+| `KEEP_VALUES_FOR_NEXT_TURN` | Keeps the values of a Responses request without a session id for the next turn (default `true`). | [View in deployment.md](/docs/deployment) |
 
 ## Implementation Details & Edge Cases
 * **Upgrading from 1.7.3:** 1.7.3 kept each session as one JSON document under `<virtual key id>:<session id>` and rewrote it after every new value. 1.8.0 still reads that document (and renews its TTL) but never writes it, so a session started on 1.7.3 keeps its placeholders. A 1.7.3 replica does not read the 1.8.0 hash: during a rolling upgrade, a reply that a 1.7.3 replica restores can show placeholders that a 1.8.0 replica minted. 1.7.3 replicas also keep their own race on concurrent requests in one session, so finish the rollout before relying on concurrent requests in one session. A placeholder that the two formats give to different values is restored by neither. Rolling back to 1.7.3 loses the values minted by 1.8.0 for open sessions (placeholders stay visible; nothing is restored to the wrong value).
@@ -47,7 +85,7 @@ A: No. A single-process deployment can use an in-memory mapping store. Additiona
 A: The TTL is refreshed when the vault is read and when a new value is written. If a stream sits completely idle longer than the TTL before the model responds with the token, the mapping will expire and rehydration will fail.
 
 **Q: What happens to the session when a user stops a streamed reply?**
-A: Nothing. The session keeps its placeholders until the TTL, as after a reply that was read to its end, so a later turn that relies on state kept by the provider (such as `previous_response_id`) is still restored. A request without `X-Session-ID` has a mapping of its own, which is dropped with the request.
+A: Nothing. The session keeps its placeholders until the TTL, as after a reply that was read to its end, so a later turn that relies on state kept by the provider (such as `previous_response_id`) is still restored. A request without `X-Session-ID` has a mapping of its own, which is dropped with the request, except for [follow-up turns](#follow-up-turns-without-a-session-id) in the Responses API.
 
 **Q: Are the original PII strings stored in Redis?**
 A: Yes, the mapping values contain the original plaintext. You must secure your Redis cluster using network isolation (VPC), strong authentication, TLS in-transit, and storage encryption.

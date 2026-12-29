@@ -315,6 +315,29 @@ def test_the_audit_record_and_the_debug_log_name_the_rule(provider, monkeypatch,
     assert len(records) == 2 and not any("route_rule" in record for record in records)
 
 
+@pytest.mark.parametrize("byok", [False, True])
+def test_an_api_key_where_only_a_claude_login_is_served(byok, provider, monkeypatch):
+    for name, value in {
+        "ANTHROPIC_LOGIN_PASSTHROUGH": True, "ANTHROPIC_API_KEY": None, "GEMINI_API_KEY": None, "ENABLE_OPEN_BYOK_PASSTHROUGH": byok,
+    }.items():  # fmt: skip
+        monkeypatch.setattr(settings, name, value)
+    own = {**VERSION, "x-api-key": "sk-ant-api03-callers-own"}
+    # Next to the proxy key: refused at once, with what to do.
+    response = client.post("/v1/messages", json=CHAT, headers={**own, "X-Shield-Virtual-Key": CLIENT})
+    assert response.status_code == 400 and _sent(provider) == []
+    message = response.json()["error"]["message"]
+    if byok:
+        assert "Leave X-Shield-Virtual-Key out to use your own provider key" in message
+    else:
+        assert response.json()["type"] == "error"
+        assert "an API key" in message and "request to /v1/messages" in message and "set ANTHROPIC_API_KEY" in message
+    assert "sk-ant-api03" not in response.text
+    # Without the proxy key: an unknown caller, unless callers may use their own keys.
+    response = client.post("/v1/messages", json=CHAT, headers=own)
+    assert response.status_code == (200 if byok else 401)
+    assert _sent(provider) == ([("api.anthropic.com", {"x-api-key": "sk-ant-api03-callers-own"})] if byok else [])
+
+
 # ---- The rule is off ----------------------------------------------------------------------
 
 DEFAULT = "https://api.openai.com"

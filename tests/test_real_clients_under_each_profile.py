@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import importlib
+import io
 import json
 import os
 import random
@@ -25,6 +26,8 @@ import re
 import string
 import struct
 import uuid
+import wave
+import zlib
 from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, urlsplit
 
@@ -74,6 +77,9 @@ class Made:
         self.gemini_id = ""  # set by a test that needs one certain responseId
         self.vector: list[float] = []
         self.encoded = ""  # the picture or sound of the last reply
+        self.links: list[str] = []  # the sources of the last reply
+        self.preview = ""  # the preview of a picture in the last stream
+        self.blob = ""  # its search terms and links, in base64
         self.own_address = ""  # an address the model wrote by itself in the last reply
 
     def new_id(self, prefix: str, length: int, alphabet: str = LETTERS) -> str:
@@ -107,9 +113,31 @@ class Made:
         """The header with which an application says that its requests belong together."""
         return {"X-Session-ID": str(uuid.UUID(int=self.rng.getrandbits(128), version=4))}
 
-    def encoded_bytes(self, header: bytes) -> str:
-        self.encoded = base64.b64encode(header + self.rng.randbytes(6000)).decode()
+    def picture(self) -> str:
+        """A real PNG of 40 by 40 random pixels, in base64."""
+        rows = b"".join(b"\0" + self.rng.randbytes(120) for _ in range(40))
+        header = struct.pack(">IIBBBBB", 40, 40, 8, 2, 0, 0, 0)
+        chunks = [(b"IHDR", header), (b"IDAT", zlib.compress(rows)), (b"IEND", b"")]
+        framed = (struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data)) for kind, data in chunks)
+        self.encoded = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(framed)).decode()
         return self.encoded
+
+    def sound(self) -> str:
+        """A real WAV of 3,000 samples, in base64."""
+        file = io.BytesIO()
+        with wave.open(file, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(24000)
+            out.writeframes(self.rng.randbytes(6000))
+        self.encoded = base64.b64encode(file.getvalue()).decode()
+        return self.encoded
+
+    def link(self) -> str:
+        """An address as Google's search gives it for a source."""
+        token = "".join(self.rng.choices(LETTERS + "-_", k=self.rng.choice((86, 150, 200))))
+        self.links.append(f"https://vertexaisearch.cloud.google.com/grounding-api-redirect/{token}==")
+        return self.links[-1]
 
 
 def _ids_sent_back(node: Any) -> Iterator[str]:
@@ -172,7 +200,8 @@ class Provider(StubHandler):
         made.kept[self.fresh["resp_stub"]] = (email, phone)
         stream = bool(request.get("stream"))
         if gemini:
-            self._gemini(text, call, path.endswith(":streamGenerateContent"), query.get("alt") == ["sse"])
+            extra = [name for name in ("IMAGE", "AUDIO", "googleSearch") if f'"{name}"' in body]
+            self._gemini(text, call, path.endswith(":streamGenerateContent"), query.get("alt") == ["sse"], extra)
         elif path.endswith("/messages/count_tokens"):
             made.counted = made.rng.randrange(10, 200_000)
             self._json({"input_tokens": made.counted})
@@ -183,13 +212,11 @@ class Provider(StubHandler):
         elif path.endswith("/embeddings"):
             self._embeddings(request)
         elif path.endswith("/images/generations"):
-            picture = made.encoded_bytes(b"\x89PNG\r\n\x1a\n")
-            self._json({"created": 1, "data": [{"b64_json": picture, "revised_prompt": text}]})
+            self._json({"created": 1, "data": [{"b64_json": made.picture(), "revised_prompt": text}]})
         elif "audio" in request.get("modalities", ()):
-            sound = {"id": made.new_id("audio_", 24), "data": made.encoded_bytes(b"RIFF"), "expires_at": 1, "transcript": text}
-            message = {"role": "assistant", "content": None, "audio": sound}
-            choice = {"index": 0, "message": message, "finish_reason": "stop"}
-            self._json({"id": "chatcmpl-stub", "object": "chat.completion", "created": 1, "model": MODEL, "choices": [choice]})
+            self._spoken(text, stream)
+        elif any(tool.get("type") == "image_generation" for tool in request.get("tools", ())):
+            self._drawn(text, stream)
         elif messages:
             self._messages(text, _cut(text), stream, call)
         elif path.endswith("/responses"):
@@ -236,17 +263,71 @@ class Provider(StubHandler):
         }  # fmt: skip
         return {"custom_id": entry["custom_id"], "result": {"type": "succeeded", "message": message}}
 
-    def _gemini(self, text: str, call: tuple[str, str, str] | None, stream: bool, sse: bool) -> None:
+    def _spoken(self, text: str, stream: bool) -> None:
+        """A chat reply with sound; in a stream the sound comes in pieces that each decode by themselves."""
+        sound, audio_id = self.made.sound(), self.made.new_id("audio_", 24)
+        base = {"id": "chatcmpl-stub", "created": 1, "model": MODEL}
+        if not stream:
+            audio = {"id": audio_id, "data": sound, "expires_at": 1, "transcript": text}
+            choice = {"index": 0, "message": {"role": "assistant", "content": None, "audio": audio}, "finish_reason": "stop"}
+            self._json({**base, "object": "chat.completion", "choices": [choice]})
+            return
+        pieces = [{"id": audio_id}, *({"transcript": piece} for piece in _cut(text)), *({"data": sound[i : i + 2000]} for i in range(0, len(sound), 2000))]
+        deltas = [{"role": "assistant", "content": None}, *({"audio": piece} for piece in pieces), {"audio": {"expires_at": 1}}]
+        choices = [{"index": 0, "delta": delta, "finish_reason": None} for delta in deltas]
+        choices.append({"index": 0, "delta": {}, "finish_reason": "stop"})
+        self._sse([{**base, "object": "chat.completion.chunk", "choices": [choice]} for choice in choices])
+
+    def _drawn(self, text: str, stream: bool) -> None:
+        """A Responses reply of the image tool: a preview, then the picture."""
+        preview, picture, item_id = self.made.picture(), self.made.picture(), self.made.new_id("ig_", 48, HEX)
+        self.made.preview = preview
+        started = {"type": "image_generation_call", "id": item_id, "status": "in_progress", "result": None}
+        item = {**started, "status": "completed", "output_format": "png", "revised_prompt": text, "result": picture}
+        response = {
+            "id": "resp_stub", "object": "response", "created_at": 1, "model": MODEL, "status": "in_progress", "output": [],
+            "parallel_tool_calls": True, "tool_choice": "auto", "tools": [],
+        }  # fmt: skip
+        done = {**response, "status": "completed", "output": [item]}
+        if not stream:
+            self._json(done)
+            return
+        partial = {"item_id": item_id, "output_index": 0, "partial_image_index": 0, "partial_image_b64": preview}
+        events = [
+            {"type": "response.created", "response": response},
+            {"type": "response.output_item.added", "output_index": 0, "item": started},
+            {"type": "response.image_generation_call.partial_image", "output_format": "png", **partial},
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
+            {"type": "response.completed", "response": done},
+        ]
+        self._sse([{**event, "sequence_number": number} for number, event in enumerate(events)], named=True)
+
+    def _grounding(self) -> dict[str, Any]:
+        made = self.made
+        made.links = []
+        chunks = [{"web": {"uri": made.link(), "title": "example.org"}} for _ in range(3)]
+        searched = [["weather in Berlin", "https://www.google.com/search?q=weather+in+Berlin&client=app"], ["example.org", made.links[0]]]
+        made.blob = base64.b64encode(json.dumps(searched).encode()).decode()
+        return {"webSearchQueries": ["weather in Berlin"], "groundingChunks": chunks, "searchEntryPoint": {"sdkBlob": made.blob}}
+
+    def _gemini(self, text: str, call: tuple[str, str, str] | None, stream: bool, sse: bool, extra: list[str]) -> None:
         """The last part of a reply carries a thought signature, which the client sends back."""
         signature = base64.b64encode(self.made.rng.randbytes(600)).decode()
         self.made.issued.add(signature)
         parts: list[dict[str, Any]] = [{"text": piece} for piece in (_cut(text) if stream else [text])]
         if call:
             parts = [{"functionCall": {"id": call[0], "name": call[1], "args": json.loads(call[2])}}]
+        if "IMAGE" in extra:
+            parts.append({"inlineData": {"mimeType": "image/png", "data": self.made.picture()}})
+        if "AUDIO" in extra:
+            parts.append({"inlineData": {"mimeType": "audio/wav", "data": self.made.sound()}})
         parts[-1]["thoughtSignature"] = signature
         base = {"modelVersion": MODEL, "responseId": self.made.gemini_id or self.made.new_id("", 23)}
         usage = {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2}
-        replies = [{**base, "candidates": [{"index": 0, "content": {"role": "model", "parts": [part]}}]} for part in parts]
+        events = [[part] for part in parts] if stream else [parts]
+        replies = [{**base, "candidates": [{"index": 0, "content": {"role": "model", "parts": held}}]} for held in events]
+        if "googleSearch" in extra:
+            replies[-1]["candidates"][0]["groundingMetadata"] = self._grounding()
         replies[-1]["candidates"][0]["finishReason"] = "STOP"
         replies[-1]["usageMetadata"] = usage
         if stream and sse:
@@ -551,14 +632,7 @@ def test_a_tool_call_and_its_result(shield, provider, made, app, stream):
     _repeat(provider, one_round)
 
 
-_one_mapping_a_request = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="without X-Session-ID a value is restored only in the reply to its own request"
-)
-
-
-@pytest.mark.parametrize(
-    "session", [pytest.param(True, id="session-id"), pytest.param(False, id="no-session-id", marks=_one_mapping_a_request)]
-)
+@pytest.mark.parametrize("session", [True, False], ids=["session-id", "no-session-id"])
 @whole_and_streamed
 def test_a_value_of_an_earlier_turn_that_the_provider_kept(shield, provider, made, stream, session):
     """The second turn names the first by its id and does not repeat the value, which the reply holds."""
@@ -689,12 +763,87 @@ def test_a_picture(shield, provider, made):
     _repeat(provider, one_round)
 
 
-@pytest.mark.parametrize("shield", ["strict"], indirect=True)
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="reply scanning changes sound and pictures inside a chat reply")
-def test_sound_in_a_chat_reply(shield, provider, made):
-    client = _openai_client(shield[1])
+def _sound_in_a_chat_reply(client: Any, question: str, stream: bool) -> str:
+    """The words of the spoken answer, once its sound is checked."""
     reply = client.chat.completions.create(
-        model=MODEL, modalities=["text", "audio"], audio={"voice": "alloy", "format": "wav"},
-        messages=[{"role": "user", "content": _about(_person(made))}],
+        model=MODEL, modalities=["text", "audio"], audio={"voice": "alloy", "format": "pcm16" if stream else "wav"},
+        messages=[{"role": "user", "content": question}], stream=stream,
     )  # fmt: skip
-    assert reply.choices[0].message.audio.data == made.encoded, "the sound is not the one the provider sent"
+    if stream:
+        pieces = [getattr(choice.delta, "audio", None) or {} for chunk in reply for choice in chunk.choices]
+        pieces = [piece if isinstance(piece, dict) else piece.model_dump() for piece in pieces]
+        sound, text = ("".join(piece.get(key) or "" for piece in pieces) for key in ("data", "transcript"))
+    else:
+        sound, text = reply.choices[0].message.audio.data, reply.choices[0].message.audio.transcript
+    assert sound == Provider.made.encoded, "the sound is not the one the provider sent"
+    return text
+
+
+def _picture_in_a_responses_reply(client: Any, question: str, stream: bool) -> str:
+    """The prompt as the model wrote it again, once the picture is checked."""
+    reply = client.responses.create(model=MODEL, input=question, tools=[{"type": "image_generation"}], stream=stream)
+    items = []
+    if stream:
+        events = list(reply)
+        previews = [event.partial_image_b64 for event in events if event.type.endswith(".partial_image")]
+        assert previews == [Provider.made.preview], "the preview is not the one the provider sent"
+        items = [event.item for event in events if event.type == "response.output_item.done"]
+        reply = events[-1].response
+    items += reply.output
+    assert items and all(item.result == Provider.made.encoded for item in items), "the picture is not the one the provider sent"
+    return items[-1].revised_prompt
+
+
+media_reply = pytest.mark.parametrize("ask", [_sound_in_a_chat_reply, _picture_in_a_responses_reply], ids=["chat-sound", "responses-picture"])
+
+
+@media_reply
+@whole_and_streamed
+def test_a_picture_or_a_sound_in_an_openai_reply(shield, provider, made, ask, stream):
+    profile, url = shield
+    client = _openai_client(url)
+
+    def one_round(_number: int):
+        person = _person(made)
+        text = ask(client, _about(person), stream)
+        _check_text(text, person, profile, made.own_address)
+        return (person,)
+
+    _repeat(provider, one_round)
+
+
+@_needs_genai
+@whole_and_streamed
+@pytest.mark.parametrize("kind", ["IMAGE", "AUDIO"])
+def test_a_picture_or_a_sound_in_a_gemini_reply(shield, provider, made, stream, kind):
+    profile, url = shield
+    client = genai.Client(api_key=CLIENT_KEY, http_options={"base_url": url})
+
+    def one_round(_number: int):
+        person = _person(made)
+        question = {"model": MODEL, "contents": _about(person), "config": {"response_modalities": ["TEXT", kind]}}
+        replies = client.models.generate_content_stream(**question) if stream else [client.models.generate_content(**question)]
+        parts = [part for reply in replies for part in reply.candidates[0].content.parts or []]
+        [media] = [part.inline_data.data for part in parts if part.inline_data]
+        assert media == base64.b64decode(made.encoded), "the file is not the one the provider sent"
+        _check_text("".join(part.text or "" for part in parts), person, profile, made.own_address)
+        return (person,)
+
+    _repeat(provider, one_round)
+
+
+@_needs_genai
+@whole_and_streamed
+def test_the_links_of_a_gemini_search(shield, provider, made, stream):
+    client = genai.Client(api_key=CLIENT_KEY, http_options={"base_url": shield[1]})
+
+    def one_round(_number: int):
+        person = _person(made)
+        question = {"model": MODEL, "contents": _about(person), "config": {"tools": [{"google_search": {}}]}}
+        replies = client.models.generate_content_stream(**question) if stream else [client.models.generate_content(**question)]
+        found = [reply.candidates[0].grounding_metadata for reply in replies][-1]
+        assert [chunk.web.uri for chunk in found.grounding_chunks] == made.links, "a link is not the one the provider sent"
+        assert found.search_entry_point.sdk_blob == base64.b64decode(made.blob)
+        return (person,)
+
+    _repeat(provider, one_round)
