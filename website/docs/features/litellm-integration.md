@@ -408,6 +408,15 @@ mapping and that the naive single-call version really does reproduce that defect
   count toward the 8,000,000 characters; over either limit the shim answers `HTTP 413` itself.
   When the Shield refuses a batch the shim sent, the shim blocks the request with
   `LLM Shield returned 413; blocking the request.`
+- **Input of an earlier tool call, Anthropic format.** A conversation sent to `/v1/messages`
+  holds the model's earlier tool calls as `tool_use` blocks. The in-process guardrail checks
+  their `input` with its field names, so a value in a field called `password` is replaced too.
+  If the redacted input cannot be read back as JSON of the same shape, it blocks the request with
+  `LLM Shield Proxy could not redact the input of an earlier tool call; blocking the request.`
+  The built-in guardrail checks each value without its field name: an email address, a key in a
+  known format or a `NAME=value` line is replaced, and a value that only its field name gives
+  away, such as one in a field called `password`, is not. For such conversations use the
+  [in-process guardrail](#in-process-guardrail) or point the client at the Shield directly.
 - **Do not set `scan_raw_request` or `run_in_parallel` on the `llm_shield_proxy` guardrail.**
   With `scan_raw_request: true`, LiteLLM throws the redaction away and sends the original
   request to the provider. It logs only a WARNING line. With `run_in_parallel: true`, the
