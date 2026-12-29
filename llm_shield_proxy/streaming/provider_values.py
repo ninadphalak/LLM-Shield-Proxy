@@ -193,7 +193,7 @@ _BY_HOLDER: Dict[str, FrozenSet[str]] = {
 }
 
 
-# The replies of each resource, by the word that opens its path (`/v1/vector_stores/{id}/search`):
+# The replies of each resource, by the last two words of the path or the first known word in it (`/v1/vector_stores/{id}/search`):
 # {the steps from the top of the reply to an object, through any lists: the ids that object holds}.
 # A list of a resource holds the same objects one step down, in `data` (`_listed`). What is not named has
 # no place: `metadata`, `attributes`, arguments, what a tool returned.
@@ -230,9 +230,10 @@ _RESPONSE = {
     **_under("output", _ITEM), **_under("instructions", _ITEM), **_under("tools", _TOOL),
 }
 _BLOCK = {"": "file_id tool_use_id", "caller": "tool_id", "citations": "file_id", "content.content": "file_id"}  # Anthropic
+_STOPPED = {"": "fallback_credit_token", "resumption": "token"}  # the client sends these two back
 _CLAUDE_REPLY = {
     **_under("content", _BLOCK), **_under("incomplete_content", _BLOCK), "container.skills": "skill_id",
-    "stop_details": "fallback_credit_token",
+    **_under("stop_details", _STOPPED),
 }
 _FILE_NAMES = "name uri downloadUri"
 _OPERATION = {"": "name", "response": "parent documentName", "response.generateVideoResponse.generatedSamples.video": "uri"}
@@ -263,7 +264,12 @@ _RESOURCES: Dict[str, Dict[str, str]] = {
     }),
     "fine_tuning": _listed({"": "organization_id training_file validation_file result_files fine_tuning_job_id project_id"}),
     "images": {"data": "url"},
-    "realtime": {"tracing": "group_id", "session.tracing": "group_id", **_under("session.tools", _TOOL)},
+    # A short-lived credential for a browser: handing it to the client is what these replies are for.
+    "realtime/client_secrets": {"": "value", "session.tracing": "group_id", **_under("session.tools", _TOOL)},
+    "translations/client_secrets": {"": "value"},
+    "realtime/sessions": {"client_secret": "value", "tracing": "group_id"},
+    "realtime/transcription_sessions": {"client_secret": "value"},
+    "chatkit/sessions": {"": "client_secret"},
     "responses": {
         **_RESPONSE, **_under("data", _ITEM), **_under("item", _ITEM), **_under("response", _RESPONSE),
     },
@@ -272,9 +278,9 @@ _RESOURCES: Dict[str, Dict[str, str]] = {
     "vector_stores": _listed({"": "vector_store_id file_id"}),
     "videos": _listed({"": "remixed_from_video_id"}),
     "messages": {
-        **_listed({"": "message_batch_id"}), **_CLAUDE_REPLY, **_under("message", _CLAUDE_REPLY),
+        **_listed({"": "message_batch_id results_url"}), **_CLAUDE_REPLY, **_under("message", _CLAUDE_REPLY),
         **_under("content_block", _BLOCK), "delta.citation": "file_id", "delta.container.skills": "skill_id",
-        "delta.stop_details": "fallback_credit_token",
+        **_under("delta.stop_details", _STOPPED),
     },
     # Gemini: a stored object is called by its `name`, such as `cachedContents/abc`
     "auth_tokens": {"": "name"},
@@ -314,13 +320,26 @@ _MAX_WORD = 32
 
 def reply_place(path: str, is_post: bool = True) -> Place:
     """The place of a whole reply to a request on `path` (decoded, without its query)."""
-    if path.rstrip("/").endswith("/content"):  # a file, which the model can have written
+    if _is_file(path.strip("/")):
         return None
-    words = (word.partition(":")[0] for word in path.split("/"))
+    words = [word.partition(":")[0] for word in path.strip("/").split("/")]
     place = _place_by_route(path, is_post)
     if place.route in _STEPS:  # every step is named there
         return place
-    return place._replace(at=next((_RESOURCE_FIELDS[word] for word in words if word in _RESOURCE_FIELDS), None))
+    return place._replace(at=next((_RESOURCE_FIELDS[word] for word in ("/".join(words[-2:]), *words) if word in _RESOURCE_FIELDS), None))
+
+
+def _is_file(path: str) -> bool:
+    """True when the reply is what a file holds, which the user, the model or a tool wrote."""
+    if path.endswith(("/content", ":download")):
+        return True
+    words = path.split("/")
+    # Gemini: `fileSearchStores/{store}/media/{id}`, and `environments/{id}/files/{path of the file}`
+    for holder, kind in (("fileSearchStores", "media"), ("environments", "files")):
+        below = words[words.index(holder) + 2 :] if holder in words else []
+        if len(below) > 1 and below[0] == kind:
+            return True
+    return False
 
 
 def _place_by_route(path: str, is_post: bool) -> Where:

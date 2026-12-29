@@ -22,6 +22,7 @@ from llm_shield_proxy.api.grpc_service import _restore_whole_reply
 from llm_shield_proxy.api.main import _redact_v3_model_originated_tree, app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.provider_values import _RESOURCES
 from llm_shield_proxy.streaming.streaming import (
     SSERehydrationBuffer,
     _redact_sibling_strings,
@@ -401,7 +402,56 @@ def _assert_scanned(got: Any) -> None:
     assert text.count("_REDACTED]") == 9
 
 
-@pytest.mark.parametrize("path", ["/v1/containers/cntr_1/files/cfile_1/content", "/v1/files/file-1/content"])
+# Every route under a word of `_RESOURCES` whose reply is what a file holds, not an object of the provider.
+FILES = (
+    "/v1/files/file-1/content", "/v1/containers/cntr_1/files/cfile_1/content", "/v1/vector_stores/vs_1/files/file-1/content",
+    "/v1/skills/skill_1/content", "/v1/skills/skill_1/versions/1/content", "/v1/videos/video_1/content",
+    "/v1beta/files/abc:download", "/download/v1beta/files/abc:download", "/v1beta/fileSearchStores/s/media/blob",
+    "/v1beta/environments/e/files/out/report.json", "/v1beta/environments/e/files/files",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("path", FILES)
+def test_a_file_with_the_names_of_ids_is_scanned(httpx_mock, vk, path):
+    flat = {key: CALL for fields in _RESOURCES.values() for ids in fields.values() for key in ids.split()}
+    file = {**flat, "id": "x", "data": [flat], "files": [flat], "file": flat, "content": [flat], "response": flat}
+    httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=file)
+    assert CALL not in client.get(path, headers=vk).text
+    assert CALL.encode() not in (_restore_whole_reply(json.dumps(file).encode(), Vault(), path) or b"")
+
+
+@pytest.mark.parametrize(
+    ("path", "reply"),
+    [
+        ("/v1/messages/batches/b/results", {"custom_id": CALL, "result": {"type": "succeeded", "message": {"content": [
+            {"type": "tool_use", "name": "f", "input": {"file_id": CALL, "name": CALL}}, {"type": "text", "text": f"it is {CALL}"},
+        ]}}}),
+        ("/v1/evals/e/runs/r/output_items", {"object": "list", "data": [
+            {"datasource_item": {"file_id": CALL, "run_id": CALL}, "sample": {"output": [{"content": CALL}]}}
+        ]}),
+        ("/v1/evals/e/runs/r", {"data_source": {"source": {"content": [{"item": {"file_id": CALL, "eval_id": CALL}}]}}}),
+        ("/v1/vector_stores/vs/search", {"data": [{"content": [{"text": CALL}], "attributes": {"file_id": CALL}}]}),
+        ("/v1/threads/t/messages", {"data": [{"content": [{"text": {"value": CALL}}], "metadata": {"file_id": CALL}}]}),
+        ("/v1/conversations/c/items", {"data": [{"content": [{"text": CALL}], "output": {"file_id": CALL}}]}),
+        ("/v1/chat/completions/c/messages", {"data": [{"content": CALL, "message_batch_id": CALL}]}),
+        # An object that only the table knows gets the ids of the table, not those of its kind.
+        ("/v1/realtime/client_secrets", {"session": {"tools": [
+            {"type": "batch", "input_file_id": CALL}, {"type": "message", "content": [{"type": "file_citation", "file_id": CALL}]},
+        ]}}),
+        ("/v1/realtime/calls", {"value": CALL, "client_secret": CALL}),
+        ("/v1beta/models/m:generateContent", {"name": CALL, "nextPageToken": CALL, "models": [{"name": CALL}]}),
+    ],
+)
+def test_stored_content_in_a_reply_of_the_provider_is_scanned(httpx_mock, vk, path, reply):
+    assert CALL not in json.dumps(_ask(httpx_mock, vk, path, reply))
+
+
+def test_the_table_names_no_place_that_a_model_or_a_caller_fills():
+    steps = {step for fields in _RESOURCES.values() for path in fields for step in path.replace("metadata.output", "").split(".")}
+    assert not steps & {"metadata", "attributes", "arguments", "input", "args", "parameters", "variables", "functionCall"}
+
+
+@pytest.mark.parametrize("path", ["/v1/containers/cntr_1/files/cfile_1/content", "/v1/files/file-1/content", "/v1beta/files/abc:download"])
 def test_a_json_file_the_model_made_is_scanned(httpx_mock, vk, path):
     httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=MADE_BY_THE_MODEL)
     _assert_scanned(client.get(path, headers=vk).json())
@@ -765,6 +815,16 @@ STORED: Dict[str, Any] = {
     "claude citation stream": ("/v1/messages", lambda v: [
         {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": {"type": "char_location", "file_id": v}}}
     ]),
+    "claude text block stream": ("/v1/messages", lambda v: [{"type": "content_block_start", "index": 0, "content_block": {
+        "type": "text", "text": "", "citations": [{"type": "char_location", "file_id": v}]
+    }}]),
+    "claude batch": ("/v1/messages/batches/b", lambda v: {"type": "message_batch", "results_url": v}),
+    "claude resumption": ("/v1/messages", lambda v: {"type": "message", "content": [], "stop_details": {"resumption": {"token": v}}}),
+    "realtime secret": ("/v1/realtime/client_secrets", lambda v: {"value": v, "expires_at": 1}),
+    "translation secret": ("/v1/realtime/translations/client_secrets", lambda v: {"value": v}),
+    "realtime session": ("/v1/realtime/sessions", lambda v: {"client_secret": {"value": v, "expires_at": 1}}),
+    "transcription session": ("/v1/realtime/transcription_sessions", lambda v: {"client_secret": {"value": v}}),
+    "chatkit session": ("/v1/chatkit/sessions", lambda v: {"object": "chatkit.session", "client_secret": v}),
     "run stream": ("/v1/threads/t/runs", lambda v: [{"object": "thread.run.step.delta", "delta": {"step_details": {
         "type": "tool_calls", "tool_calls": [{"index": 0, "code_interpreter": {"outputs": [{"type": "image", "image": {"file_id": v}}]}}]
     }}}]),

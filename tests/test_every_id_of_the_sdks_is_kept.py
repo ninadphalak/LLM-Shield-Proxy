@@ -1,7 +1,7 @@
 """Reply scanning keeps every id field that the installed OpenAI, Anthropic and Gemini SDKs know.
 
 The fields are read from the SDKs' response types (tests/sdk_id_fields.py, which also says what it cannot
-see). Each one gets a random id that the detectors take for a key, and the reply must come back as sent. A new SDK
+see: among others names that end in `_url` or `_cursor`). Each one gets a random id that the detectors take for a key, and the reply must come back as sent. A new SDK
 version with an id at a place that `_RESOURCES` of `streaming/provider_values.py` does not name fails
 here. Fix: add the steps from the top of the reply to that table, or, where a model, a tool or the caller
 wrote what is there, to `WRITTEN` below.
@@ -34,8 +34,11 @@ WRITTEN = re.compile(
     r"(^|\.)((item|output|data|instructions)\.output\.(annotations\.)?(file_id|container_id)"  # of a tool call item
     r"|functionCall\.name|functionResponse\..*|(content|content_block)\.content\.citations\.file_id)$"
 )
-# One item of a conversation is the reply itself, so its `output` is at the top.
-WRITTEN_AT_THE_TOP = {("/conversations/x1/items/x1", "output.file_id"), ("/conversations/x1/items/x1", "output.annotations.file_id")}
+# One item of a conversation is the reply itself, so its `output` is at the top. The secret of a cancelled session is of no use.
+SCANNED_ANYWAY = {
+    ("/conversations/x1/items/x1", "output.file_id"), ("/conversations/x1/items/x1", "output.annotations.file_id"),
+    ("/chatkit/sessions/x1/cancel", "client_secret"),
+}  # fmt: skip
 # Resources whose ids are not all in the table yet: administration, and agents that the provider hosts.
 NOT_YET = {
     "openai": {"agents", "organization", "projects", "safety", "vaults", "webhook_endpoints"},
@@ -50,8 +53,10 @@ FOUND = {
     "openai": (3000, {
         ("/vector_stores/x1/search", "data.file_id"), ("/fine_tuning/jobs/x1", "organization_id"),
         ("/responses", "response.previous_response_id"), ("/threads/x1/runs", "delta.content.image_file.file_id"),
+        ("/realtime/client_secrets", "value"), ("/realtime/sessions", "client_secret.value"), ("/chatkit/sessions", "client_secret"),
     }),
-    "anthropic": (1000, {("/v1/messages", "content.citations.file_id"), ("/v1/files", "next_page")}),
+    "anthropic": (1000, {("/v1/messages", "content.citations.file_id"), ("/v1/files", "next_page"), ("/v1/messages/batches/x1", "results_url"),
+        ("/v1/messages", "stop_details.resumption.token"),}),
     "gemini": (150, {
         ("/v1beta/cachedContents", "name"), ("/v1beta/files", "files.uri"), ("/v1beta/files", "nextPageToken"),
         ("/v1beta/models/m/operations/o", "response.generateVideoResponse.generatedSamples.video.uri"),
@@ -66,7 +71,7 @@ def _is_kept(field: IdField) -> bool:
 
 
 def _is_written(field: IdField) -> bool:
-    return bool(WRITTEN.search(field.name)) or (field.path, field.name) in WRITTEN_AT_THE_TOP
+    return bool(WRITTEN.search(field.name)) or (field.path, field.name) in SCANNED_ANYWAY
 
 
 @pytest.mark.parametrize("sdk", NOT_YET)

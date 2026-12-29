@@ -61,6 +61,8 @@ class Provider(StubHandler):
             ]  # fmt: skip
             page = {"object": "vector_store.search_results.page", "search_query": ["notes"], "data": found}
             self._json({**page, "has_more": False, "next_page": None})
+        elif path.endswith("/realtime/client_secrets"):
+            self._json({"value": self._new("ek_", 40), "expires_at": 1, "session": {"type": "realtime", "object": "realtime.session"}})
         else:
             self._json({"error": {"message": f"the stub has no {path}"}}, 404)
 
@@ -70,7 +72,19 @@ class Provider(StubHandler):
             known = path.endswith(f"/{cache}")
             self._json({"name": cache, **TIMES} if known else {"error": {"code": 404, "message": "no such cache"}}, 200 if known else 404)
             return
+        if path.endswith("/results"):  # the SDK takes the address out of the batch
+            message = {"id": "msg_1", "type": "message", "role": "assistant", "model": MODEL, "content": [], "usage": {"input_tokens": 1, "output_tokens": 1}}
+            found = {"custom_id": "mail-0", "result": {"type": "succeeded", "message": message}}
+            self._json(found if f"{self.server.url}{path}" == self.made[-1] else {}, 200)
+            return
         self.made.clear()
+        if path.startswith("/v1/messages/batches/"):
+            batch = self._new("msgbatch_01", 22)
+            self.made.append(f"{self.server.url}/v1/messages/batches/{batch}/results")
+            counts = {"processing": 0, "succeeded": 1, "errored": 0, "canceled": 0, "expired": 0}
+            self._json({"id": batch, "type": "message_batch", "processing_status": "ended", "request_counts": counts, "results_url": self.made[-1],
+                        "created_at": "2026-12-01T10:00:00Z", "expires_at": "2026-12-02T10:00:00Z"})  # fmt: skip
+            return
         files = [self._new("file-", 22) for _ in range(3)]
         self._json({
             "id": "ftjob-1", "object": "fine_tuning.job", "created_at": 1, "finished_at": 2, "model": MODEL, "seed": 1, "error": None,
@@ -131,4 +145,23 @@ def test_the_ids_of_a_fine_tuning_job(shield):
         job = _openai(url).fine_tuning.jobs.retrieve("ftjob-1")
         changed.append(_changed(Provider.made, [job.training_file, job.validation_file, *job.result_files, job.organization_id]))
         assert (job.metadata["contact"] == ADDRESS) is (profile != "strict")
+    _assert_none(changed)
+
+
+def test_the_results_link_of_a_message_batch(shield):
+    client = _sdk("anthropic").Anthropic(base_url=shield[1], api_key=CLIENT_KEY, max_retries=0, timeout=30)
+    changed = []
+    for _ in range(ROUNDS):
+        batch = client.messages.batches.retrieve("msgbatch_1")
+        changed.append(_changed(Provider.made, [batch.id, batch.results_url]))
+        if not changed[-1]:
+            assert [line.custom_id for line in client.messages.batches.results("msgbatch_1")] == ["mail-0"]
+    _assert_none(changed)
+
+
+def test_the_secret_of_a_realtime_session(shield):
+    changed = []
+    for _ in range(ROUNDS):
+        made = _openai(shield[1]).realtime.client_secrets.create(session={"type": "realtime"})
+        changed.append(_changed(Provider.made, [made.value]))
     _assert_none(changed)

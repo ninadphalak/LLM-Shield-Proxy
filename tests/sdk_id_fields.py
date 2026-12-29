@@ -5,8 +5,8 @@ the path it calls and each place in the type of its reply where a field named li
 
 What this cannot see: a reply the SDK gives no type for (files, the JSON lines of a batch, websockets), a
 Gemini request that is made in the `_gaos` part of google-genai (`interactions`, `agents`, ...), an id whose
-name does not say so (`_NAMED_LIKE_AN_ID`; a link under `url` is not looked for), and what a free-form
-object such as `metadata` holds. The field `id` is left out: reply scanning reads it nowhere.
+name does not say so, and what a free-form object such as `metadata` holds. `_NAMED_LIKE_AN_ID` is the rule
+for names: a field `url`, or one that ends in `_url` (but for `results_url`) or `_cursor`, is not looked for. The field `id` is left out: reply scanning reads it nowhere.
 """
 
 from __future__ import annotations
@@ -21,7 +21,9 @@ from typing import Any, Iterator, NamedTuple, Optional
 
 import pydantic
 
-_NAMED_LIKE_AN_ID = re.compile(r"(_ids?|_files?|_page|_token|_uri|[a-z]Ids?|PageToken|Uri|sFile|^uri|^parent|^documentName)$")
+_NAMED_LIKE_AN_ID = re.compile(r"(_ids?|_files?|_page|_token|_uri|[a-z]Ids?|PageToken|Uri|sFile|^uri|^parent|^documentName|^results_url|^client_secret)$")
+# Credentials that the client needs or sends back: `value` and `token` say so only by the type that holds them.
+_CREDENTIAL = re.compile(r"ClientSecret|ResumptionAvailable")
 _CALLS = {"_get", "_post", "_put", "_patch", "_delete", "_get_api_list"}
 _KINDS = ("type", "object", "role")
 
@@ -177,7 +179,8 @@ def id_fields(name: str) -> list[IdField]:
             return (([field.serialization_alias or field.alias or key], field.annotation) for key, field in model.model_fields.items())
 
     def is_id(model: Any, key: str) -> bool:
-        return bool(_NAMED_LIKE_AN_ID.search(key)) or (name == "gemini" and key == "name")
+        credential = key in ("value", "token") and _CREDENTIAL.search(model.__name__)
+        return bool(_NAMED_LIKE_AN_ID.search(key) or credential) or (name == "gemini" and key == "name")
 
     found = {IdField(re.sub(r"\{\w+\}", "x1", path), steps) for path, model in replies for steps in _fields(model, wire, is_id)}
     return sorted(found, key=lambda field: (field.path, field.name, repr(field)))
