@@ -107,6 +107,63 @@ def url_setting_problems(settings: Any) -> List[str]:
     return [problem for problem in problems if problem]
 
 
+def extra_providers_refusal(settings: Any, vault_was_read: bool = False) -> str:
+    """The refusal line for EXTRA_PROVIDERS next to other settings and the environment, or "".
+
+    Its own form is checked when it is read (core/extra_providers.py)."""
+    from llm_shield_proxy.core import extra_providers
+
+    entries = extra_providers.configured(settings)
+    if entries and settings.AIR_GAPPED_MODE:
+        return (
+            "EXTRA_PROVIDERS cannot be used with AIR_GAPPED_MODE: its requests would not go through the egress gateway. "
+            "Unset one of them."
+        )
+    if settings.ENABLE_VAULT_SECRETS and not vault_was_read:
+        return ""  # the key can come from there
+    for entry in entries.values():
+        if entry.key_name and not extra_providers.key_of(entry, settings.ENABLE_VAULT_SECRETS):
+            return extra_providers.missing_key_text(entry)
+    return ""
+
+
+def _is_this_computer(host: str) -> bool:
+    """Whether `host`, from an address the operator set, names this computer. String work, no pattern."""
+    if host == "localhost" or host.endswith(".localhost") or host in ("::1", "host.docker.internal"):
+        return True
+    rest = host[4:]
+    return host.startswith("127.") and bool(rest) and all(char in "0123456789." for char in rest)
+
+
+def _named_provider_lines(settings: Any) -> List[str]:
+    from llm_shield_proxy.core import extra_providers
+
+    return [
+        f"  Named provider {entry.name}: {url_for_log(entry.address)}, "
+        + (f"key from {entry.key_name}" if entry.key_name else "no key")
+        for entry in extra_providers.configured(settings).values()
+    ]
+
+
+def keys_over_plain_http(settings: Any) -> str:
+    """The warning for named providers whose key leaves this computer unencrypted, or ""."""
+    from llm_shield_proxy.core import extra_providers
+
+    names = [
+        entry.name
+        for entry in extra_providers.configured(settings).values()
+        if entry.key_name
+        and entry.address.startswith("http://")
+        and not _is_this_computer(urlparse(entry.address).hostname or "")
+    ]
+    if not names:
+        return ""
+    return (
+        f"EXTRA_PROVIDERS: the key of {', '.join(names)} goes over plain http to another computer. "
+        "Use an https:// address, unless the network between them is trusted."
+    )
+
+
 # Ends a refusal for processes without a shared store: the setting that starts anyway.
 SHARED_STATE_WARN_HINT = "Or set SHARED_STATE_CHECK=warn to start anyway."
 
@@ -246,6 +303,7 @@ def _check_before_workers(settings: Any) -> None:
         or (bedrock_sigv4_check(settings)[0] if find_spec("botocore") is None else "")
         or name_service_problem
         or query_forward_refusal(settings)
+        or extra_providers_refusal(settings)
         # With Vault on the key can come from there, so only a worker knows it.
         or ("" if settings.ENABLE_VAULT_SECRETS else weak_key_refusal(settings.SHIELD_ENCRYPTION_KEY, settings.removed_settings_text()))
     )
@@ -399,7 +457,7 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(ner_plugin_refusal)
     if ner_plugin_warning:
         server_log.warning("%s", ner_plugin_warning)
-    refusal = query_forward_refusal(settings)
+    refusal = query_forward_refusal(settings) or extra_providers_refusal(settings)
     if refusal:
         raise StartupRefusal(refusal)
     refusal, warning = redaction_choices_check(settings, pii_engine)
@@ -410,6 +468,9 @@ def check_before_serving(settings: Any) -> None:
         raise StartupRefusal(refusal)
     if warning_sigv4:
         server_log.warning("%s", warning_sigv4)
+    if warning:
+        server_log.warning("%s", warning)
+    warning = keys_over_plain_http(settings)
     if warning:
         server_log.warning("%s", warning)
     if settings.CUSTOM_REGEX_PATH:
@@ -692,13 +753,16 @@ def _provider_key_state(settings: Any) -> str:
     if provider_routes.path_decides():
         return "yes" if any(map(provider_routes.provider_key, provider_routes.LABELS)) else NO_PROVIDER_KEY
     host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
-    return "yes" if resolve_upstream_key(host) else NO_PROVIDER_KEY
+    if resolve_upstream_key(host):
+        return "yes"
+    return NO_KEY_FOR_LOCAL_ADDRESS if provider_routes.keyless_address() else NO_PROVIDER_KEY
 
 
 # Shown after "no": a Shield that serves only /v1/guard/* (LiteLLM's guardrail) needs no
 # provider key. The provider routes may not need one either: a role can carry its own key,
 # and BYOK passthrough forwards the client's key. A proxy-mode operator still reads "no" first.
 NO_PROVIDER_KEY = "no (/v1/guard/* needs none)"
+NO_KEY_FOR_LOCAL_ADDRESS = "no (requests go to this local address without a key)"
 
 
 def _keys_without_a_role(settings: Any) -> str:
@@ -844,7 +908,7 @@ def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
         lines.append(f"  Listen address: {LISTEN_ADDRESS}")
-    lines += _forwarding_lines(settings)
+    lines += _forwarding_lines(settings) + _named_provider_lines(settings)
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
         if settings.FALLBACK_BASE_URL and not on_egress_gateway(settings.FALLBACK_BASE_URL, settings.EGRESS_GATEWAY_URL):

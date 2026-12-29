@@ -140,8 +140,8 @@ def test_nothing_else_gets_the_login(case, held_key, provider, monkeypatch):
     sent = provider.get_requests()
     assert not any(LOGIN.encode() in _everything(one) for one in sent)
     if held_key is None:
-        # 500 without the setting, as before it. With it, a 400 that says why: Claude Code retries a 500.
-        assert response.status_code == (500 if case == "the setting is off" else 400) and sent == []
+        # 400, which says why: Claude Code retries a 500.
+        assert response.status_code == 400 and sent == []
         message = response.json()["error"]["message"]
         assert "set " in message.lower()
         assert case == "the setting is off" or f"request to {request.get('path', '/v1/messages')}" in message

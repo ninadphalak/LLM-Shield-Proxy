@@ -92,8 +92,9 @@ def _names() -> frozenset[str]:
 
     # identity.py reads a role's issuers as `allowed_issuers` only, so the upper-case name does
     # nothing in a role. masking.py reads its two keys in upper case too. A profile is applied when
-    # the global settings are built, so in a role it would do nothing either.
-    settings = Settings.model_fields.keys() - {"ALLOWED_ISSUERS", "SHIELD_PROFILE"}
+    # the global settings are built, so in a role it would do nothing either. EXTRA_PROVIDERS is read
+    # before the caller's role is known.
+    settings = Settings.model_fields.keys() - {"ALLOWED_ISSUERS", "SHIELD_PROFILE", "EXTRA_PROVIDERS"}
     return frozenset({*settings, *ROLE_KEYS, "ENFORCED_MASKING_MODE", "ALLOWED_MASKING_MODES"})
 
 

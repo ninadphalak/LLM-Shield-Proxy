@@ -245,7 +245,8 @@ def test_a_proxy_key_is_used_before_the_clients_own_provider_key(name, value, pr
     refused = _send("chat", {HEADER: KEY, name: value})
     assert refused.status_code == 400
     assert "Leave X-Shield-Virtual-Key out" in refused.json()["error"]["message"]
-    assert _send("chat", {HEADER: KEY}).status_code == 500  # nothing the client can change, as before
+    missing = _send("chat", {HEADER: KEY})
+    assert missing.status_code == 400 and missing.json()["error"]["code"] == "provider_key_missing"
     assert len(provider.get_requests()) == 1
 
 
