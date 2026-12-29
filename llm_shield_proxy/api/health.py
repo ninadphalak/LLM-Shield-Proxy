@@ -91,6 +91,13 @@ def _name_redaction_state(ner_coverage: dict) -> str:
     return "ok"
 
 
+def _redis_state(healthy: bool) -> str:
+    """ok, degraded (no answer to PING) or disabled (no REDIS_URL, the word ext_proc uses)."""
+    if not healthy:
+        return "degraded"
+    return "ok" if isinstance(vault_store, RedisVaultStore) else "disabled"
+
+
 def _ext_proc_state() -> str:
     from llm_shield_proxy.api.main import ext_proc_state
 
@@ -133,7 +140,7 @@ async def readiness_probe() -> JSONResponse:
     components = {
         "pii_engine": "ok" if pii_healthy else "degraded",
         "vault": "ok" if vault_healthy else "degraded",
-        "redis": "ok" if redis_healthy else "degraded",
+        "redis": _redis_state(redis_healthy),
         "name_redaction": _name_redaction_state(ner_coverage),
         "ext_proc": _ext_proc_state(),
     }
