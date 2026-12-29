@@ -14,13 +14,14 @@ import random
 import re
 import string
 import uuid
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Iterator, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import request_walk
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.vault import Vault
@@ -342,3 +343,38 @@ FIELD_NAMES = {
 ], ids=["text", "tool input", "tool result", "metadata", "batch input", "function tool", "gemini result", "converse input", "store"])  # fmt: skip
 def test_the_new_names_anywhere_else_are_scanned(route, body):
     assert LONG not in json.dumps(_walked(route, body))
+
+
+def _places(place: Any, path: str = "") -> Iterator[Tuple[str, str]]:
+    """(kind, path) of every id and sealed value at or below `place`."""
+    if place.kind in (request_walk.ID, request_walk.SEALED):
+        yield place.kind, path
+    for key, below in place.fields.items():
+        yield from _places(below, f"{path}.{key}".lstrip("."))
+    for step, below in (*(("[]", items) for items in [place.items] if items), *((f"[{k}]", b) for k, b in place.typed_items.items())):
+        yield from _places(below, path + step)
+
+
+def _at(path: str, value: Any) -> Any:
+    for step in reversed(re.findall(r"\[[^\]]*\]|[^.\[\]]+", path)):
+        if step.startswith("["):
+            value = [value if step == "[]" else {"type": step[1:-1], **value}]
+        else:
+            value = {step: value}
+    return value
+
+
+@pytest.mark.parametrize("name", request_walk.BODIES)
+def test_no_place_of_the_table_lets_a_known_kind_of_value_through(name):
+    """At each id and sealed place of each format, also those that no case above names."""
+    values = ["marta.kowalczyk@corp-mail.org", "4111 1111 1111 1111", f"sk-proj-{LONG[5:]}"]
+    for _, path in set(_places(request_walk.BODIES[name])):
+        for value in values:
+            assert value not in json.dumps(pii_engine.redact_payload(_at(path, value), Vault(), request_format=name)), path
+
+
+def test_no_place_is_inside_data_of_the_caller_or_of_a_tool():
+    free = re.compile(
+        r"(?:^|\.)(?:metadata|arguments|args|response|parameters|text|functionCall\.args)(?:[.\[]|$)|content(?:\[\w*\])+\.input[.\[]|toolUse\.input")
+    found = [path for body in request_walk.BODIES.values() for _, path in _places(body)]
+    assert len(found) > 500 and [path for path in found if free.search(path)] == []
