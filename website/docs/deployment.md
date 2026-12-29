@@ -56,8 +56,21 @@ The `Profile:` line at start-up names the profile, the settings it changed and t
 
 Before you choose `strict`:
 
-- With reply scanning on, pictures and sound inside chat, Responses and Gemini replies can still be changed;
-  leave reply scanning off for those (`ENABLE_RESPONSE_PII_REDACTION=false`).
+- With reply scanning on, these arrive as the provider sent them: sound in a chat completion, pictures and sound
+  in a Responses reply, pictures from the images endpoint, and pictures, sound and video in a Gemini reply. The
+  proxy does not read their bytes, so text inside them is not found.
+- The source links of a Gemini search (`groundingChunks`) keep their long random part, so a random key without a
+  known form or label is not found there. An address, a card number and a known kind of key are still replaced.
+- With reply scanning on, these can still be changed, so the file or link can break:
+    - files whose type is text, such as SVG and CSV, and PDF files, also the ones an Anthropic web fetch returns;
+    - pictures at other places, such as OpenRouter's `message.images` and Bedrock replies, and speech from
+      `/v1/audio/speech` when it is streamed as events;
+    - links that hold a long number, such as Google Maps links (`?cid=...`), because the number reads as a card
+      or phone number;
+    - links with a long random part outside a Gemini reply's `groundingChunks`, for example in the text or in the
+      HTML that Gemini gives for its search suggestions (`renderedContent`).
+
+  If you need one of these unchanged, leave reply scanning off (`ENABLE_RESPONSE_PII_REDACTION=false`).
 - It refuses ordinary pictures sent as Ollama `images` or as Bedrock Converse images, when the base64 text is
   longer than `PAYLOAD_MAX_REDACT_STRING_LENGTH` (8192 characters). If you send such pictures, set
   `UNMAPPED_BLOB_POLICY=warn` beside `strict`. See

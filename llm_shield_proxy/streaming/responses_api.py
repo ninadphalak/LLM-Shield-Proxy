@@ -7,7 +7,7 @@ that is not streamed is restored by `reply_restore.restore_reply`, in every stri
 
 Restored: message text and refusal parts, function_call `arguments` (as JSON text, so they
 still parse), custom_tool_call `input`, reasoning summary and reasoning text, local_shell_call
-commands, and the `output_text` convenience field. Everything else passes through as sent:
+commands, the `revised_prompt` of a generated picture, and the `output_text` convenience field. Everything else passes through as sent:
 ids, status, usage, annotations, `encrypted_content`, the echoed `instructions` and `tools`.
 """
 
@@ -20,6 +20,7 @@ from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.security.canary import text_holds_canary
 from llm_shield_proxy.streaming.logprobs import drop_logprobs, match_text
+from llm_shield_proxy.streaming.provider_values import ROOT, Place
 from llm_shield_proxy.streaming.streaming import (
     MAX_STREAM_WINDOWS,
     CanaryTripped,
@@ -95,6 +96,8 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
         item["arguments"] = restore_json(item["arguments"])
     elif kind == "custom_tool_call" and isinstance(item.get("input"), str):
         item["input"] = restore(item["input"])
+    elif kind == "image_generation_call" and isinstance(item.get("revised_prompt"), str):
+        item["revised_prompt"] = restore(item["revised_prompt"])
     elif kind == "reasoning":
         # The summary and the reasoning text; `encrypted_content` is sealed and never touched.
         for key in ("summary", "content"):
@@ -139,13 +142,15 @@ class ResponsesStreamRestorer:
     `sequence_number`, so every number the provider sent stays as it was.
     """
 
-    def __init__(self, vault: Any, max_output_bytes: int, canary: Optional[str], tails: _SiblingPathTails) -> None:
+    def __init__(self, vault: Any, max_output_bytes: int, canary: Optional[str], tails: _SiblingPathTails,
+                 place: Place = ROOT) -> None:
         self._vault = vault
         self.past_url = ""  # see `streaming.restore_past_windows`
         self._json_vault: Any = json_escaped_vault(vault)
         self._max_output_bytes = max_output_bytes
         self._canary = canary
         self._tails = tails
+        self._place = place  # of every event, from the path (`provider_values.reply_place`)
         # (output_index, channel, sub-index) -> (window, identity fields of its delta events).
         self._windows: Dict[Tuple[Any, ...], Tuple[SSERehydrationBuffer, Dict[str, Any]]] = {}
         # The response scan of fields outside the delta channels borrows this window.
@@ -252,7 +257,7 @@ class ResponsesStreamRestorer:
             # Only a delta goes on from the event before it. Any other event holds whole texts, and the
             # next one of its type is about another part or call.
             tails = self._tails if suffix == "delta" else None
-            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=tails)
+            swept = _redact_sibling_strings(event, self._plain, skip_content=False, tails=tails, place=self._place)
             self._changed = swept != event
             event = swept
         self._budget = self._max_output_bytes
