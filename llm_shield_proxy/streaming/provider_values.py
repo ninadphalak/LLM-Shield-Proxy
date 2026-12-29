@@ -267,8 +267,8 @@ _RESOURCES: Dict[str, Dict[str, str]] = {
     # A short-lived credential for a browser: handing it to the client is what these replies are for.
     "realtime/client_secrets": {"": "value", "session.tracing": "group_id", **_under("session.tools", _TOOL)},
     "translations/client_secrets": {"": "value"},
-    "realtime/sessions": {"client_secret": "value", "tracing": "group_id"},
-    "realtime/transcription_sessions": {"client_secret": "value"},
+    "realtime/sessions": {"client_secret": "value", "tracing": "group_id"},  # nosec B105 - field names, not a secret
+    "realtime/transcription_sessions": {"client_secret": "value"},  # nosec B105 - field names, not a secret
     "chatkit/sessions": {"": "client_secret"},
     "responses": {
         **_RESPONSE, **_under("data", _ITEM), **_under("item", _ITEM), **_under("response", _RESPONSE),
