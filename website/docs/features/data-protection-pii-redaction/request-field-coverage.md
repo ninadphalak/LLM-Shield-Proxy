@@ -215,14 +215,17 @@ server's reply, not from the request.
 Some values carry structure rather than prose. Rewriting a real one does not protect
 anybody and can break the request: a tool result stops matching its call, a schema stops
 validating, a model name stops resolving. No string is passed unscanned because of the name
-of its key, though. These are read by the structured detectors only: email, SSN, a card
+of its key, though. The one exception is by place: the
+[token for a remote MCP server](#ids-sealed-values-and-mcp-tokens-by-place). These are read by the structured detectors only: email, SSN, a card
 number with a payment IIN and a valid check digit, IBAN, AWS key ids, OpenAI and Anthropic
 keys, GitHub and Slack tokens, JWTs and private keys. A key that text finds only by its
 entropy (a Google API key, a Stripe, GitLab or Hugging Face key) is not looked for there. These
 fields are:
 
 - tool call and item ids (`id`, `tool_call_id`, `tool_use_id`, `call_id`, `file_id`) and tool
-  names (`name` of a tool call, function or content block), at any depth for the id keys;
+  names (`name` of a tool call, function or content block) in a message, a content block or a Responses
+  input item. The id keys count further down in one of these too, but not in the input of an OpenAI or
+  Anthropic tool call, and not elsewhere in the body. Ids elsewhere: see [the next section](#ids-sealed-values-and-mcp-tokens-by-place);
 - signatures (`signature`, `thought_signature`, `encrypted_content`, and Gemini's
   `thoughtSignature` in a part of `contents`) that are not encoded binary;
 - a block's `type`, a message's `role`, a document source's `media_type`;
@@ -261,6 +264,37 @@ in [`policies.yaml`](/docs/policies): a key listed there is skipped whole, never
 JSON is schemaless, so a deployment's own field names cannot be known in advance; naming them
 is how you declare them. Sibling fields are still walked. Inside `enum`, `const`, `default`
 and `examples` the built-in keys are only field names, so they are scanned in full there.
+
+## Ids, sealed values and MCP tokens by place
+
+A provider's id is long and random, as a key is. An application sends ids back in many other fields: a file in a
+vector store, a skill, a Gemini cache. The proxy knows these fields by their place: the route, and the full path from the top of
+the body. A field with the same name in a text, a tool call's input, a tool result's text or `metadata` is
+data, and is scanned as data.
+
+| Kind | Fields | What the proxy does |
+| :--- | :--- | :--- |
+| Ids | OpenAI: the ids in Responses, conversations, vector stores, batches, fine-tuning jobs, assistants, threads, containers and Realtime sessions made over HTTP. Anthropic: containers and `skill_id`, `caller.tool_id`, `custom_id`, and every id of a conversation in a message batch. Gemini: `cachedContent`, file search stores, function call ids, the Interactions API. Bedrock Converse: `toolUseId`. | Only the detector for long random strings is left out. An email address, a phone or card number, a labelled key, a key in a known format, or a value the session knows from another text is still replaced. |
+| Sealed values | A citation's `encrypted_index`; `encrypted_stdout`; signatures, encrypted content and `redacted_thinking` data in a message batch or a stored conversation; the reasoning `signature` and `redactedContent` of Bedrock Converse; continuation tokens. | Sent as written when it is encoded binary (at least 128 characters of base64, as described above) or passes as an id. Any other string is scanned as text. |
+| Token for a remote MCP server | `authorization` of an OpenAI tool of type `mcp`; `authorization_token` in Anthropic's `mcp_servers`; in the `headers` of an OpenAI or Gemini MCP server, each header with a credential's name (`Authorization`, `X-Api-Key`, a name that ends in `-token`, and the others under [Request headers](#request-headers)). | **Sent as written and not scanned.** |
+
+**The provider receives that MCP token.** You put it in the request so that the provider can log in to the MCP server,
+and any other value would fail there. No setting changes this. If the provider must not have the token,
+do not give it the server as a tool: call the MCP server from your own application. The other headers of the server, its
+URL and its description are scanned.
+
+The list is made from the request types of the OpenAI, Anthropic and Google Python SDKs. A test reads those types again each week and
+fails when a new SDK has an id field that is not on it.
+
+It does not work for these yet, and an id there can still be replaced:
+
+- organization and project administration, evals, and the hosted agents of OpenAI, Anthropic and Google;
+- the websocket APIs and file uploads, which the proxy does not carry;
+- an MCP server given to `chat/completions`, as some gateways accept;
+- a field that only a compatible server or a gateway defines, and a new field until the list has it.
+
+To send such a field as written, list its name in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. It is then not
+scanned in other places of the body either.
 
 ## Numbers that are sent as they are
 
@@ -940,4 +974,5 @@ detection in it is written as `[key]`.
 - `benchmarks/payload_walk_latency.py`
 - `tests/test_pii_engine.py`
 - `tests/test_tool_definition_redaction.py`, `tests/test_tool_description_values.py`, `tests/test_every_request_field_is_read.py`,
+  `tests/test_ids_the_client_sends_back.py`, `tests/test_every_sdk_id_field_has_a_place.py`, `tests/test_real_clients_ids_in_requests.py`,
   `tests/test_text_files_in_any_script_are_scanned.py`
