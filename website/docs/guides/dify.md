@@ -36,7 +36,8 @@ Until it is on the Dify Marketplace, you install it as a local package built fro
 
 1. Get the source and build the package with Dify's
    [plug-in command line tool](https://github.com/langgenius/dify-plugin-daemon/releases)
-   (0.6.20 was used):
+   (0.6.20 was used). The download is named for your system, such as `dify-plugin-linux-amd64`. Make it executable
+   (`chmod +x`) and use its name in place of `dify` below:
 
    ```bash
    git clone https://github.com/ninadphalak/LLM-Shield-Proxy.git
@@ -45,8 +46,8 @@ Until it is on the Dify Marketplace, you install it as a local package built fro
 
    This writes `dify.difypkg`.
 
-2. The package is not signed. In Dify's `docker/.env`, set `FORCE_VERIFYING_SIGNATURE=false` and
-   restart Dify. This lets Dify install any unsigned plug-in.
+2. The package is not signed. Add the line `FORCE_VERIFYING_SIGNATURE=false` to Dify's `docker/.env`,
+   which does not have it yet, and restart Dify. This lets Dify install any unsigned plug-in.
 3. In Dify, install `dify.difypkg` as a local package file on the **Plugins** page.
 4. Open **Settings**, **Model Provider**, **LLM-Shield-Proxy** and add a model: the model's name,
    the proxy's address without `/v1`, and a key from `VALID_VIRTUAL_KEYS`. The other fields are

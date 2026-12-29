@@ -25,7 +25,7 @@ provider receives `Write to mmoody@example.net`. You read a reply about `jane.do
    ```
 
    `open-webui` is the name of your Open WebUI container.
-2. Add this function to Open WebUI and turn it on. You can add it from its page in
+2. Add this function to Open WebUI, under **Admin Panel**, **Functions**, and turn it on. You can add it from its page in
    [Open WebUI's community catalogue](https://openwebui.com/posts/c04f987a-d0d7-4a84-a678-b175f4306962) with **Get function**, or paste
    the file, whichever you prefer. Then turn on **Global**. Without it, the filter runs only on models that select it.
 3. Open the function's Valves. Set `proxy_url` to `http://shield:8000`, without `/v1`. Set `api_key` to the key from
@@ -75,6 +75,9 @@ Tested on Open WebUI 0.14.3.
   from start to end is handled.
 - The rest of a reply when the proxy stops in the middle of it. The chat then says so.
 - In the chat, a reply that is not streamed shows the made-up values for a moment before they are replaced.
+
+**Pasted JSON.** A text that is JSON from start to end can be written out again before the model sees it, for example
+without its indentation or with a number in a shorter form.
 
 **Cost per message.** Two calls to the proxy before the model is asked, and one or two more when earlier text holds
 replaced values. When something was replaced, each streamed chunk adds one call.
