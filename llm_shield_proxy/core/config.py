@@ -498,8 +498,16 @@ class Settings(BaseSettings):
         default="https://api.openai.com",
         description=(
             "The address every request goes to. When it is not set, and the proxy has ANTHROPIC_API_KEY or "
-            "GEMINI_API_KEY (or ANTHROPIC_LOGIN_PASSTHROUGH is on), the path of each request names its provider: "
-            "OpenAI, Anthropic or Gemini. Set it, also to its default value, to send everything to one address."
+            "GEMINI_API_KEY (or EXTRA_PROVIDERS is set, or ANTHROPIC_LOGIN_PASSTHROUGH is on), the path of each "
+            "request names its provider: OpenAI, Anthropic, Gemini or a named one. Set it, also to its default value, to send everything to one address."
+        ),
+    )
+    EXTRA_PROVIDERS: str = Field(
+        default="",
+        description=(
+            "Providers with a name next to the cloud ones, such as a local model server: name=address, then "
+            "optionally a space and the name of the environment variable that holds the provider's key. Entries "
+            "are separated by commas. Clients reach each one under /<name>/, for example /ollama/v1."
         ),
     )
     UPSTREAM_API_KEY: Optional[str] = Field(default=None, description="Fallback upstream API key")
@@ -1593,6 +1601,14 @@ class Settings(BaseSettings):
             return read_profile(name)
         except ProfileFileError as exc:
             raise PydanticCustomError("profile_file", "{problem}", {"problem": str(exc)}) from None
+
+    @field_validator("EXTRA_PROVIDERS")
+    @classmethod
+    def extra_providers_are_usable(cls, value: str) -> str:
+        from llm_shield_proxy.core.extra_providers import parse
+
+        parse(value, frozenset(name.upper() for name in cls.model_fields) | ENVIRONMENT_ONLY_SETTINGS)
+        return value
 
     @field_validator("SHIELD_DEFAULT_MASKING_MODE")
     @classmethod

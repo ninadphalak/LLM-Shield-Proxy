@@ -166,14 +166,14 @@ def test_missing_upstream_key_returns_clean_error(monkeypatch):
         headers={"Authorization": "Bearer sk-proxy-test"},
         json={"model": "gpt-4", "messages": []},
     )
-    assert res.status_code == 500
+    assert res.status_code == 400  # an SDK would send a 500 again
     assert "error" in res.json()
-    assert res.json()["error"]["type"] == "proxy_misconfiguration"
+    assert res.json()["error"]["code"] == "provider_key_missing"
     assert "Upstream provider API Key is missing in proxy configuration" in res.json()["error"]["message"]
 
 
 def test_missing_upstream_key_error_names_the_setting(monkeypatch):
-    """A 500 that does not say which variable to set sent people to the wrong one."""
+    """An error that does not say which variable to set sent people to the wrong one."""
     monkeypatch.setattr("llm_shield_proxy.core.config.settings._valid_virtual_keys_set", frozenset(["sk-proxy-test"]))
     monkeypatch.setattr("llm_shield_proxy.core.config.settings.OPENAI_API_KEY", None)
     monkeypatch.setattr("llm_shield_proxy.core.config.settings.UPSTREAM_API_KEY", None)
@@ -182,11 +182,11 @@ def test_missing_upstream_key_error_names_the_setting(monkeypatch):
 
     monkeypatch.setattr("llm_shield_proxy.core.config.settings.UPSTREAM_BASE_URL", "https://api.openai.com")
     message = client.post("/v1/chat/completions", headers=headers, json=body).json()["error"]["message"]
-    assert message.endswith("Set OPENAI_API_KEY or UPSTREAM_API_KEY.")
+    assert "Set OPENAI_API_KEY or UPSTREAM_API_KEY on the proxy. For a server that needs no key" in message
 
-    monkeypatch.setattr("llm_shield_proxy.core.config.settings.UPSTREAM_BASE_URL", "http://127.0.0.1:8765/v1")
+    monkeypatch.setattr("llm_shield_proxy.core.config.settings.UPSTREAM_BASE_URL", "https://gateway.example/v1")
     message = client.post("/v1/chat/completions", headers=headers, json=body).json()["error"]["message"]
-    assert message.endswith("Set UPSTREAM_API_KEY.")
+    assert "Set UPSTREAM_API_KEY on the proxy." in message and "EXTRA_PROVIDERS" in message
 
 
 def test_rejected_client_key_error_names_the_setting(monkeypatch):
