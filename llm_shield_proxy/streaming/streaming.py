@@ -1438,7 +1438,8 @@ async def rehydrate_sse_stream(
             redaction on, every other field of the event is scanned here."""
             if settings.ENABLE_RESPONSE_PII_REDACTION:
                 aside = {(id(holder), field)}
-                event = _redact_sibling_strings(event, _borrowed_window(), skip_content=False, tails=tails, aside=aside)
+                window = _borrowed_window()
+                event = _redact_sibling_strings(event, window, skip_content=False, tails=tails, aside=aside, place=reply_at)
             return f"data: {event_json(event)}"
 
         def _restore_whole(text: str) -> str:
@@ -1943,7 +1944,7 @@ async def rehydrate_sse_stream(
                                         citation_event = data_obj
                                         if settings.ENABLE_RESPONSE_PII_REDACTION:
                                             citation_event = _redact_sibling_strings(
-                                                data_obj, _borrowed_window(), skip_content=False
+                                                data_obj, _borrowed_window(), skip_content=False, place=reply_at
                                             )
                                         citation_changed = restore_citation(
                                             citation_event["delta"].get("citation"), _restore_whole
