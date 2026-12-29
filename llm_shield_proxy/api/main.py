@@ -151,7 +151,7 @@ install_error_type_filter()
 # hpack logs decoded header values (the :path query and x-goog-api-key) at DEBUG.
 silence_hpack_logs()
 
-APP_VERSION = "1.15.0"
+APP_VERSION = "1.16.0"
 
 
 class AppState:

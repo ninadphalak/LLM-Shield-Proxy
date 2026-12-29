@@ -14,7 +14,10 @@ what each security fix does, and, for a release that changes behaviour, the
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
-- [1.16.0](1.16.0.md): not released yet.
+- [1.16.0](1.16.0.md): minor release that changes behaviour. One proxy serves several providers, and
+  the path of a request decides where it goes; `llm-shield-proxy agent` works with a claude.ai sign-in
+  and with Gemini CLI; follow-up turns in the Responses API keep their values; token counts cover more
+  providers.
 - [1.15.0](1.15.0.md): minor release that changes behaviour. A function signature in code is sent as
   written; with `ENABLE_RESPONSE_PII_REDACTION` on, a streamed reply is scanned like a whole one and
   the caller's own values are left alone; with several workers, the idle threads of the local name
