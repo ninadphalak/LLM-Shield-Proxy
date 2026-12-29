@@ -16,8 +16,10 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.json_text import joined
+from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, allowed_counts, pii_engine, request_scan_budget
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, json_escaped_vault
 
 client = TestClient(app)
 BS = chr(92)
@@ -141,6 +143,8 @@ OTHERS = {
     "phone-with-other-spaces": "call +1\u00a0415\u00a0555\u00a02671 now",
     "ssn-with-other-hyphens": "SSN 123\u201145\u20116789",
     "card-in-wide-digits": "card \uff14\uff11111 1111 1111 1111 now",
+    "french-phone": "Tel. +33\u00a06\u00a012\u00a034\u00a056\u00a078",
+    "phone-with-a-sign-without-width": "call 415\u200b-555-2671 now",
     "quoted": "password = '\u00fcberGeheim-77x' # new",
     "flag": "mysql --password \u00fcberGeheim-77x -h db1",
     "email-after-a-letter": "\u043f\u043e\u0447\u0442\u0430:nancy@example.com",
@@ -163,3 +167,134 @@ def test_the_python_call_answers_with_a_stand_in():
     done = subprocess.run([sys.executable, "-c", code, text], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-500:]
     assert "77x" not in done.stdout and "Geheim" not in done.stdout, done.stdout
+
+
+W = json.dumps(VALUES["german-start"])[1:-1]  # as json.dumps writes it
+# JSON that is not the whole text, and text that is no JSON.
+ANY_TEXT = {
+    "after-a-sentence": 'Here is the config:\n{"c": "DB_PASS=<>"}',
+    "cut-off": '{"c": "DB_PASS=<>' + BS + "nDB_HOST",
+    "lines": '{"content": "DB_PASS=<>"}\n{"content": "x"}',
+    "log-line": "12:01 INFO sent password: <> to db1",
+    "source-code": 'x = "password: <>"; y = 1',
+}
+
+
+@pytest.mark.parametrize("name", list(ANY_TEXT))
+def test_a_text_that_only_holds_json(name):
+    vault = Vault(synthetic=False)
+    text = ANY_TEXT[name].replace("<>", W)
+    sent = pii_engine.redact_text(text, vault)
+    assert sent == ANY_TEXT[name].replace("<>", "[PASSWORD_1]")
+    assert vault.rehydrate(sent) == text
+    # A model repeats the value in a tool call: JSON says it as the client's JSON did.
+    in_json = name not in ("log-line", "source-code")
+    argument = json_escaped_vault(vault).rehydrate('{"v": "[PASSWORD_1]"}')
+    assert json.loads(argument) == {"v": VALUES["german-start"] if in_json else W}
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        '{"c": "postgres://app:Velvet' + BS + 'u0026Tr0ub@db1/x"}',  # "&" as Go and .NET write it
+        '{"c": "password: Tr0ub' + BS + 'u002bdor-and-3"}',
+        "{" + "{0}password{0}: {0}Velvet181x{0}".format(BS + "u0022") + "}",  # quotes as .NET writes them
+    ],
+)
+def test_signs_written_as_escapes(written):
+    sent = pii_engine.redact_text(written, Vault(synthetic=False))
+    assert sent.count("[PASSWORD_1]") == 1
+    assert not re.search("Velvet|Tr0ub|dor-and-3", sent)
+
+
+def test_a_date_with_escaped_slashes_in_json():
+    written = '{"n": "date of birth: 04' + BS + "/12" + BS + '/1984"}'
+    assert pii_engine.redact_text(written, Vault(synthetic=False)) == '{"n": "date of birth: [DATE_OF_BIRTH_1]"}'
+
+
+NO_ESCAPES = [
+    "C:" + BS + "users" + BS + "new DB_PASS=C:" + BS + "users" + BS + "new" + BS + "app",
+    "match " + BS + "d+" + BS + "u" + BS + "w{2} password: Tr0ub4dor-and-3",
+    BS + "usepackage{x} " + BS + "upsilon password: Tr0ub4dor-and-3",
+    '{"n": "one' + BS + "nDB_PASS=Tr0ub4dor-and-3" + BS + 'u000a' + BS + 'u0009two"}',
+    '{"n": "a ' + BS * 2 + 'u00fcber DB_PASS=Tr0ub4dor-and-3"}',  # an escaped backslash, then "u00fc"
+    "password: Tr0ub4dor-and-3 with \u00fc as it is",
+]
+
+
+@pytest.mark.parametrize("text", NO_ESCAPES)
+def test_a_text_without_such_an_escape_is_read_once(monkeypatch, text):
+    results = []
+    scan = pii_engine.detect_spans
+
+    def counted(*args, **kwargs):
+        results.append(scan(*args, **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(pii_engine, "detect_spans", counted)
+    assert pii_engine._request_text_spans(text, None) is results[0]
+    assert len(results) == 1
+
+
+def test_the_scan_budget_counts_a_text_once():
+    text = _json("DB_PASS=\u00fcberGeheim-77x")
+    with request_scan_budget(limit=len(text)):
+        assert "77x" not in pii_engine.redact_text(text, Vault(synthetic=False))
+    with request_scan_budget(limit=len(text) - 1), pytest.raises(ScanBudgetExceeded):
+        pii_engine.redact_text(text, Vault(synthetic=False))
+
+
+def test_an_allowed_value_is_counted_once(monkeypatch):
+    monkeypatch.setattr(settings, "REDACTION_ALLOW_VALUES", ["info@example.com"])
+    text = _json("\u00fcber info@example.com")
+    with request_scan_budget():
+        assert pii_engine.redact_text(text, Vault(synthetic=False)) == text
+        assert allowed_counts() == {"EMAIL": 1}
+
+
+@pytest.mark.parametrize("labelled_first", [True, False])
+@pytest.mark.parametrize("labelled_in_json", [True, False])
+def test_a_known_value_is_found_in_either_spelling(labelled_first, labelled_in_json):
+    value = VALUES["german-start"]
+    labelled, bare = f"DB_PASS={value}", f"I typed {value} there"
+    texts = [_json(labelled), bare] if labelled_in_json else [labelled, _json(bare)]
+    texts = texts if labelled_first else texts[::-1]
+    vault = Vault(synthetic=False)
+    with request_scan_budget():
+        body = pii_engine.redact_payload({"messages": [{"role": "user", "content": one} for one in texts]}, vault)
+        body = pii_engine.replace_values_found_later(body, vault)
+    sent = [message["content"] for message in body["messages"]]
+    assert not [one for one in sent if "Geheim" in one]
+    assert [vault.rehydrate(one) for one in sent] == texts
+
+
+def test_an_ordinary_word_is_not_kept_for_its_escape():
+    texts = [_json("password: \u00e4ndern"), _json("bitte \u00e4ndern")]
+    vault = Vault(synthetic=False)
+    assert pii_engine.redact_text(texts[0], vault) != texts[0]
+    assert pii_engine.redact_text(texts[1], vault) == texts[1]
+
+
+@pytest.mark.parametrize("synthetic", [False, True])
+@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("name", list(VALUES))
+def test_the_client_gets_the_spelling_it_sent_at_every_cut(name, shape, synthetic):
+    """The model repeats the JSON text, or puts the value in a field of its own, in the arguments of a call."""
+    vault = Vault(synthetic=synthetic)
+    text, value = _json(SHAPES[shape].replace("<>", VALUES[name])), json.dumps(VALUES[name])
+    sent = pii_engine.redact_text(text, vault)
+    [stand_in] = vault.token_to_original
+    for reply, expected in ((sent, text), ('{"v": "' + stand_in + '"}', '{"v": ' + value + "}")):
+        assert json_escaped_vault(vault).rehydrate(reply) == expected
+        for cut in range(1, len(reply)):
+            window = SSERehydrationBuffer(json_escaped_vault(vault))
+            assert window.process_delta_text(reply[:cut]) + window.process_delta_text(reply[cut:], is_final=True) == expected
+
+
+@pytest.mark.parametrize("one,two,expected", [
+    ([(0, 4, "A", "abcd")], [(2, 8, "B", "cdefgh")], [(0, 8, "B", "abcdefgh")]),
+    ([(0, 4, "A", "abcd")], [(0, 4, "B", "abcd")], [(0, 4, "A", "abcd")]),
+    ([(4, 6, "A", "ef")], [(0, 2, "B", "ab")], [(0, 2, "B", "ab"), (4, 6, "A", "ef")]),
+])
+def test_both_readings_joined(one, two, expected):
+    assert joined("abcdefgh", one, two) == expected

@@ -7,7 +7,7 @@ import copy
 import json
 import re
 import unicodedata
-from typing import List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 Span = Tuple[int, int, str, str]
 
@@ -29,6 +29,12 @@ _ESCAPE = re.compile(r"\\(?:[bfnrt]|u([0-9A-Fa-f]{4}))")
 # What comes after a number in JSON, or the end of what is known. "[4155550132](tel:" is a link.
 _AFTER_NUMBER = re.compile(r"\s*(?:[,}]|\]\s*(?:[,\]}]|\Z)|\Z)")
 _BACKSLASHES_OR_QUOTE = re.compile(r'\\+|"')
+# The start of a JSON object or array inside a text: '{"', '[{'.
+_JSON_INSIDE = re.compile(r'[{\[]\s*["{\[]')
+# A backslash and what it escapes, read from the left: "\\u00fc" is an escaped backslash and "u00fc".
+_ANY_ESCAPE = re.compile(
+    r"(?s)\\(?:u([dD][89abAB][0-9A-Fa-f]{2})\\u([dD][c-fC-F][0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|(/)|.)"
+)
 
 
 def _is_json(text: str) -> bool:
@@ -45,9 +51,95 @@ def _is_json(text: str) -> bool:
 
 def written_in_json(text: str, values: List[str]) -> List[str]:
     """Those of `values`, taken from `text` as it is written, that hold a JSON escape: `text` is a
-    JSON object or array, and the value reads as (part of) a JSON string."""
+    JSON object or array, and the value reads as (part of) a JSON string. In a text that only holds
+    JSON (lines of it, a part of it, JSON after a sentence) those with a character written as \\uXXXX."""
     values = [value for value in values if "\\" in value]
-    return [value for value in values if _is_json(f'["{value}"]')] if values and _is_json(text) else []
+    if values and not _is_json(text):
+        inside = _JSON_INSIDE.search(text) is not None
+        values = [value for value in values if inside and any(map(_spelled, _ANY_ESCAPE.finditer(value)))]
+    return [value for value in values if _is_json(f'["{value}"]')]
+
+
+def only_spells_characters(value: str) -> bool:
+    """Whether every escape in `value` is a printable character written as \\uXXXX. No file but JSON and
+    source code reads those, so elsewhere the value is written with the characters."""
+    return all(map(_spelled, _ANY_ESCAPE.finditer(value)))
+
+
+def _spelled(escape: "re.Match[str]") -> str:
+    """The character that `escape`, a match of _ANY_ESCAPE, writes as \\uXXXX, when it is one that can be
+    in a value: printable, a space of any width, or a sign without width (U+200B). Else ""."""
+    if escape[1]:
+        character = chr(0x10000 + ((int(escape[1], 16) - 0xD800) << 10) + int(escape[2], 16) - 0xDC00)
+    elif escape[3]:
+        character = chr(int(escape[3], 16))
+    else:
+        return ""
+    return character if character.isprintable() or unicodedata.category(character) in ("Zs", "Cf") else ""
+
+
+class DecodedCopy:
+    """A text with the characters read that it writes as escapes, and where each stands in it."""
+
+    __slots__ = ("text", "_written", "_places", "_starts")
+
+    def __init__(self, text: str, written: str, places: List[Tuple[int, int, int, int]]) -> None:
+        self.text = text
+        self._written = written
+        self._places = places  # of each escape: start and end in `text`, start and end as written
+        self._starts = [place[0] for place in places]
+
+    def _as_written(self, position: int) -> Tuple[int, int]:
+        """Start and end, in the text as written, of the character at `position`: a whole escape."""
+        index = bisect.bisect_right(self._starts, position) - 1
+        if index < 0:
+            return position, position + 1
+        _start, end, first, last = self._places[index]
+        return (first, last) if position < end else (last + position - end, last + position - end + 1)
+
+    def spans(self, found: List[Span]) -> List[Span]:
+        """`found`, spans of `text`, as spans of the text as written."""
+        places = [(self._as_written(start)[0], self._as_written(end - 1)[1], kind) for start, end, kind, _ in found]
+        return [(start, end, kind, self._written[start:end]) for start, end, kind in places]
+
+
+def decoded_copy(written: str, normalized: Callable[[str], str]) -> Optional[DecodedCopy]:
+    """`written`, a JSON text or any other, with each \\uXXXX of _spelled as its character, `normalized` as
+    the detectors read it, and in a JSON object or array each \\/ as "/". None when it holds none."""
+    slashes = "\\/" in written and _is_json(written)
+    if not slashes and "\\u" not in written:
+        return None
+    read: Dict[str, str] = {}
+    pieces: List[str] = []
+    places: List[Tuple[int, int, int, int]] = []
+    cursor = size = 0
+    for escape in _ANY_ESCAPE.finditer(written):
+        character = "/" if slashes and escape[4] else _spelled(escape)
+        if not character:
+            continue
+        if character not in read:
+            read[character] = normalized(character)
+        start, end = escape.span()
+        size += start - cursor
+        pieces += (written[cursor:start], read[character])
+        places.append((size, size + len(read[character]), start, end))
+        size, cursor = places[-1][1], end
+    return DecodedCopy("".join(pieces) + written[cursor:], written, places) if places else None
+
+
+def joined(text: str, spans: List[Span], decoded: List[Span]) -> List[Span]:
+    """The spans of `text` as written and those of its decoded copy, in order, none over another. Two that
+    overlap become one over both, so that no part of a value is left out; its type is that of the
+    longer one, and on a tie that of the span found in the text as written."""
+    merged: List[Tuple[int, int, str, int]] = []
+    for start, end, kind, _value in sorted([*spans, *decoded], key=lambda span: span[0]):
+        size = end - start
+        if merged and start < merged[-1][1]:
+            first, last, other, longest = merged[-1]
+            merged[-1] = (first, max(last, end), kind if size > longest else other, max(size, longest))
+        else:
+            merged.append((start, end, kind, size))
+    return [(start, end, kind, text[start:end]) for start, end, kind, _size in merged]
 
 
 class JsonPlace:
@@ -92,7 +184,12 @@ class JsonPlace:
     def is_quoted(self) -> bool:
         """Also after a sign that files of other kinds put before a value: KEY='<here>', KEY=<here>.
         And in a string that is the text of a file (FILE_TEXT_KEYS)."""
-        return self._quoted is not False or self._file_text or self._end.endswith(("'", "`", "="))
+        return self.is_in_a_quotation or self._end.endswith(("'", "`", "="))
+
+    @property
+    def is_in_a_quotation(self) -> bool:
+        """`is_quoted`, without those signs."""
+        return self._quoted is not False or self._file_text
 
 
 def _past_escapes(text: str, start: int, end: int) -> int:

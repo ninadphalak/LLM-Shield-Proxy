@@ -255,7 +255,10 @@ def test_every_place_is_right_or_as_it_was(httpx_mock, monkeypatch, name, place)
 
     assert {cut: sent for cut, (sent, _) in now.items()} == {cut: sent for cut, (sent, _) in before.items()}
     received = {cut: got for cut, (_, got) in now.items()}
-    if place in AS_BEFORE:
+    if place in ("env-file-plain", "shell-file") and name in ("umlaut", "cyrillic", "chinese", "signs"):
+        # Such a file has no \\uXXXX escapes: it gets the characters themselves.
+        assert set(received.values()) == {put("<>").replace("<>", WRITTEN[name])}
+    elif place in AS_BEFORE:
         assert received == {cut: got for cut, (_, got) in before.items()}
         # And as 1.16.0 wrote it: escaped once more in arguments, as it was found in a text.
         written = json.dumps(WRITTEN[name])[1:-1] if in_arguments else WRITTEN[name]

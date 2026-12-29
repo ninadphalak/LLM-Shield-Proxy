@@ -100,7 +100,7 @@ def test_every_escape_beside_every_kind_of_value(guard, name, escape, side):
         return  # the stand-in stands against "one", so it is not restored, as before
     if side == "before":
         assert note.startswith(json.loads(f'"line one{escape}"'))
-    elif (name, escape) != ("labelled", BS + "/"):  # there "/line" is read as part of the password
+    elif name != "labelled" or escape not in (BS + "/", BS + "u00e9"):  # there "/line" is read as part of the password
         assert note.endswith(json.loads(f'"{escape}line two"'))
     if name != "url":  # a stand-in inside a URL has its own rules
         assert restored == text
