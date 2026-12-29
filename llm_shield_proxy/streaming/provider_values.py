@@ -254,7 +254,7 @@ _RESOURCES: Dict[str, Dict[str, str]] = {
                 "data": "input_file_id output_file_id error_file_id", "operations": "name",
                 **_under("metadata.output", _BATCH_OUTPUT), **_under("response", _BATCH_OUTPUT),
                 **_under("operations.metadata.output", _BATCH_OUTPUT), **_under("operations.response", _BATCH_OUTPUT)},
-    "chat": {},
+    "chat": {},  # so that `/v1/chat/completions/{id}/messages` is not read as `messages`
     "containers": _listed({"": "container_id"}),
     "conversations": _listed(_ITEM),
     "evals": _listed({

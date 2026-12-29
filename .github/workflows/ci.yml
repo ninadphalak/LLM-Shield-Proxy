@@ -217,7 +217,7 @@ jobs:
         env:
           SHIELD_REQUIRE_SDKS: "1"
         run: |
-          pytest -v tests/test_real_clients_under_each_profile.py tests/test_real_clients_token_metering.py
+          pytest -v tests/test_real_clients_under_each_profile.py tests/test_real_clients_token_metering.py tests/test_real_clients_ids_of_stored_objects.py
 
       - name: Run follow-up turns through the proxy with the real OpenAI SDK
         env:
@@ -228,11 +228,11 @@ jobs:
       - name: Run the real SDKs of several providers through one proxy
         env:
           SHIELD_REQUIRE_SDKS: "1"
-        # Fixed versions: a new SDK with a new path must not fail an unrelated pull request. The weekly
-        # tool-recipes workflow checks the paths of the newest SDKs.
+        # Fixed versions: a new SDK with a new path, or a new id in a reply, must not fail an unrelated pull
+        # request. The weekly tool-recipes workflow checks the newest SDKs.
         run: |
           pip install openai==3.76.1 anthropic==2.25.0 google-genai==3.12.0
-          pytest -v tests/test_every_sdk_path_has_one_provider.py tests/test_real_clients_one_proxy_several_providers.py
+          pytest -v tests/test_every_sdk_path_has_one_provider.py tests/test_every_id_of_the_sdks_is_kept.py tests/test_real_clients_one_proxy_several_providers.py
 
   envoy-listener:
     runs-on: ubuntu-latest

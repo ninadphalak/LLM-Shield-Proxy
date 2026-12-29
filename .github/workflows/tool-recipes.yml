@@ -20,6 +20,8 @@ on:
       - "tests/test_agent_claude_with_a_claude_ai_login.py"
       - "tests/test_agent_gemini_with_the_real_cli.py"
       - "tests/test_every_sdk_path_has_one_provider.py"
+      - "tests/test_every_id_of_the_sdks_is_kept.py"
+      - "tests/sdk_id_fields.py"
       - ".github/workflows/tool-recipes.yml"
   pull_request:
     branches: [main]
@@ -31,6 +33,8 @@ on:
       - "tests/test_agent_claude_with_a_claude_ai_login.py"
       - "tests/test_agent_gemini_with_the_real_cli.py"
       - "tests/test_every_sdk_path_has_one_provider.py"
+      - "tests/test_every_id_of_the_sdks_is_kept.py"
+      - "tests/sdk_id_fields.py"
       - ".github/workflows/tool-recipes.yml"
 
 permissions:
@@ -98,6 +102,13 @@ jobs:
         env:
           SHIELD_REQUIRE_SDKS: "1"
         run: python -m pytest tests/test_every_sdk_path_has_one_provider.py -v -p no:cacheprovider
+
+      # Reply scanning keeps an id where the table of llm_shield_proxy/streaming/provider_values.py names its place.
+      - name: Check that each id in a reply of the newest SDKs is kept
+        if: ${{ !cancelled() }}
+        env:
+          SHIELD_REQUIRE_SDKS: "1"
+        run: python -m pytest tests/test_every_id_of_the_sdks_is_kept.py -v -p no:cacheprovider
 
   frameworks:
     name: Vercel AI SDK, LangChain and LlamaIndex
