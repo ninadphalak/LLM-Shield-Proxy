@@ -18,6 +18,8 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.json_text import keep_escapes
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer
 
 client = TestClient(app)
 BS = chr(92)
@@ -116,6 +118,23 @@ def test_a_streamed_restore_cut_at_every_place(guard, value, escape):
         first = guard("rehydrate/stream", {"text": redacted[:cut], "carry": ""})
         last = guard("rehydrate/stream", {"text": redacted[cut:], "carry": first["carry"], "final": True})
         assert first["text"] + last["text"] == text, cut
+
+
+@pytest.mark.parametrize("escape", [BS + "t", BS + "u000a", BS * 3 + "n"])
+def test_a_stream_step_that_ends_in_the_escape_before_the_stand_in(escape):
+    """The end of the escape can be the first letter of a made-up address, and is then held back."""
+    vault = Vault()
+    last = escape[-1]
+    vault.token_to_original[last + "sample@example.org"] = EMAIL
+    reply = "one" + escape + last + "sample@example.org now"
+    for cut in range(1, len(reply)):
+        out = carry = ""
+        for step, final in ((reply[:cut], False), (reply[cut:], True)):
+            buffer = SSERehydrationBuffer(vault, one_step=True)
+            buffer.unsent = carry
+            out += buffer.process_delta_text(step, final)
+            carry = buffer.unsent
+        assert out == "one" + escape + EMAIL + " now", cut
 
 
 def test_the_texts_litellm_sends_for_a_tool_call(guard):

@@ -720,6 +720,18 @@ def json_escape_ends_at(text: str, end: int) -> bool:
     return False
 
 
+def hold_with_whole_escape(text: str, hold: int) -> int:
+    """`hold` characters at the end of `text`, or more where that would cut a JSON escape in two:
+    the "t" of "\\t" can be the start of a stand-in, and alone it reads as a letter before one."""
+    cut = len(text) - hold
+    for end in range(cut + 1, min(len(text), cut + 5) + 1):
+        if json_escape_ends_at(text, end):
+            start = end - 2 if text[end - 2] == "\\" else end - 6
+            if start < cut:
+                return len(text) - start
+    return hold
+
+
 def text_before_next(text: str) -> str:
     """The end of `text` that decides how a stand-in right after it is read.
 

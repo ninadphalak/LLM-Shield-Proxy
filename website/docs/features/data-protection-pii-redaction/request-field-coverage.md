@@ -317,8 +317,8 @@ text stays valid JSON: a made-up number is written as a number, and any other st
 (`{"customer_id": "[PHONE_1]"}`). A line break, a tab or another JSON escape before a value stays as it was
 sent, and only the value is replaced. This holds for the texts of the [guard API](../litellm-integration.md)
 too. It does not hold for JSON inside a string of that JSON, or for JSON that is cut short: there the escape
-before an email address or a key can be replaced with the value. When a tag in a tool call of the model is restored, the value is a JSON
-string there too.
+before an email address or a key can be replaced with the value. When a tag in a tool
+call of the model is restored, the value is a JSON string there too.
 
 In a request body, a number is left as sent only at the places the request format of the route defines. The
 format comes from the path the client called, never from the body. The places of one format apply on that
