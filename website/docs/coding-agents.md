@@ -85,9 +85,9 @@ What it does on each run:
   the project's `.env` file, or start the agent with `--agent-command` and a script that sets it.
 - **Keeps the encryption key.** It uses `SHIELD_ENCRYPTION_KEY` when you set it. Otherwise it makes
   one on the first run and keeps it in `llm-shield-proxy/agent-encryption-key` in your config
-  folder (`~/.config` on Linux and macOS, `%APPDATA%` on Windows), readable by you only. The
-  stand-ins then stay the same after a restart, so a resumed session still matches the provider's
-  prompt cache. `--key-file` names another file.
+  folder (`~/.config` on Linux and macOS, `%APPDATA%` on Windows), readable by you only. Each run
+  has its own session id, so a resumed session gets new stand-ins. Your earlier values still come
+  back correctly. `--key-file` names another file.
 - **Sets the defaults this page recommends.** `SYNTAX_HASHES=keep` and `SCAN_CACHE_ENABLED=true`,
   with an `X-Session-ID` for the run sent by the agent (Claude Code through
   `ANTHROPIC_CUSTOM_HEADERS`, Codex through the provider's `http_headers`, Gemini CLI through
