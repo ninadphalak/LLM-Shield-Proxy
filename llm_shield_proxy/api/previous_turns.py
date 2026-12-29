@@ -169,7 +169,7 @@ def _copy_of(vault: Vault, complete: bool) -> bytes:
 
 def _is_large(vault: Vault) -> bool:
     """Whether the copy can pass _INLINE_BYTES, by a count that is never too low: a character takes
-    at most 6 bytes, a value stands in the copy three times and its stand-in four times, and 128
+    at most 6 bytes, a value stands in the copy at most four times and its stand-in four times, and 128
     bytes per value hold the names of types, the digest and the punctuation."""
     total = 1024 + 6 * sum(map(len, vault.own_urls.listed()))
     for values in (vault.original_to_token, vault.one_way_original_to_token):

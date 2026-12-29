@@ -15,6 +15,11 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as engine_module
+from llm_shield_proxy.engines.json_text import JsonPlace
+from llm_shield_proxy.engines.vault import RedisVaultStore, Vault
+from llm_shield_proxy.streaming.streaming import json_escaped_vault
+from tests.fake_redis import FakeRedisServer
 
 client = TestClient(app)
 BS = chr(92)
@@ -127,3 +132,153 @@ def test_the_json_text_a_model_repeats(httpx_mock, monkeypatch, mode, name, rout
         cut = 1 if cut is None else cut + 1
 
     assert not wrong, (len(wrong), next(iter(wrong.items())))
+
+
+# The text between the quotes of a JSON string, for one value each.
+WRITTEN = {
+    "umlaut": BS + "u00fcberGeheim-77x",
+    "cyrillic": SENT["cyrillic"][14:-2],
+    "chinese": SENT["chinese"][14:-2],
+    "signs": BS + "u0026" + BS + "u003cTr0ub4dor3kL",
+    "slash": "Tr0ub4dor" + BS + "/and-3",
+    "backslash": "Tr0ub4dor" + BS * 2 + "and-3",
+    "quote": "Tr0ub4dor" + BS + '"and-3',
+    "private-key": SENT["private-key"][17:-2],
+}
+
+
+def _file(text: str) -> str:
+    """The arguments of a tool call that writes a file."""
+    return json.dumps({"c": text})
+
+
+# Where a model can put the value: (the arguments or the text of the reply, whether it goes to arguments).
+FIXED = {
+    "field": (lambda one: '{"v": "' + one + '"}', True),
+    "sentence": (lambda one: _file(f"The value is {one} as asked."), True),
+    "after-a-quotation": (lambda one: _file(f'For "bob" the value is {one} now.'), True),
+    "json-reply": (lambda one: '{"v": "' + one + '"}', False),
+}
+AS_BEFORE = {
+    "prose": (lambda one: f"The value is {one} as asked.", False),
+    "fenced-json": (lambda one: 'Here:\n```json\n{"v": "' + one + '"}\n```\n', False),
+    "json-file": (lambda one: _file('{"v": "' + one + '", "w": 1}'), True),
+    "json-file-inside-a-string": (lambda one: _file('{"a": "it\\"s", "v": "see ' + one + ' there"}'), True),
+    "json-file-in-a-json-file": (lambda one: _file(_file('{"v": "x ' + one + '"}')), True),
+    "env-file": (lambda one: _file(f'A=1\nV="{one}"\n'), True),
+    "env-file-plain": (lambda one: _file(f"A=1\nV={one}\n"), True),
+    "shell-file": (lambda one: _file(f"export V='{one}'\n"), True),
+}
+
+
+def _ask(httpx_mock, name: str, place: str, cut: int | None) -> tuple[str, str]:
+    """(what the provider got, what the client gets) for a value in a tool result of JSON. `cut`: None is
+    a whole reply, 0 a stream of single characters, another number a stream of two pieces."""
+    put, in_arguments = {**FIXED, **AS_BEFORE}[place]
+    field = "private_key" if name == "private-key" else "password"
+    seen: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["messages"][2]["content"])
+        text = put(json.loads(seen[0])[field])
+        assert BS + "u00" not in seen[0]
+        pieces = [text] if cut is None else list(text) if cut == 0 else [text[:cut], text[cut:]]
+        call = {"index": 0, "id": "c1", "type": "function"}
+        parts = [{"tool_calls": [{**call, "function": {"name": "f", "arguments": one}}]} if in_arguments else {"content": one} for one in pieces]
+        if cut is None:
+            return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", **parts[0]}, "finish_reason": "stop"}]})
+        base = {"id": "x", "object": "chat.completion.chunk"}
+        events = [{**base, "choices": [{"index": 0, "delta": one}]} for one in parts]
+        events.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        lines = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=lines.encode() + b"data: [DONE]\n\n")
+
+    httpx_mock.add_callback(answer, method="POST")
+    headers = {"Authorization": "Bearer " + "sk-" + "proj-escape-test", "X-Session-ID": f"as-sent-{next(_sessions)}"}
+    body = _request("chat/completions", '{"' + field + '": "' + WRITTEN[name] + '"}', cut)
+    response = client.post("/v1/chat/completions", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    if cut is None:
+        message = response.json()["choices"][0]["message"]
+        return seen[0], message["tool_calls"][0]["function"]["arguments"] if in_arguments else message["content"]
+    [(arguments, text)] = _received("chat/completions", response, True)
+    return seen[0], arguments if in_arguments else text
+
+
+@pytest.mark.parametrize("place", [*FIXED, *AS_BEFORE])
+@pytest.mark.parametrize("name", list(WRITTEN))
+def test_every_place_is_right_or_as_it_was(httpx_mock, monkeypatch, name, place):
+    """Without the note that a value is held as JSON writes it, every value is restored as in 1.16.0."""
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    put, _ = {**FIXED, **AS_BEFORE}[place]
+    at = put("\x00").replace(BS + "u0000", "\x00").index("\x00")
+    cuts = [None, 0, *range(max(1, at - 6), at + 4)]
+    with monkeypatch.context() as patch:
+        patch.setattr(engine_module, "_note_json_written", lambda *_: None)
+        before = {cut: _ask(httpx_mock, name, place, cut) for cut in cuts}
+
+    now = {cut: _ask(httpx_mock, name, place, cut) for cut in cuts}
+
+    assert {cut: sent for cut, (sent, _) in now.items()} == {cut: sent for cut, (sent, _) in before.items()}
+    received = {cut: got for cut, (_, got) in now.items()}
+    if place in AS_BEFORE:
+        assert received == {cut: got for cut, (_, got) in before.items()}
+    else:
+        assert set(received.values()) == {put("<>").replace("<>", WRITTEN[name])}
+
+
+def _vault_with(value: str) -> tuple[Vault, str]:
+    vault = Vault(synthetic=False)
+    return vault, vault.get_or_create_token(value, "LABELED_SECRET")
+
+
+def test_a_stored_session_keeps_how_a_value_was_written():
+    vault, stand_in = _vault_with(WRITTEN["umlaut"])
+    vault.note_json_written([WRITTEN["umlaut"]])
+    state = json.loads(json.dumps(vault.dump_state()))
+    text = '{"v": "' + stand_in + '"}'
+    later, of_1_16 = Vault(synthetic=False), Vault(synthetic=False)
+    later.load_state(state)
+    of_1_16.load_state({key: held for key, held in state.items() if key != "json_written"})
+
+    assert json_escaped_vault(later).rehydrate(text) == '{"v": "' + WRITTEN["umlaut"] + '"}'
+    assert json_escaped_vault(of_1_16).rehydrate(text) == '{"v": "' + BS + WRITTEN["umlaut"] + '"}'  # as 1.16.0 did
+
+
+def test_replicas_that_share_redis_know_how_a_value_was_written():
+    server = FakeRedisServer()
+
+    def session() -> Vault:
+        """The session as a replica that never saw it loads it."""
+        store = RedisVaultStore("redis://fake")
+        store._sync_client = server.sync_client()  # type: ignore[assignment]
+        return store.get_vault("s1", "tenant")
+
+    first, value = session(), WRITTEN["umlaut"]
+    text = '{"v": "' + first.get_or_create_token(value, "LABELED_SECRET") + '"}'
+    assert json_escaped_vault(session()).rehydrate(text) == '{"v": "' + BS + value + '"}'  # stored by 1.16.0
+
+    first.note_json_written([value])
+
+    assert json_escaped_vault(session()).rehydrate(text) == '{"v": "' + value + '"}'
+
+
+@pytest.mark.parametrize(
+    "text,quoted",
+    [
+        ('{"a": "', False),
+        ('{"a": "{' + BS + '"b' + BS + '": ' + BS + '"x ', True),
+        ('{"a": "{' + BS + '"b' + BS + '": ' + BS + '"x' + BS + '", "c": "', False),
+        ('{"a": "' + BS + '"it' + BS * 3 + '"s ', True),  # a quote inside the inner string
+        ('{"a": "' + BS + '"x' + BS * 5 + '" ', False),  # an inner string that ends in a backslash
+        ('{"a": "x' + BS * 2 + '", "b": "', False),  # the outer one ends in a backslash
+        ("{\"a\": \"V='", True),
+        ('{"a": "V=', True),
+    ],
+)
+def test_the_place_is_the_same_however_the_text_is_cut(text, quoted):
+    for cut in range(len(text) + 1):
+        place = JsonPlace()
+        place.read(text[:cut])
+        place.read(text[cut:])
+        assert place.is_quoted is quoted, cut
