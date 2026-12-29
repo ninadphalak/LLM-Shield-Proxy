@@ -142,7 +142,9 @@ def test_nothing_else_gets_the_login(case, held_key, provider, monkeypatch):
     if held_key is None:
         # 500 without the setting, as before it. With it, a 400 that says why: Claude Code retries a 500.
         assert response.status_code == (500 if case == "the setting is off" else 400) and sent == []
-        assert "set " in response.json()["error"]["message"].lower()
+        message = response.json()["error"]["message"]
+        assert "set " in message.lower()
+        assert case == "the setting is off" or f"request to {request.get('path', '/v1/messages')}" in message
     else:
         # As before the setting existed: the proxy's own key replaces what the caller sent.
         assert len(sent) == 1
@@ -217,7 +219,7 @@ def test_the_key_of_the_run_never_reaches_anthropic(shield_key, form, held_key, 
     """Also when it stands in Authorization, beside the header for it or in its place."""
     monkeypatch.setattr(settings, "UPSTREAM_API_KEY", held_key)
     response = _send(Authorization=form.format(RUN_KEY), X_Shield_Virtual_Key=shield_key)
-    assert response.status_code == (200 if held_key else 400 if shield_key else 500)
+    assert response.status_code == (200 if held_key else 400)
     sent = provider.get_requests()
     assert len(sent) == bool(held_key) and RUN_KEY not in response.text
     assert not any(RUN_KEY.encode() in _everything(one) for one in sent)
@@ -327,11 +329,12 @@ def test_a_key_from_vault_is_a_provider_key():
     assert plan.agent_env["ANTHROPIC_AUTH_TOKEN"] == plan.client_key
 
 
-def _run(command: str, arguments: list[str], tmp_path: Path, stub_settings: dict[str, str], **extra: str):
+def _run(command: str, arguments: list[str], tmp_path: Path, stub_settings: dict[str, str], other_copy: Path | None = None, **extra: str):
     """The whole command as a person runs it, signed in with the invented login, and its output."""
     login = {"CLAUDE_CODE_OAUTH_TOKEN": LOGIN, "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config")}
     env = clean_env(tmp_path / "home", **login, **stub_settings, **extra, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
-    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT), *filter(None, sys.path)])
+    # With `other_copy`, this checkout is found only through the folder the command starts in.
+    env["PYTHONPATH"] = os.pathsep.join([str(other_copy or REPO_ROOT), *filter(None, sys.path)])
     for name in ("VALID_VIRTUAL_KEYS", "SHIELD_ENCRYPTION_KEY"):
         env.pop(name, None)
     (tmp_path / "audit").mkdir(exist_ok=True)
@@ -341,7 +344,7 @@ def _run(command: str, arguments: list[str], tmp_path: Path, stub_settings: dict
     log = tmp_path / "proxy.log"
     done = subprocess.run(
         [sys.executable, "-c", start, "agent", "--agent-command", command, "--proxy-log", str(log), "claude", *arguments],
-        cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+        cwd=REPO_ROOT if other_copy else work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=240,
     )
     written = log.read_text(encoding="utf-8", errors="replace")
@@ -400,6 +403,23 @@ def test_the_command_runs_with_the_login(profile, tmp_path):
     with running_anthropic_stub(tmp_path) as (stub, reach):
         done, written = _run(_script_agent(tmp_path), ["-p", PROMPT], tmp_path, _stub_settings(tmp_path, reach), SHIELD_PROFILE=profile)
         _check(stub, done, written, tmp_path)
+
+
+def test_the_proxy_runs_the_code_of_the_command_not_another_installed_copy(tmp_path):
+    """From a checkout, with another copy installed: the proxy starts in a temporary folder, where Python finds that copy."""
+    other = tmp_path / "installed"
+    (other / "llm_shield_proxy").mkdir(parents=True)
+    (other / "llm_shield_proxy" / "__init__.py").write_text("raise SystemExit('the other installed copy')\n", encoding="utf-8")
+    with running_anthropic_stub(tmp_path) as (stub, reach):
+        done, written = _run(_script_agent(tmp_path), ["-p", PROMPT], tmp_path, _stub_settings(tmp_path, reach), other_copy=other)
+        _check(stub, done, written, tmp_path)
+
+
+@pytest.mark.parametrize("folder", ["site-packages", "dist-packages"])
+def test_an_installed_package_does_not_go_before_the_standard_library(folder, tmp_path, monkeypatch):
+    monkeypatch.setattr(coding_agent, "__file__", str(tmp_path / folder / "llm_shield_proxy" / "coding_agent.py"))
+    assert coding_agent._with_this_package({"PYTHONPATH": "mine"}) == {"PYTHONPATH": "mine"}
+    assert coding_agent._with_this_package({}) == {}
 
 
 @pytest.mark.skipif(os.environ.get("RUN_TOOL_RECIPES") != "true", reason="runs the real claude: set RUN_TOOL_RECIPES=true")

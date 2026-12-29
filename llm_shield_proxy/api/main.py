@@ -2195,13 +2195,15 @@ async def _proxy_catch_all_internal(
                     }
                 },
             )
-        elif shield_key and settings.ANTHROPIC_LOGIN_PASSTHROUGH:
+        elif settings.ANTHROPIC_LOGIN_PASSTHROUGH:
             # 400, not 500: Claude Code retries a 500 for minutes before it shows the message.
             return JSONResponse(
                 status_code=400,
                 content={
                     "error": {
-                        "message": no_usable_login_message(headers, PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY")),
+                        "message": no_usable_login_message(
+                            headers, PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY"), request.url.path
+                        ),
                         "type": "invalid_request_error",
                     }
                 },
