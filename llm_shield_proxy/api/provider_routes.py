@@ -88,6 +88,12 @@ GEMINI_NATIVE_METHODS: FrozenSet[str] = frozenset(
 _NAME_WITHOUT_DOT = re.compile(r"[a-z][a-z0-9_-]*")  # not a number, which is an IP address too
 
 
+def is_openai_chat_path(path: str) -> bool:
+    """A chat-completions path. Anthropic's API has one too, for OpenAI clients: its documentation names
+    `Authorization: Bearer` for it and no other key header."""
+    return path.strip("/").endswith("chat/completions")
+
+
 class Route(NamedTuple):
     """Where one request goes. `provider` is "" when the path did not decide: the key and its header
     then follow from the address, as before."""
@@ -193,7 +199,7 @@ def without_prefix(path: str, raw_path: Optional[bytes], name: str) -> Tuple[str
     return rest, b"/" + raw_rest if unquote(raw_name.decode("latin-1")) == name else None
 
 
-def _named_route(entry: extra_providers.ExtraProvider, headers: Mapping[str, str]) -> Union[Route, RouteRefused]:
+def _named_route(entry: extra_providers.ExtraProvider, path: str, headers: Mapping[str, str]) -> Union[Route, RouteRefused]:
     rule = NAMED_PROVIDER.format(entry.name)
     if settings.AIR_GAPPED_MODE:  # only after a reload: the proxy does not start with both
         return RouteRefused(
@@ -212,7 +218,7 @@ def _named_route(entry: extra_providers.ExtraProvider, headers: Mapping[str, str
                     name=entry.name, code="address_is_fixed",
                 )  # fmt: skip
     route = Route(rule, entry.address, failover=False, recorded=True, named=entry)
-    return route._replace(key_header="x-api-key") if route.to_anthropic else route
+    return route._replace(key_header="x-api-key") if route.to_anthropic and not is_openai_chat_path(path) else route
 
 
 def claims(path: str, headers: Container[str]) -> List[str]:
@@ -247,7 +253,7 @@ def choose_route(path: str, headers: Mapping[str, str]) -> Union[Route, RouteRef
     """The route of one request. `path` is the decoded path the client called."""
     entry = extra_providers.configured(settings).get(path.lstrip("/").partition("/")[0])
     if entry:
-        return _named_route(entry, headers)
+        return _named_route(entry, path, headers)
     by_path = path_decides()
     chosen = headers.get("x-upstream-base-url") or ""
     if settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and chosen.startswith(("http://", "https://")):

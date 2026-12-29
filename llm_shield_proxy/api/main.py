@@ -1289,7 +1289,7 @@ def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
     """
     if target_provider != "anthropic":
         return False
-    return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
+    return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or provider_routes.is_openai_chat_path(path)
 
 
 def _remove_credentials(headers: Dict[str, Any]) -> None:
@@ -2337,8 +2337,9 @@ async def _proxy_catch_all_internal(
         )
         put_provider_key(headers, injected or settings.UPSTREAM_API_KEY, key_header)
 
-    if route.to_anthropic:
-        # On every method and path: a model list or a batch read needs both headers too.
+    if route.to_anthropic and not provider_routes.is_openai_chat_path(path):
+        # On every method: a model list or a batch read needs both headers too. A chat-completions
+        # request gets them below, if it is converted; if not, it keeps its Bearer key.
         _prepare_native_anthropic_headers(headers, "anthropic", keep_bearer=login_in_use)
 
     if settings.AIR_GAPPED_MODE and not settings.FORWARD_CLIENT_AUTH:

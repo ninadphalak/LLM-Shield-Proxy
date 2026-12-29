@@ -10,7 +10,15 @@ import pytest
 
 from llm_shield_proxy.core.config import settings
 from tests import test_real_clients_under_each_profile as real
-from tests.recipe_harness import CLIENT_KEY, StubHandler, running_anthropic_stub, running_proxy, running_stub
+from tests.recipe_harness import (
+    CLIENT_KEY,
+    EMAIL,
+    PROMPT,
+    StubHandler,
+    running_anthropic_stub,
+    running_proxy,
+    running_stub,
+)
 
 openai, anthropic = real.openai, real.anthropic
 if anthropic is None:
@@ -87,3 +95,16 @@ def test_the_anthropic_sdk_lists_models_at_the_plain_address(tmp_path):
         assert CLIENT_KEY not in json.dumps(headers)
     assert stub.headers[0]["anthropic-version"]  # the SDK's own is kept; the other client sent none
     assert stub.headers[1]["anthropic-version"] == settings.ANTHROPIC_API_VERSION
+
+
+def test_the_openai_sdk_at_anthropics_address_keeps_its_bearer_key(tmp_path):
+    """Set up as Anthropic's page on OpenAI SDK compatibility shows, with a model name the proxy does not convert."""
+    with running_anthropic_stub(tmp_path) as (stub, reach):
+        with running_proxy("https://api.anthropic.com", tmp_path, UPSTREAM_API_KEY=HELD, **reach) as url:
+            chat = openai.OpenAI(base_url=f"{url}/v1/", api_key=CLIENT_KEY, max_retries=0).chat.completions
+            reply = chat.create(model="my-alias", messages=[{"role": "user", "content": PROMPT}])
+    assert EMAIL in reply.choices[0].message.content
+    ((path, body),), (headers,) = stub.requests, stub.headers
+    assert path == "/v1/chat/completions" and EMAIL not in body
+    assert headers["authorization"] == f"Bearer {HELD}"
+    assert not {"x-api-key", "anthropic-version"} & headers.keys() and CLIENT_KEY not in json.dumps(headers)

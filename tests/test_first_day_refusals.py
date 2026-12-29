@@ -133,19 +133,49 @@ CALLS = {
     "a batch deleted": ("DELETE", "/v1/messages/batches/b1", None),
     "a message for another model name": ("POST", "/v1/messages", {"model": "my-alias", "messages": [], "max_tokens": 5}),
     "a message for claude": ("POST", "/v1/messages", {"model": "claude-x", "messages": [], "max_tokens": 5}),
-    "a chat for another model name": ("POST", "/v1/chat/completions", {"model": "my-alias", "messages": []}),
 }
+CLAUDE_CHAT = {"model": "claude-x", "messages": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.fixture(params=["", "/team-claude"], ids=["UPSTREAM_BASE_URL", "a named provider"])
+def at_anthropic(request, monkeypatch):
+    """The start of the path that leads to Anthropic's address, which the operator set in one of two ways."""
+    if request.param:
+        monkeypatch.setattr(settings, "EXTRA_PROVIDERS", f"team-claude={ANTHROPIC} TEAM_KEY")
+        monkeypatch.setenv("TEAM_KEY", HELD)
+    else:
+        monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", ANTHROPIC)
+    return request.param
 
 
 @pytest.mark.parametrize("name", CALLS)
-def test_anthropics_address_gets_its_key_and_version_headers(name, provider, monkeypatch):
-    monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", ANTHROPIC)
+def test_anthropics_own_paths_get_its_key_and_version_headers(name, at_anthropic, provider):
     method, path, body = CALLS[name]
-    client.request(method, path, json=body, headers=AUTH)
+    client.request(method, at_anthropic + path, json=body, headers=AUTH)
     assert _sent(provider) == {"x-api-key": HELD, "anthropic-version": settings.ANTHROPIC_API_VERSION}
-    assert str(provider.get_requests()[-1].url) == ANTHROPIC + path  # not converted, as before
-    client.request(method, path, json=body, headers={**AUTH, "anthropic-version": "2099-01-01"})
+    assert str(provider.get_requests()[-1].url) == ANTHROPIC + path
+    client.request(method, at_anthropic + path, json=body, headers={**AUTH, "anthropic-version": "2099-01-01"})
     assert _sent(provider)["anthropic-version"] == "2099-01-01"
+
+
+def test_a_converted_chat_gets_anthropics_headers(at_anthropic, provider):
+    client.post(f"{at_anthropic}/v1/chat/completions", json=CLAUDE_CHAT, headers=AUTH)
+    assert _sent(provider) == {"x-api-key": HELD, "anthropic-version": settings.ANTHROPIC_API_VERSION}
+    assert str(provider.get_requests()[-1].url) == f"{ANTHROPIC}/v1/messages"
+
+
+@pytest.mark.parametrize(
+    "body, extra",
+    [({**CLAUDE_CHAT, "model": "my-alias"}, {}), ({"messages": []}, {}), (CLAUDE_CHAT, {"X-Shield-Provider": "openai"})],
+    ids=["another model name", "no model", "X-Shield-Provider"],
+)
+def test_a_chat_that_is_not_converted_keeps_its_bearer_key(body, extra, at_anthropic, provider):
+    path = f"{at_anthropic}/v1/chat/completions"
+    client.post(path, json=body, headers={**AUTH, **extra})
+    assert _sent(provider) == {"authorization": f"Bearer {HELD}"}
+    assert str(provider.get_requests()[-1].url) == f"{ANTHROPIC}/v1/chat/completions"
+    client.post(path, json=body, headers={**AUTH, **extra, "anthropic-version": "2099-01-01"})
+    assert _sent(provider) == {"authorization": f"Bearer {HELD}", "anthropic-version": "2099-01-01"}
 
 
 def test_a_callers_own_key_goes_to_anthropic_in_x_api_key(provider, monkeypatch):

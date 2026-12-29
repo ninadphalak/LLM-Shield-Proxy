@@ -403,7 +403,8 @@ Other providers were not tested.
   string that is JSON text gets the values escaped for JSON, so it still parses, except with
   `STATELESS_CRYPTO`. [Limitations](limitations.md) lists the exceptions.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
-  provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
+  provider key in `x-api-key`, whichever header the agent used, except on a
+  `/v1/chat/completions` request that it does not convert. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
   in `x-goog-api-key`, and on Azure OpenAI in `api-key`, also on the `/openai/` paths of an

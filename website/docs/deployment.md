@@ -256,7 +256,8 @@ EXTRA_PROVIDERS="ollama=http://localhost:11434,openrouter=https://openrouter.ai/
 The Azure client then uses `azure_endpoint="http://localhost:8000/azure"`.
 
 An entry can also be a second account at Anthropic or Gemini, such as `team-claude=https://api.anthropic.com TEAM_KEY`. The key
-goes in the header that provider reads. For Anthropic, the proxy adds an `anthropic-version` header when the client sends none.
+goes in the header that provider reads. At Anthropic's address, here or in `UPSTREAM_BASE_URL`, the key goes in `x-api-key` and the proxy
+adds an `anthropic-version` header when the client sends none; only a `/v1/chat/completions` request that is not converted keeps the key in `Authorization: Bearer` and gets no version header.
 A request to `/team-claude/v1/chat/completions` with a model name that contains `claude` is converted to Anthropic's format and
 its reply is converted back, as with that address in `UPSTREAM_BASE_URL`.
 
