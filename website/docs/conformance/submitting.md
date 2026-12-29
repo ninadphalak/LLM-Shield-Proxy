@@ -82,7 +82,9 @@ it publishes fewer claims. For that, run:
 pii-leak-benchmark submit
 ```
 
-It opens a prefilled submission carrying the citation block and the facts a report records. The
+It prints the whole submission first: where it goes, that it is public, the title, the label and
+the text, which holds the citation block and the facts a report records. Nothing is sent until you type
+`yes`. In a script, where there is no terminal to ask on, nothing is sent unless you add `--yes`. The
 report itself is never uploaded. A check reads the submission when it arrives, confirms the
 linked CI run exists and on which branch it ran, and posts back the draft row or a list of what
 is missing. The intake downloads the linked public run’s recognized report artifact, derives the

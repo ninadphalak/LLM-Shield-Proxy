@@ -1,4 +1,8 @@
-"""``pii-leak-benchmark submit`` -- post a finished result to the results wall."""
+"""``pii-leak-benchmark submit`` -- post a finished result to the results wall.
+
+The result is a public issue under the user's own GitHub account, so the command prints all of it
+first and sends it only after a typed ``yes``, or with ``--yes`` in a script.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import argparse
 import json
 import os
 import shutil
+import string
 import subprocess  # nosec B404 - optional `gh` handoff with a fixed argument list
 import sys
 import tempfile
@@ -18,6 +23,8 @@ from pii_leak_benchmark import report_fields as fields
 
 SUBMISSION_REPO = "ninadphalak/LLM-Shield-Proxy"
 SUBMISSION_LABEL = "conformance-result"
+
+_REPO_CHARACTERS = frozenset(string.ascii_letters + string.digits + "._-")
 
 # Ordered submission sections.
 SUBMISSION_SECTIONS = (
@@ -74,10 +81,15 @@ def _sections(report: dict[str, Any], *, citation: Optional[str]) -> dict[str, s
     }
 
 
+def _printable(text: str) -> str:
+    """Replace control characters, which could make a terminal hide a part of the preview."""
+    return "".join(char if char == "\n" or char.isprintable() else " " for char in text)
+
+
 def build_body(report: dict[str, Any], *, citation: Optional[str] = None) -> str:
     """Build the issue body, embedding the citation if provided."""
     filled = _sections(report, citation=citation)
-    return (
+    return _printable(
         "\n\n".join(
             f"### {heading}\n\n{filled.get(heading, '')}".rstrip()
             for heading in SUBMISSION_SECTIONS
@@ -88,7 +100,20 @@ def build_body(report: dict[str, Any], *, citation: Optional[str] = None) -> str
 
 def build_title(report: dict[str, Any]) -> str:
     name = fields.target_name(report)
-    return "Result: " if name == fields.MISSING else f"Result: {name}"
+    return "Result: " if name == fields.MISSING else _printable(f"Result: {name}")
+
+
+def _is_repo(repo: str) -> bool:
+    """OWNER/REPO or HOST/OWNER/REPO, where no part is empty or only dots."""
+    parts = repo.split("/")
+    return len(parts) in (2, 3) and all(
+        part.strip(".") and _REPO_CHARACTERS.issuperset(part) for part in parts
+    )
+
+
+def _destination(repo: str) -> str:
+    """Name the host, or `gh` would follow GH_HOST to a place the preview does not show."""
+    return repo if repo.count("/") == 2 else f"github.com/{repo}"
 
 
 def submission_url(report: dict[str, Any], *, repo: str = SUBMISSION_REPO) -> str:
@@ -100,7 +125,7 @@ def submission_url(report: dict[str, Any], *, repo: str = SUBMISSION_REPO) -> st
             "body": build_body(report, citation=None),
         }
     )
-    return f"https://github.com/{repo}/issues/new?{query}"
+    return f"https://{_destination(repo)}/issues/new?{query}"
 
 
 def find_report(given: Optional[str]) -> Path:
@@ -159,13 +184,48 @@ def _create_via_gh(title: str, body: str, repo: str) -> str:
     return (finished.stdout or "").strip()
 
 
+def _has_terminal() -> bool:
+    """Whether a person can both read the preview and answer. A closed stream is None."""
+    return all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout))
+
+
+def _agreed(*, destination: str, effect: str, title: str, body: str, yes: bool) -> bool:
+    """Print everything that would be sent, and return whether the user agreed to send it."""
+    print(f"Destination: {_printable(destination)}")
+    print("Visibility:  public, anyone can read it")
+    print(f"Title:       {_printable(title)}")
+    print(f"Label:       {_printable(SUBMISSION_LABEL)}")
+    print(f"--- text ---\n{_printable(body)}--- end of text ---")
+    print(_printable(effect))
+    if yes:
+        return True
+    if not _has_terminal():
+        print(
+            "Nothing was sent: there is no terminal to ask on. Read the text above, then run the "
+            "command again with --yes to confirm.",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        answer = input('Type "yes" to go on: ')
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() == "yes":
+        return True
+    print("Nothing was sent, because the answer was not yes.", file=sys.stderr)
+    return False
+
+
 EPILOG = """\
 Examples:
-  pii-leak-benchmark submit                     use the report in the usual place
+  pii-leak-benchmark submit                     show the submission, ask, then send it
   pii-leak-benchmark submit pii-check/current.json
   pii-leak-benchmark submit --dry-run           print the submission, send nothing
   pii-leak-benchmark submit --print-url         print the prefilled link, open nothing
+  pii-leak-benchmark submit --yes               show it and send it without asking, for scripts
 
+A submission is a public issue under your own GitHub account. Nothing is sent until you type "yes".
+Without a terminal to ask on, nothing is sent unless you pass --yes.
 With `gh` installed, the issue is created directly. Otherwise, it opens a prefilled browser URL.
 The full report is never uploaded to protect sensitive gateway URLs.
 """
@@ -174,16 +234,27 @@ The full report is never uploaded to protect sensitive gateway URLs.
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="pii-leak-benchmark submit",
-        description="Post a finished result to the benchmark results wall.",
+        description="Show a finished result as a public submission, and post it once you agree.",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("report", nargs="?", help="Report to submit; found automatically when omitted")
-    parser.add_argument("--repo", default=SUBMISSION_REPO, help="Where to open the issue")
+    parser.add_argument("--repo", default=SUBMISSION_REPO,
+                        help="Where to open the issue: OWNER/REPO or HOST/OWNER/REPO, using only letters, digits, '.', '_' and '-'")
+    parser.add_argument("--yes", action="store_true", help="Send without asking, for scripts")
     parser.add_argument("--dry-run", action="store_true", help="Print the submission and exit")
     parser.add_argument("--print-url", action="store_true", help="Print the prefilled link and exit")
     parser.add_argument("--open-browser", action="store_true", help="Skip `gh` and open a browser")
     args = parser.parse_args(argv)
+    # A console that cannot show a letter gets its escape instead of a traceback.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+    if not _is_repo(args.repo):
+        print("Nothing was sent: --repo must be OWNER/REPO or HOST/OWNER/REPO, using only letters, "
+              "digits, '.', '_' and '-'.", file=sys.stderr)
+        return 2
+    destination = _destination(args.repo)
 
     from pii_leak_benchmark.cite import build_citation
 
@@ -212,14 +283,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(submission_url(report, repo=args.repo))
         return 0
 
-    if not args.open_browser and _gh_available():
-        try:
-            print(_create_via_gh(title, body, args.repo))
-            return 0
-        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-            # Fall back to the browser if `gh` fails.
-            print(f"`gh` could not open the issue ({exc}); opening a browser instead.", file=sys.stderr)
+    # `gh auth status` already contacts GitHub, so it waits for the yes too.
+    if not args.open_browser and shutil.which("gh"):
+        effect = "This creates a public issue there under your own GitHub account, using `gh`."
+        if not _agreed(destination=destination, effect=effect, title=title, body=body, yes=args.yes):
+            return 1
+        reason = "it is not signed in"
+        if _gh_available():
+            try:
+                print(_create_via_gh(title, body, destination))
+                return 0
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                reason = str(exc)
+        print(f"`gh` could not open the issue ({reason}). A browser form can be used instead.\n",
+              file=sys.stderr)
 
+    # The form holds a shorter text than the issue `gh` creates, so it is shown and asked about too.
+    effect = ("This opens a form in your browser with the text above filled in. The text goes to "
+              "GitHub when the form opens, and becomes public when you submit the form.")
+    if not _agreed(destination=destination, effect=effect, title=title,
+                   body=build_body(report), yes=args.yes):
+        return 1
     url = submission_url(report, repo=args.repo)
     print("Paste this into the citation section of the issue:\n")
     print(citation)

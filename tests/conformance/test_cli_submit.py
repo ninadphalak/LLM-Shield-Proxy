@@ -7,7 +7,11 @@ publish the model alias a run happened to route through as the product that was 
 
 from __future__ import annotations
 
+import io
 import json
+import re
+import subprocess
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -184,3 +188,174 @@ def test_the_subcommand_is_reachable_from_the_cli(tmp_path, capsys):
     report.write_text(json.dumps(_operator_run()), encoding="utf-8")
     assert cli_main(["submit", str(report), "--dry-run"]) == 0
     assert "### Citation block" in capsys.readouterr().out
+
+
+class _Outside:
+    """A stand-in for `gh` and the browser that records every call, `gh auth status` included."""
+
+    def __init__(self):
+        self.calls = []
+        self.posted = []
+        self.opened = []
+        self.signed_in = True
+
+    def run(self, command, **kwargs):
+        self.calls.append(command)
+        if command[:3] == ["gh", "auth", "status"]:
+            return subprocess.CompletedProcess(command, 0 if self.signed_in else 1, "", "")
+        assert command[:3] == ["gh", "issue", "create"], command
+        sent = dict(zip(command[3::2], command[4::2], strict=True))
+        sent["body"] = Path(sent.pop("--body-file")).read_bytes().decode("utf-8")
+        self.posted.append(sent)
+        return subprocess.CompletedProcess(command, 0, "https://github.com/o/r/issues/1\n", "")
+
+    def open(self, url):
+        self.calls.append(url)
+        self.opened.append({key: value[0] for key, value in parse_qs(urlsplit(url).query).items()})
+        return True
+
+
+@pytest.fixture
+def outside(monkeypatch):
+    stand_in = _Outside()
+    monkeypatch.setattr(submit.shutil, "which", lambda name: name)
+    monkeypatch.setattr(submit.subprocess, "run", stand_in.run)
+    monkeypatch.setattr(submit.webbrowser, "open", stand_in.open)
+    return stand_in
+
+
+def _terminal(monkeypatch, *answers):
+    """A terminal that gives these answers in turn, then reports the end of the input."""
+    remaining = iter(answers)
+
+    def ask(question):
+        try:
+            return next(remaining)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr(submit, "_has_terminal", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", ask)
+
+
+def _saved(tmp_path, **overrides):
+    path = tmp_path / "current.json"
+    path.write_text(json.dumps({**_research_report(), **overrides}), encoding="utf-8")
+    return str(path)
+
+
+def _shown(printed):
+    """The title, label and body of each preview in the output."""
+    return [
+        {
+            "title": re.search(r"^Title: +(.*)$", preview, re.M).group(1),
+            "label": re.search(r"^Label: +(.*)$", preview, re.M).group(1),
+            "body": preview.split("--- text ---\n", 1)[1].split("--- end of text ---\n", 1)[0],
+        }
+        for preview in printed.split("Destination: ")[1:]
+    ]
+
+
+@pytest.mark.parametrize("extra", [[], ["--open-browser"]])
+@pytest.mark.parametrize("answers", [["no"], [""], ["y"], ["yes please"], []])
+def test_nothing_leaves_without_a_clear_yes(tmp_path, monkeypatch, outside, capsys, answers, extra):
+    _terminal(monkeypatch, *answers)
+    assert submit.main([_saved(tmp_path), *extra]) == 1
+    assert outside.calls == []
+    printed = capsys.readouterr()
+    assert len(_shown(printed.out)) == 1
+    assert "Nothing was sent" in printed.err
+
+
+@pytest.mark.parametrize("extra", [[], ["--open-browser"]])
+@pytest.mark.parametrize("stdin", [None, io.StringIO("yes\n")])
+def test_without_a_terminal_nothing_leaves(tmp_path, monkeypatch, outside, capsys, stdin, extra):
+    monkeypatch.setattr("sys.stdin", stdin)
+    assert submit.main([_saved(tmp_path), *extra]) == 1
+    assert outside.calls == []
+    assert "--yes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", [[], ["--yes"]])
+def test_what_is_posted_is_what_was_shown(tmp_path, monkeypatch, outside, capsys, flag):
+    if not flag:
+        _terminal(monkeypatch, "yes")
+    # A terminal acts on these characters, so a preview holding them could hide a part of itself.
+    report = _saved(tmp_path, target_version="1.2\r\x1b[2K\x1b[8m-hidden \u7f51\u5173")
+    assert submit.main([report, *flag]) == 0
+    printed = capsys.readouterr().out
+    [sent] = outside.posted
+    assert _shown(printed) == [
+        {"title": sent["--title"], "label": sent["--label"], "body": sent["body"]}
+    ]
+    assert f"Destination: {sent['--repo']}\n" in printed
+    assert sent["--repo"] == f"github.com/{submit.SUBMISSION_REPO}"
+    assert "public" in printed
+    assert "-hidden" in sent["body"] and "\x1b" not in printed and "\r" not in sent["body"]
+    assert outside.opened == []
+
+
+def test_the_browser_form_holds_what_was_shown(tmp_path, monkeypatch, outside, capsys):
+    _terminal(monkeypatch, "yes")
+    assert submit.main([_saved(tmp_path), "--open-browser"]) == 0
+    [form] = outside.opened
+    form["label"] = form.pop("labels")
+    assert _shown(capsys.readouterr().out) == [form]
+    assert outside.posted == []
+
+
+def test_the_browser_form_is_asked_about_when_gh_cannot_post(tmp_path, monkeypatch, outside, capsys):
+    """The form holds a different text from the issue, so the first yes does not cover it."""
+    outside.signed_in = False
+    _terminal(monkeypatch, "yes", "no")
+    assert submit.main([_saved(tmp_path)]) == 1
+    assert outside.posted == outside.opened == []
+    assert len(_shown(capsys.readouterr().out)) == 2
+
+
+@pytest.mark.parametrize("mode", ["--yes", "--dry-run", "--print-url", "--open-browser"])
+@pytest.mark.parametrize(
+    "repo",
+    ["o/r\rgithub.com/x/y", "o/r\x1b[2K", "o/r x", "o/r\n", "../r", "o/..", "h/../r", "", "o", "o/",
+     "a/b/c/d", "https://github.com/o/r", "o/r?x=1", "\u043e/r"],
+)
+def test_a_repo_that_is_not_a_plain_name_is_refused(tmp_path, outside, capsys, repo, mode):
+    assert submit.main([_saved(tmp_path), "--repo", repo, mode]) == 2
+    assert outside.calls == []
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert "OWNER/REPO" in printed.err and "\x1b" not in printed.err
+
+
+@pytest.mark.parametrize(
+    ("repo", "destination"),
+    [("my-org/my_repo.x", "github.com/my-org/my_repo.x"), ("ghe.example.com/o/r", "ghe.example.com/o/r")],
+)
+def test_the_destination_shown_is_the_one_used(tmp_path, monkeypatch, outside, capsys, repo, destination):
+    assert submit.main([_saved(tmp_path), "--repo", repo, "--yes"]) == 0
+    assert outside.posted[0]["--repo"] == destination
+    assert f"Destination: {destination}\n" in capsys.readouterr().out
+
+    urls = []
+    monkeypatch.setattr(submit.webbrowser, "open", lambda url: urls.append(url) or True)
+    assert submit.main([_saved(tmp_path), "--repo", repo, "--yes", "--open-browser"]) == 0
+    assert urls[0].startswith(f"https://{destination}/issues/new?")
+    assert f"Destination: {destination}\n" in capsys.readouterr().out
+
+
+def test_every_line_of_the_preview_is_printable(capsys):
+    hidden = "a\r\x1b[2Kb"
+    submit._agreed(destination=hidden, effect=hidden, title=hidden, body=hidden + "\n", yes=True)
+    printed = capsys.readouterr().out
+    assert "\r" not in printed and "\x1b" not in printed
+
+
+def test_dry_run_wins_over_yes(tmp_path, outside):
+    assert submit.main([_saved(tmp_path), "--yes", "--dry-run"]) == 0
+    assert outside.calls == []
+
+
+def test_a_console_that_cannot_show_a_letter_does_not_stop_the_command(tmp_path, monkeypatch, outside):
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    assert submit.main([_saved(tmp_path, target_version="\u7f51\u5173"), "--yes"]) == 0
+    assert "\u7f51\u5173" in outside.posted[0]["body"]
