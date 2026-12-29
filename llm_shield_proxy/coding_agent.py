@@ -23,7 +23,8 @@ What it guarantees:
   https://api.anthropic.com only, in the header Claude Code put it in, and the key of this run
   travels in `X-Shield-Virtual-Key`, which the proxy checks and removes.
 * The agent's environment holds none of the proxy's settings: no provider key, no encryption
-  key, no session store or other service address, no file path. The agent runs shell
+  key, no session store or other service address, no file path, and no key that EXTRA_PROVIDERS
+  names. The agent runs shell
   commands, and those get its environment. The agent still runs as this user.
 * The proxy reads its settings from the environment and this command's options only. It
   runs in a private temporary folder, so a `.env`, `config.yaml` or `policies.yaml` in the
@@ -56,6 +57,7 @@ from urllib.parse import urlsplit
 
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_api
 from llm_shield_proxy.core.config import Settings
+from llm_shield_proxy.core.extra_providers import key_names
 
 EXIT_COULD_NOT_RUN = 2
 STARTUP_TIMEOUT_SECONDS = 90.0
@@ -95,6 +97,9 @@ def _kept_from_agent(environ: Mapping[str, str]) -> List[str]:
     names = set(PROXY_SECRETS)
     if any(name.upper() == "BEDROCK_AUTH" and value.strip().lower() == "sigv4" for name, value in environ.items()):
         names.update(_AWS_SIGNING_KEYS)
+    for name, value in environ.items():
+        if name.upper() == "EXTRA_PROVIDERS":
+            names.update(key.upper() for key in key_names(value))
     return sorted(name for name in environ if name.upper() in names)
 
 

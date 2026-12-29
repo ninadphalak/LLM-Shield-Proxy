@@ -58,7 +58,7 @@ EMAIL = "jane.roe" + "@acme-corp.com"
 MARKER = "team-alpha-" + "7f3k9q2m"
 
 # It sets other settings when the proxy starts, so a role cannot hold it (test_settings_profiles.py).
-NOT_IN_A_ROLE = {"SHIELD_PROFILE"}
+NOT_IN_A_ROLE = {"SHIELD_PROFILE", "EXTRA_PROVIDERS"}
 
 client = TestClient(app)
 
@@ -154,7 +154,7 @@ def test_the_keys_that_are_not_settings_are_accepted_and_kept(policies):  # noqa
 def test_every_setting_name_is_accepted_and_its_value_kept(policies):  # noqa: F811
     defaults = {k: v for k, v in Settings(_env_file=None).model_dump().items() if v is not None}
     del defaults["ALLOWED_ISSUERS"]  # refused in a role, above
-    del defaults["SHIELD_PROFILE"]  # the same
+    del defaults["SHIELD_PROFILE"], defaults["EXTRA_PROVIDERS"]  # the same
     assert _load(policies, yaml.safe_dump(defaults)) == defaults
 
 

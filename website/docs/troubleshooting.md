@@ -13,7 +13,7 @@ If `REDIS_URL` is set and the Redis server becomes unreachable, the proxy cannot
 * **Fix:** Verify `REDIS_URL` and network connectivity. For local testing without Redis, leave `REDIS_URL` unset: the proxy then keeps the mappings in its own memory.
 
 ### 2. Missing Upstream API Key
-The proxy does not route traffic if it has no key for the upstream provider. It answers HTTP 500 with `Upstream provider API Key is missing in proxy configuration.` followed by the setting to set. Set the provider's own key (`OPENAI_API_KEY` for `api.openai.com`) or `UPSTREAM_API_KEY`. The start-up summary line `Provider key set:` says `yes` or `no`.
+The proxy does not route traffic if it has no key for the upstream provider. It answers HTTP 400 (500 up to 1.15.0) with `Upstream provider API Key is missing in proxy configuration` followed by the setting to set. Set the provider's own key (`OPENAI_API_KEY` for `api.openai.com`) or `UPSTREAM_API_KEY`. From 1.16.0 on, a [model server of your own](proxy.md#a-model-server-of-your-own-ollama-vllm-lm-studio) at a local address needs no key. The start-up summary line `Provider key set:` says `yes` or `no`.
 
 ### 3. Audit Logging Failures
 If `AUDIT_DURABILITY` is set to `required` (mandatory for strict compliance) and the local disk is full or the file path is unwritable, the proxy will fail the request.

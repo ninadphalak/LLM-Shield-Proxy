@@ -7,13 +7,22 @@ provider. In every other set-up all requests go to one address, as before.
 `choose_route` answers with a Route or a RouteRefused and nothing else. Each answer has the name of
 the rule behind it. A path that no rule claims, or that two claim, is refused: it is never sent to a
 provider on a guess. The model name and the value of a key are never read for this.
+
+A path that starts with the name of an entry of EXTRA_PROVIDERS (`/ollama/v1/...`) goes to that
+entry's address in every set-up but air-gapped mode. The caller takes the prefix off with
+`without_prefix`; all other rules see a path without one.
 """
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from typing import Container, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Tuple, Union
+from urllib.parse import unquote, urlsplit
 
+from llm_shield_proxy.adapters.provider_factory import is_anthropic_host
 from llm_shield_proxy.api.upstream_credential import BEARER, provider_key_header
+from llm_shield_proxy.core import extra_providers
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.security import vault_client
 
@@ -38,6 +47,7 @@ CLIENT_ADDRESS = "address in X-Upstream-Base-Url"
 EGRESS_GATEWAY = "air-gapped mode"
 OPERATOR_ADDRESS = "address set by the operator"
 DEFAULT_ADDRESS = "default address, no key for a second provider"
+NAMED_PROVIDER = "named provider {}"
 _RULE_PROVIDER = {
     OPENAI_PATH: OPENAI,
     SHARED_OPENAI: OPENAI,
@@ -74,6 +84,9 @@ GEMINI_NATIVE_METHODS: FrozenSet[str] = frozenset(
 )
 
 
+_NAME_WITHOUT_DOT = re.compile(r"[a-z][a-z0-9_-]*")  # not a number, which is an IP address too
+
+
 class Route(NamedTuple):
     """Where one request goes. `provider` is "" when the path did not decide: the key and its header
     then follow from the address, as before."""
@@ -84,15 +97,28 @@ class Route(NamedTuple):
     key_header: str = ""
     failover: bool = True
     recorded: bool = False  # the rule's name goes into the audit record
+    named: Optional[extra_providers.ExtraProvider] = None  # the entry of EXTRA_PROVIDERS; `provider` is ""
+
+    @property
+    def name(self) -> str:
+        """The prefix of the path the client called: the entry's name, or ""."""
+        return self.named.name if self.named else ""
+
+    @property
+    def to_anthropic(self) -> bool:
+        """The request goes to Anthropic's own API: its path says so, or the address of the named entry."""
+        return self.provider == ANTHROPIC or bool(self.named and is_anthropic_host(urlsplit(self.address).hostname))
 
     def key(self) -> Optional[str]:
         """The key of the provider the path named. Read after the role of the caller is known."""
+        if self.named:
+            return extra_providers.key_of(self.named, settings.ENABLE_VAULT_SECRETS) if self.named.key_name else None
         return provider_key(self.provider) if self.provider else None
 
     @property
     def own_key_only(self) -> bool:
         """UPSTREAM_API_KEY, also a role's, is OpenAI's here and goes to no other provider."""
-        return self.provider not in ("", OPENAI)
+        return bool(self.named) or self.provider not in ("", OPENAI)
 
 
 class RouteRefused(NamedTuple):
@@ -101,6 +127,9 @@ class RouteRefused(NamedTuple):
     address: str = ""
     provider: str = ""
     recorded: bool = True
+    name: str = ""
+    status: int = 400
+    code: str = "no_provider_for_path"
 
 
 def provider_key(provider: str, shared: bool = True) -> Optional[str]:
@@ -122,9 +151,65 @@ def address_is_set() -> bool:
     return "UPSTREAM_BASE_URL" in settings.model_fields_set
 
 
+def is_local_host(host: str) -> bool:
+    """Whether a host is this computer or in the operator's own network, by its text alone: a name is not looked up.
+
+    A name without a dot is one, such as a Compose service (`http://ollama:11434`).
+    """
+    host = host.lower().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host.endswith(".localhost") or host == "host.docker.internal" or bool(_NAME_WITHOUT_DOT.fullmatch(host))
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_loopback or (ip.is_private and not ip.is_link_local and not ip.is_unspecified)
+
+
+def keyless_address() -> bool:
+    """UPSTREAM_BASE_URL names a model server that may need no key: without one, requests go there with none."""
+    if not address_is_set() or settings.AIR_GAPPED_MODE:
+        return False
+    return is_local_host(urlsplit(settings.UPSTREAM_BASE_URL).hostname or "")
+
+
 def path_decides() -> bool:
-    """The path of a request names its provider in this set-up."""
-    return not address_is_set() and not settings.AIR_GAPPED_MODE and (provider_is_on(ANTHROPIC) or provider_is_on(GEMINI))
+    """The path of a request names its provider in this set-up. Also with EXTRA_PROVIDERS and one cloud
+    provider: a misspelt name (/olama/v1/...) must not go to that one."""
+    if address_is_set() or settings.AIR_GAPPED_MODE:
+        return False
+    return provider_is_on(ANTHROPIC) or provider_is_on(GEMINI) or bool(extra_providers.configured(settings))
+
+
+def without_prefix(path: str, raw_path: Optional[bytes], name: str) -> Tuple[str, Optional[bytes]]:
+    """The decoded and the raw path without `/<name>`. The raw one is None when its prefix is written
+    in another way (an encoded slash after the name); the decoded one is then used alone."""
+    if not name:
+        return path, raw_path
+    raw_name, _, raw_rest = (raw_path or b"").lstrip(b"/").partition(b"/")
+    rest = path.lstrip("/").partition("/")[2]
+    return rest, b"/" + raw_rest if unquote(raw_name.decode("latin-1")) == name else None
+
+
+def _named_route(entry: extra_providers.ExtraProvider, headers: Mapping[str, str]) -> Union[Route, RouteRefused]:
+    rule = NAMED_PROVIDER.format(entry.name)
+    if settings.AIR_GAPPED_MODE:  # only after a reload: the proxy does not start with both
+        return RouteRefused(
+            rule,
+            f"The provider '{entry.name}' is not reachable in air-gapped mode, so nothing was sent. Turn off "
+            "AIR_GAPPED_MODE or remove EXTRA_PROVIDERS on the proxy.",
+            name=entry.name, status=403, code="air_gapped",
+        )  # fmt: skip
+    if settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE:
+        for header in ("X-Upstream-Base-Url", "X-Shield-Fallback-Url"):
+            if headers.get(header.lower()):
+                return RouteRefused(
+                    rule,
+                    f"The path names the provider '{entry.name}', which has one address, so nothing was sent. Leave out "
+                    f"{header}, or call the path without /{entry.name}.",
+                    name=entry.name, code="address_is_fixed",
+                )  # fmt: skip
+    route = Route(rule, entry.address, failover=False, recorded=True, named=entry)
+    return route._replace(key_header="x-api-key") if route.to_anthropic else route
 
 
 def claims(path: str, headers: Container[str]) -> List[str]:
@@ -157,6 +242,9 @@ def claims(path: str, headers: Container[str]) -> List[str]:
 
 def choose_route(path: str, headers: Mapping[str, str]) -> Union[Route, RouteRefused]:
     """The route of one request. `path` is the decoded path the client called."""
+    entry = extra_providers.configured(settings).get(path.lstrip("/").partition("/")[0])
+    if entry:
+        return _named_route(entry, headers)
     by_path = path_decides()
     chosen = headers.get("x-upstream-base-url") or ""
     if settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and chosen.startswith(("http://", "https://")):
@@ -183,6 +271,8 @@ def choose_route(path: str, headers: Mapping[str, str]) -> Union[Route, RouteRef
 
 def missing_key_message(route: Route, path: str) -> str:
     """Why a request is refused whose provider the proxy has no key for, and what to do."""
+    if route.named:
+        return f"Nothing was sent. {extra_providers.missing_key_text(route.named)}"
     label, setting = LABELS[route.provider], KEY_SETTINGS[route.provider]
     return (
         f"{_shown(path)} is a path of {label}, and the proxy has no {label} key, so nothing was sent. "
@@ -192,6 +282,11 @@ def missing_key_message(route: Route, path: str) -> str:
 
 def role_key_message(route: Route, path: str) -> str:
     """Why a caller whose role has its own upstream_api_key gets only OpenAI."""
+    if route.named:
+        return (
+            f"The role of this proxy key has its own upstream_api_key, which is not sent to the provider '{route.name}', "
+            "so nothing was sent. Use a proxy key whose role has no upstream_api_key."
+        )
     label = LABELS[route.provider]
     return (
         f"{_shown(path)} is a path of {label}, and the role of this proxy key has its own upstream_api_key, which is "
@@ -200,10 +295,24 @@ def role_key_message(route: Route, path: str) -> str:
     )
 
 
+def callers_own_key_message(route: Route) -> str:
+    """Why a caller that shows only a provider key of its own cannot use a named provider."""
+    return (
+        f"The provider '{route.name}' can be used with a proxy key only (one of VALID_VIRTUAL_KEYS), and your request "
+        "has a provider key of your own, so nothing was sent. Send a proxy key."
+    )
+
+
+def named_provider_keys() -> List[Optional[str]]:
+    entries = extra_providers.configured(settings).values()
+    return [extra_providers.key_of(entry, settings.ENABLE_VAULT_SECRETS) for entry in entries if entry.key_name]
+
+
 def providers_state() -> str:
     on, off = providers_on_and_off()
-    text = f"Providers on: {', '.join(on)}"
-    return f"{text}; off: {', '.join(off)}" if off else text
+    text = f"Providers on: {', '.join(on) or 'none'}" + (f"; off: {', '.join(off)}" if off else "")
+    named = ", ".join(f"/{name}/" for name in extra_providers.configured(settings))
+    return f"{text}. Providers with a name, by the start of their paths: {named}" if named else text
 
 
 def providers_on_and_off() -> Tuple[List[str], List[str]]:
