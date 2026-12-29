@@ -31,9 +31,10 @@ _AFTER_NUMBER = re.compile(r"\s*(?:[,}]|\]\s*(?:[,\]}]|\Z)|\Z)")
 _BACKSLASHES_OR_QUOTE = re.compile(r'\\+|"')
 # The start of a JSON object or array inside a text: '{"', '[{'.
 _JSON_INSIDE = re.compile(r'[{\[]\s*["{\[]')
-# A backslash and what it escapes, read from the left: "\\u00fc" is an escaped backslash and "u00fc".
+# A run of backslashes and the \uXXXX or "/" it writes, if any. Each level of JSON inside JSON escapes the
+# backslashes again, so "\\u00fc" is a character too. The run is read whole, which keeps the scan linear.
 _ANY_ESCAPE = re.compile(
-    r"(?s)\\(?:u([dD][89abAB][0-9A-Fa-f]{2})\\u([dD][c-fC-F][0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|(/)|.)"
+    r"\\++(?:u([dD][89abAB][0-9A-Fa-f]{2})\\++u([dD][c-fC-F][0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|(/)|)"
 )
 
 
@@ -96,6 +97,13 @@ def _spelled(escape: "re.Match[str]") -> str:
     else:
         return ""
     return character if character.isprintable() or unicodedata.category(character) in ("Zs", "Cf") else ""
+
+
+def spelled_for(value: str, inside: bool) -> str:
+    """`value`, whose escapes only spell characters, as a JSON string has it, or with `inside` JSON text in
+    such a string: there with as many backslashes as it was sent with, and two at least."""
+    levels = max(len(escape[0]) - len(escape[0].lstrip("\\")) for escape in _ANY_ESCAPE.finditer(value))
+    return re.sub(r"\\+", lambda _: "\\" * (max(2, levels) if inside else 1), value)
 
 
 class DecodedCopy:
@@ -210,6 +218,10 @@ class JsonPlace:
     def is_in_a_quotation(self) -> bool:
         """`is_quoted`, without those signs."""
         return self._quoted is not False or self._file_text
+
+    @property
+    def is_file_text(self) -> bool:
+        return self._file_text
 
 
 def _past_escapes(text: str, start: int, end: int) -> int:

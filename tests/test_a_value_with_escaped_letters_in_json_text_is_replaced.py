@@ -10,13 +10,14 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.json_text import joined
+from llm_shield_proxy.engines.json_text import decoded_copy, joined
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, allowed_counts, pii_engine, request_scan_budget
 from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, json_escaped_vault
@@ -217,7 +218,8 @@ NO_ESCAPES = [
     "match " + BS + "d+" + BS + "u" + BS + "w{2} password: Tr0ub4dor-and-3",
     BS + "usepackage{x} " + BS + "upsilon password: Tr0ub4dor-and-3",
     '{"n": "one' + BS + "nDB_PASS=Tr0ub4dor-and-3" + BS + 'u000a' + BS + 'u0009two"}',
-    '{"n": "a ' + BS * 2 + 'u00fcber DB_PASS=Tr0ub4dor-and-3"}',  # an escaped backslash, then "u00fc"
+    "C:" + BS * 2 + "users" + BS * 2 + "new " + BS * 2 + "u" + BS * 2 + "w{2} password: Tr0ub4dor-and-3",
+    '{"n": "C:' + BS * 2 + "users" + BS * 2 + 'new DB_PASS=Tr0ub4dor-and-3"}',
     "password: Tr0ub4dor-and-3 with \u00fc as it is",
 ]
 
@@ -298,3 +300,80 @@ def test_the_client_gets_the_spelling_it_sent_at_every_cut(name, shape, syntheti
 ])
 def test_both_readings_joined(one, two, expected):
     assert joined("abcdefgh", one, two) == expected
+
+
+def _mcp(text: str) -> str:
+    return json.dumps({"content": [{"type": "text", "text": text}]})
+
+
+# JSON text as a string of other JSON, as the result of a tool carries it.
+NESTED = {
+    "in-an-object": lambda text: json.dumps({"o": text}),
+    "in-an-mcp-result": _mcp,
+    "three-levels": lambda text: json.dumps({"o": _mcp(text)}),
+}
+
+
+def _nested(wrap: str, shape: str, name: str) -> tuple[str, str]:
+    """The text, and what the provider is to get for it: one stand-in for the whole value."""
+    value = VALUES[name]
+    for _ in range(3 if wrap == "three-levels" else 2):
+        value = json.dumps(value)[1:-1]
+    written = NESTED[wrap](_json(SHAPES[shape].replace("<>", VALUES[name])))
+    assert written.count(value) == 1
+    return written, written.replace(value, "[PASSWORD_1]")
+
+
+@pytest.mark.parametrize("wrap", list(NESTED))
+@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("name", list(VALUES))
+def test_json_inside_json_on_the_guard_api(monkeypatch, name, shape, wrap):
+    monkeypatch.setattr(settings, "OVERRIDE_CLIENT_AUTH", True)
+    written, expected = _nested(wrap, shape, name)
+    headers = {"Authorization": "Bearer " + "sk-" + "proj-escape-test", "X-Session-ID": f"escaped-{next(_sessions)}"}
+    response = client.post("/v1/guard/redact", headers=headers, json={"texts": [written]})
+    [sent] = response.json()["texts"]
+    assert sent == expected
+    restored = client.post("/v1/guard/rehydrate", headers=headers, json={"texts": [sent, "It says " + sent]})
+    assert restored.json()["texts"] == [written, "It says " + written]
+
+
+@pytest.mark.parametrize("wrap", ["in-an-object", "in-an-mcp-result"])
+@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("route", ROUTES)
+def test_json_inside_json_as_a_tool_result(httpx_mock, route, shape, wrap):
+    written, expected = _nested(wrap, shape, "german-start")
+    assert _ask(httpx_mock, route, written, stream=False) == expected
+
+
+@pytest.mark.parametrize("wrap", list(NESTED))
+@pytest.mark.parametrize("shape", list(SHAPES))
+@pytest.mark.parametrize("name", list(VALUES))
+def test_json_inside_json_comes_back_as_it_was_sent(name, shape, wrap):
+    """Repeated in the arguments of a call at the same place, in prose, and in a field of its own."""
+    vault, (written, _) = Vault(synthetic=False), _nested(wrap, shape, name)
+    sent = pii_engine.redact_text(written, vault)
+    field = '{"v": "[PASSWORD_1]"}'
+    assert vault.rehydrate("It says " + sent) == "It says " + written
+    assert json_escaped_vault(vault).rehydrate(sent) == written
+    assert json.loads(json_escaped_vault(vault).rehydrate(field)) == {"v": VALUES[name]}
+    for cut in range(1, len(sent)) if name == "german-middle" else ():
+        for view, prefix in ((json_escaped_vault(vault), ""), (vault, "It says ")):
+            window = SSERehydrationBuffer(view)
+            whole = prefix + sent
+            at = cut + len(prefix)
+            got = window.process_delta_text(whole[:at]) + window.process_delta_text(whole[at:], is_final=True)
+            assert got == prefix + written
+
+
+def test_an_edit_of_a_file_with_json_inside_json_keeps_the_text_of_the_file():
+    vault, (written, _) = Vault(synthetic=False), _nested("in-an-object", "assignment", "german-start")
+    pii_engine.redact_text(written, vault)
+    argument = json.loads(json_escaped_vault(vault).rehydrate('{"old_string": "DB_PASS=[PASSWORD_1]"}'))["old_string"]
+    assert argument == "DB_PASS=" + BS + W and argument in written
+
+
+def test_the_scan_of_many_backslashes_is_linear():
+    began = time.perf_counter()
+    assert decoded_copy(BS * 1_000_000 + "x" + BS + "u00fc", str) is not None
+    assert time.perf_counter() - began < 5
