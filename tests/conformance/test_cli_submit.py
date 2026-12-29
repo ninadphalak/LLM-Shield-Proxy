@@ -313,6 +313,43 @@ def test_the_browser_form_is_asked_about_when_gh_cannot_post(tmp_path, monkeypat
     assert len(_shown(capsys.readouterr().out)) == 2
 
 
+@pytest.mark.parametrize("mode", ["--yes", "--dry-run", "--print-url", "--open-browser"])
+@pytest.mark.parametrize(
+    "repo",
+    ["o/r\rgithub.com/x/y", "o/r\x1b[2K", "o/r x", "o/r\n", "../r", "o/..", "h/../r", "", "o", "o/",
+     "a/b/c/d", "https://github.com/o/r", "o/r?x=1", "\u043e/r"],
+)
+def test_a_repo_that_is_not_a_plain_name_is_refused(tmp_path, outside, capsys, repo, mode):
+    assert submit.main([_saved(tmp_path), "--repo", repo, mode]) == 2
+    assert outside.calls == []
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert "OWNER/REPO" in printed.err and "\x1b" not in printed.err
+
+
+@pytest.mark.parametrize(
+    ("repo", "destination"),
+    [("my-org/my_repo.x", "github.com/my-org/my_repo.x"), ("ghe.example.com/o/r", "ghe.example.com/o/r")],
+)
+def test_the_destination_shown_is_the_one_used(tmp_path, monkeypatch, outside, capsys, repo, destination):
+    assert submit.main([_saved(tmp_path), "--repo", repo, "--yes"]) == 0
+    assert outside.posted[0]["--repo"] == destination
+    assert f"Destination: {destination}\n" in capsys.readouterr().out
+
+    urls = []
+    monkeypatch.setattr(submit.webbrowser, "open", lambda url: urls.append(url) or True)
+    assert submit.main([_saved(tmp_path), "--repo", repo, "--yes", "--open-browser"]) == 0
+    assert urls[0].startswith(f"https://{destination}/issues/new?")
+    assert f"Destination: {destination}\n" in capsys.readouterr().out
+
+
+def test_every_line_of_the_preview_is_printable(capsys):
+    hidden = "a\r\x1b[2Kb"
+    submit._agreed(destination=hidden, effect=hidden, title=hidden, body=hidden + "\n", yes=True)
+    printed = capsys.readouterr().out
+    assert "\r" not in printed and "\x1b" not in printed
+
+
 def test_dry_run_wins_over_yes(tmp_path, outside):
     assert submit.main([_saved(tmp_path), "--yes", "--dry-run"]) == 0
     assert outside.calls == []

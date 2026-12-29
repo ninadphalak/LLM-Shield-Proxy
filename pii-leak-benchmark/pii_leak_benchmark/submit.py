@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import shutil
+import string
 import subprocess  # nosec B404 - optional `gh` handoff with a fixed argument list
 import sys
 import tempfile
@@ -22,6 +23,8 @@ from pii_leak_benchmark import report_fields as fields
 
 SUBMISSION_REPO = "ninadphalak/LLM-Shield-Proxy"
 SUBMISSION_LABEL = "conformance-result"
+
+_REPO_CHARACTERS = frozenset(string.ascii_letters + string.digits + "._-")
 
 # Ordered submission sections.
 SUBMISSION_SECTIONS = (
@@ -100,6 +103,19 @@ def build_title(report: dict[str, Any]) -> str:
     return "Result: " if name == fields.MISSING else _printable(f"Result: {name}")
 
 
+def _is_repo(repo: str) -> bool:
+    """OWNER/REPO or HOST/OWNER/REPO, where no part is empty or only dots."""
+    parts = repo.split("/")
+    return len(parts) in (2, 3) and all(
+        part.strip(".") and _REPO_CHARACTERS.issuperset(part) for part in parts
+    )
+
+
+def _destination(repo: str) -> str:
+    """Name the host, or `gh` would follow GH_HOST to a place the preview does not show."""
+    return repo if repo.count("/") == 2 else f"github.com/{repo}"
+
+
 def submission_url(report: dict[str, Any], *, repo: str = SUBMISSION_REPO) -> str:
     """Generate a prefilled issue URL."""
     query = urlencode(
@@ -109,7 +125,7 @@ def submission_url(report: dict[str, Any], *, repo: str = SUBMISSION_REPO) -> st
             "body": build_body(report, citation=None),
         }
     )
-    return f"https://github.com/{repo}/issues/new?{query}"
+    return f"https://{_destination(repo)}/issues/new?{query}"
 
 
 def find_report(given: Optional[str]) -> Path:
@@ -175,12 +191,12 @@ def _has_terminal() -> bool:
 
 def _agreed(*, destination: str, effect: str, title: str, body: str, yes: bool) -> bool:
     """Print everything that would be sent, and return whether the user agreed to send it."""
-    print(f"Destination: {destination}")
+    print(f"Destination: {_printable(destination)}")
     print("Visibility:  public, anyone can read it")
-    print(f"Title:       {title}")
-    print(f"Label:       {SUBMISSION_LABEL}")
-    print(f"--- text ---\n{body}--- end of text ---")
-    print(effect)
+    print(f"Title:       {_printable(title)}")
+    print(f"Label:       {_printable(SUBMISSION_LABEL)}")
+    print(f"--- text ---\n{_printable(body)}--- end of text ---")
+    print(_printable(effect))
     if yes:
         return True
     if not _has_terminal():
@@ -223,7 +239,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("report", nargs="?", help="Report to submit; found automatically when omitted")
-    parser.add_argument("--repo", default=SUBMISSION_REPO, help="Where to open the issue")
+    parser.add_argument("--repo", default=SUBMISSION_REPO,
+                        help="Where to open the issue: OWNER/REPO or HOST/OWNER/REPO, using only letters, digits, '.', '_' and '-'")
     parser.add_argument("--yes", action="store_true", help="Send without asking, for scripts")
     parser.add_argument("--dry-run", action="store_true", help="Print the submission and exit")
     parser.add_argument("--print-url", action="store_true", help="Print the prefilled link and exit")
@@ -232,6 +249,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # A console that cannot show a letter gets its escape instead of a traceback.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
+
+    if not _is_repo(args.repo):
+        print("Nothing was sent: --repo must be OWNER/REPO or HOST/OWNER/REPO, using only letters, "
+              "digits, '.', '_' and '-'.", file=sys.stderr)
+        return 2
+    destination = _destination(args.repo)
 
     from pii_leak_benchmark.cite import build_citation
 
@@ -262,8 +285,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # `gh auth status` already contacts GitHub, so it waits for the yes too.
     if not args.open_browser and shutil.which("gh"):
-        # Name the host, or `gh` would follow GH_HOST to a place the preview does not show.
-        destination = args.repo if args.repo.count("/") > 1 else f"github.com/{args.repo}"
         effect = "This creates a public issue there under your own GitHub account, using `gh`."
         if not _agreed(destination=destination, effect=effect, title=title, body=body, yes=args.yes):
             return 1
@@ -280,7 +301,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # The form holds a shorter text than the issue `gh` creates, so it is shown and asked about too.
     effect = ("This opens a form in your browser with the text above filled in. The text goes to "
               "GitHub when the form opens, and becomes public when you submit the form.")
-    if not _agreed(destination=f"github.com/{args.repo}", effect=effect, title=title,
+    if not _agreed(destination=destination, effect=effect, title=title,
                    body=build_body(report), yes=args.yes):
         return 1
     url = submission_url(report, repo=args.repo)
