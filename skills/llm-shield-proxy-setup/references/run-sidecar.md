@@ -169,12 +169,14 @@ kubectl -n <namespace> exec <new pod> -c llm-shield -- \
 ```
 
 Then the leak check. It starts a second, trial copy of the proxy in the same container for a few seconds, and
-stops it at the end. It calls no real model. Ports 8009 and 8765 must be free in the pod. Run it now, before the
+stops it at the end. It calls no real model. The first three settings in the command keep its test records
+out of the real audit log and telemetry collector. Ports 8009 and 8765 must be free in the pod. Run it now, before the
 application uses the proxy: both copies share the container's memory.
 
 ```bash
 kubectl -n <namespace> exec <new pod> -c llm-shield -- sh -c '
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
+AUDIT_DURABILITY=best_effort AUDIT_DURABLE_PATH= TELEMETRY_ENABLED=false \
+  UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
   llm-shield-proxy --host 127.0.0.1 --port 8009 >/dev/null 2>&1 &
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:8009/v1 --target-api-key sk-demo
 result=$?; kill $!; exit $result'

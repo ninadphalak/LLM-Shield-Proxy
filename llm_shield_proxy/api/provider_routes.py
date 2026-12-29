@@ -2,7 +2,8 @@
 
 One proxy serves OpenAI, Anthropic and Gemini when it holds a key for Anthropic or Gemini (or
 passes a claude.ai login on) and UPSTREAM_BASE_URL is not set: the path the client called names the
-provider. In every other set-up all requests go to one address, as before.
+provider. In every other set-up all requests go to one address, as before. At the default one, a path
+that only Anthropic or only Gemini has is refused (`other_providers_path`).
 
 `choose_route` answers with a Route or a RouteRefused and nothing else. Each answer has the name of
 the rule behind it. A path that no rule claims, or that two claim, is refused: it is never sent to a
@@ -87,6 +88,12 @@ GEMINI_NATIVE_METHODS: FrozenSet[str] = frozenset(
 _NAME_WITHOUT_DOT = re.compile(r"[a-z][a-z0-9_-]*")  # not a number, which is an IP address too
 
 
+def is_openai_chat_path(path: str) -> bool:
+    """A chat-completions path. Anthropic's API has one too, for OpenAI clients: its documentation names
+    `Authorization: Bearer` for it and no other key header."""
+    return path.strip("/").endswith("chat/completions")
+
+
 class Route(NamedTuple):
     """Where one request goes. `provider` is "" when the path did not decide: the key and its header
     then follow from the address, as before."""
@@ -106,8 +113,10 @@ class Route(NamedTuple):
 
     @property
     def to_anthropic(self) -> bool:
-        """The request goes to Anthropic's own API: its path says so, or the address of the named entry."""
-        return self.provider == ANTHROPIC or bool(self.named and is_anthropic_host(urlsplit(self.address).hostname))
+        """The request goes to Anthropic's own API: its path says so, or the address the operator set
+        (UPSTREAM_BASE_URL or a named entry). An address the client chose is not one."""
+        by_address = bool(self.named) or self.rule == OPERATOR_ADDRESS
+        return self.provider == ANTHROPIC or (by_address and is_anthropic_host(urlsplit(self.address).hostname))
 
     def key(self) -> Optional[str]:
         """The key of the provider the path named. Read after the role of the caller is known."""
@@ -190,7 +199,7 @@ def without_prefix(path: str, raw_path: Optional[bytes], name: str) -> Tuple[str
     return rest, b"/" + raw_rest if unquote(raw_name.decode("latin-1")) == name else None
 
 
-def _named_route(entry: extra_providers.ExtraProvider, headers: Mapping[str, str]) -> Union[Route, RouteRefused]:
+def _named_route(entry: extra_providers.ExtraProvider, path: str, headers: Mapping[str, str]) -> Union[Route, RouteRefused]:
     rule = NAMED_PROVIDER.format(entry.name)
     if settings.AIR_GAPPED_MODE:  # only after a reload: the proxy does not start with both
         return RouteRefused(
@@ -209,7 +218,7 @@ def _named_route(entry: extra_providers.ExtraProvider, headers: Mapping[str, str
                     name=entry.name, code="address_is_fixed",
                 )  # fmt: skip
     route = Route(rule, entry.address, failover=False, recorded=True, named=entry)
-    return route._replace(key_header="x-api-key") if route.to_anthropic else route
+    return route._replace(key_header="x-api-key") if route.to_anthropic and not is_openai_chat_path(path) else route
 
 
 def claims(path: str, headers: Container[str]) -> List[str]:
@@ -244,7 +253,7 @@ def choose_route(path: str, headers: Mapping[str, str]) -> Union[Route, RouteRef
     """The route of one request. `path` is the decoded path the client called."""
     entry = extra_providers.configured(settings).get(path.lstrip("/").partition("/")[0])
     if entry:
-        return _named_route(entry, headers)
+        return _named_route(entry, path, headers)
     by_path = path_decides()
     chosen = headers.get("x-upstream-base-url") or ""
     if settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and chosen.startswith(("http://", "https://")):
@@ -267,6 +276,16 @@ def choose_route(path: str, headers: Mapping[str, str]) -> Union[Route, RouteRef
         "generativelanguage.googleapis.com", "/" + path.lstrip("/")  # its OpenAI-style paths read Bearer
     )
     return Route(found[0], ADDRESSES[provider], provider, header, failover=provider == OPENAI, recorded=True)
+
+
+def other_providers_path(route: Route, path: str, headers: Mapping[str, str]) -> Optional[Route]:
+    """At the default address, OpenAI's: the route of a path that only Anthropic or only Gemini has. The
+    proxy holds no key for that provider in this set-up. None for OpenAI's, shared and unknown paths."""
+    found = claims(path, headers) if route.rule == DEFAULT_ADDRESS else []
+    if found not in ([ANTHROPIC_PATH], [GEMINI_PATH]):
+        return None
+    provider = _RULE_PROVIDER[found[0]]
+    return Route(found[0], ADDRESSES[provider], provider)
 
 
 def missing_key_message(route: Route, path: str) -> str:
@@ -321,7 +340,9 @@ def providers_on_and_off() -> Tuple[List[str], List[str]]:
     for provider, label in LABELS.items():
         # Without a key of the proxy, a request may still bring its own credential.
         brings = ["a claude.ai login"] if provider == ANTHROPIC and settings.ANTHROPIC_LOGIN_PASSTHROUGH else []
-        brings += ["callers' own provider keys"] if settings.ENABLE_OPEN_BYOK_PASSTHROUGH else []
+        # With one address for all paths, a caller's own key reaches only the provider there.
+        own_key = settings.ENABLE_OPEN_BYOK_PASSTHROUGH and (provider == OPENAI or path_decides())
+        brings += ["callers' own provider keys"] if own_key else []
         if provider_key(provider):
             on.append(label)
         elif brings:
