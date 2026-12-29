@@ -18,7 +18,7 @@ Jane Doe is still there, because names need a name model or a name service. To s
 `pip install llm-shield-proxy` and `llm-shield-proxy demo --text "Write to Jane Doe at jane.doe@example.com"`.
 A stub provider that repeats what it receives stands in for the real one. The made-up address differs from run to run.
 
-Or try it in your browser, with nothing to install: [a simplified demo](https://llmshieldproxy.com/playground) that does not run the proxy or call a model.
+Or try it in your browser, with nothing to install: [a simplified demo](https://llmshieldproxy.com/playground).
 
 LLM-Shield-Proxy is a self-hosted, Apache 2.0 HTTP proxy. It replaces the card numbers, emails,
 phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a request leaves

@@ -83,7 +83,6 @@ The ports are the ones in each project's README. Change them to match your insta
 
 | Router | Base URL to give the proxy | How it was checked |
 | --- | --- | --- |
-| 9router | `http://localhost:20128/v1` | not run: from its documentation |
 | AISIX | `http://localhost:3000/v1` | not run: from its documentation |
 | GoModel | `http://localhost:8080/v1` | not run: from its documentation |
 | LLM Gateway, self-hosted | `http://localhost:4001/v1` | not run: from its documentation |
