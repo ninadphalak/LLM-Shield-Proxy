@@ -1,14 +1,18 @@
-"""A text that is JSON keeps the escape before a value, on the guard API and the provider routes.
+"""A text that is JSON keeps the line break or tab before a value, on the guard API and the provider routes.
 
 A tool call's arguments and many tool results are JSON as text, where a line break is a backslash
 and "n". The detector reads an email or a key there from the backslash on, because in plain text
 the same characters can be a path ("C:\\temp\\nancy@example.com"). So the stand-in took the place
 of the line break too, stood against the word before it, and was not restored.
+
+An escape that spells a letter or a sign can be the start of the value: json.dumps writes every
+letter of a Cyrillic password so. It is replaced with the value.
 Backslashes are built with chr(92) so no tool or editor can collapse them.
 """
 
 import itertools
 import json
+import re
 
 import httpx
 import pytest
@@ -16,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import pii_engine as engine_module
 from llm_shield_proxy.engines.json_text import keep_escapes
 from llm_shield_proxy.engines.pii_engine import pii_engine
 from llm_shield_proxy.engines.vault import Vault
@@ -42,6 +47,9 @@ VALUES = {
     "ip": "203.0.113.77",
 }
 FOUND = {"labelled": "Tr0ub4dor-and-3", "url": "Tr0ub4dor3"}  # the part that is replaced
+# Found from the backslash on, so an escape that spells a letter or a sign goes with the value.
+FROM_THE_BACKSLASH = {"email", "email-capital", "openai-key", "github-key"}
+SPELLS_A_CHARACTER = {BS + "u00e9", BS + "u003c"}
 _sessions = itertools.count()
 
 
@@ -87,6 +95,9 @@ def test_every_escape_beside_every_kind_of_value(guard, name, escape, side):
 
     assert FOUND.get(name, VALUES[name]) not in redacted
     note = json.loads(redacted)["n"]
+    if side == "before" and name in FROM_THE_BACKSLASH and escape in SPELLS_A_CHARACTER:
+        assert note.startswith("line one") and BS not in redacted
+        return  # the stand-in stands against "one", so it is not restored, as before
     if side == "before":
         assert note.startswith(json.loads(f'"line one{escape}"'))
     elif (name, escape) != ("labelled", BS + "/"):  # there "/line" is read as part of the password
@@ -106,7 +117,74 @@ def test_the_same_values_are_found_and_a_span_is_shorter_only_by_an_escape(name,
     assert [(end, kind) for _, end, kind, _ in kept] == [(end, kind) for _, end, kind, _ in found]
     for (start, *_), (later, end, _, value) in zip(found, kept):
         assert text[start:later] in ("", escape)
+        assert start == later or escape not in SPELLS_A_CHARACTER
         assert value == text[later:end]
+
+
+@pytest.mark.parametrize("name,escape,side", CASES)
+def test_nothing_more_is_sent_than_without_the_rule_but_the_line_break(guard, monkeypatch, name, escape, side):
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    text = _text(name, escape, side)
+    tag = re.compile(r"_\d+\]")  # the number grows when the session gets a new value
+    sent = tag.sub("]", guard("redact", {"texts": [text]})["texts"][0])
+    monkeypatch.setattr(engine_module, "keep_escapes", lambda _text, spans: spans)
+    without_the_rule = tag.sub("]", guard("redact", {"texts": [text]})["texts"][0])
+
+    if sent != without_the_rule:
+        assert side == "before" and escape not in SPELLS_A_CHARACTER
+        assert sent == without_the_rule.replace("[", escape + "[", 1)
+
+
+# A field whose value starts with characters that json.dumps, or Go's encoder, writes as escapes.
+SECRETS = {
+    "cyrillic": json.dumps({"password": "\u043f\u0430\u0440\u043e\u043b\u044c\u0441\u0435\u043a\u0440\u0435\u0442"}),
+    "chinese": json.dumps({"password": "\u6211\u7684\u5bc6\u7801\u662f\u79d8\u5bc6"}),
+    "umlaut": json.dumps({"password": "\u00fcberGeheim-77x"}),
+    "signs": '{"password": "' + BS + "u0026" + BS + 'u003cTr0ub4dor3kL"}',
+    "an-address-in-it": json.dumps({"password": "\u043f" + EMAIL}),
+    "client-secret": json.dumps({"client_secret": "\u00fcx9Tr0ub4dor3kLq8ZpW2v"}),
+    "access-token": json.dumps({"access_token": "\u043f\u0430x9Tr0ub4dor3kLq8ZpW2v"}),
+    "client-secret-like-a-key": json.dumps({"client_secret": "\u00fc" + VALUES["openai-key"]}),
+}
+
+
+@pytest.mark.parametrize("text", list(SECRETS.values()), ids=list(SECRETS))
+def test_no_character_of_a_secret_is_sent(httpx_mock, guard, monkeypatch, text):
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    httpx_mock.add_callback(_echo, method="POST", is_reusable=True)
+    whole = re.compile(r'\{"[a-z_]+": "\[[A-Z_]+_\d+\]"\}')
+
+    [redacted], [restored] = _both(guard, text)
+    assert whole.fullmatch(redacted), redacted
+    assert restored == text
+
+    messages = [{"role": "user", "content": text}, *_chat(text)["messages"][1:]]
+    for route, body in (("chat/completions", {"messages": messages}), ("responses", _responses(text))):
+        response = client.post(f"/v1/{route}", headers=_provider_headers(), json={"model": "gpt-4o", **body})
+        assert response.status_code == 200, response.text
+        sent = json.loads(httpx_mock.get_requests()[-1].content)
+        texts = [*_parts(route, sent), *([sent["messages"][0]["content"]] if "messages" in sent else [])]
+        assert all(whole.fullmatch(one) for one in texts), texts
+
+
+@pytest.mark.parametrize("value", [EMAIL, VALUES["openai-key"]], ids=["email", "key"])
+def test_chinese_text_directly_before_a_value(httpx_mock, guard, monkeypatch, value):
+    """The last character before the value goes into the stand-in, and comes back with it."""
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    httpx_mock.add_callback(_echo, method="POST")
+    text = json.dumps({"n": "\u6211\u7684\u5bc6\u94a5" + value})
+    expected = re.compile(re.escape(json.dumps({"n": "\u6211\u7684\u5bc6"})[:-2]) + r'\[[A-Z_]+_\d+\]"\}')
+
+    [redacted], [restored] = _both(guard, text)
+    assert expected.fullmatch(redacted), redacted
+    assert restored == text
+
+    messages = [{"role": "user", "content": text}, *_chat(text)["messages"][1:]]
+    response = client.post("/v1/chat/completions", headers=_provider_headers(), json={"model": "gpt-4o", "messages": messages})
+    sent = json.loads(httpx_mock.get_requests()[0].content)
+    for one in (sent["messages"][0]["content"], *_parts("chat/completions", sent)):
+        assert expected.fullmatch(one), one
+    assert all(value in one for one in _parts("chat/completions", response.json()))
 
 
 @pytest.mark.parametrize("value", [EMAIL, VALUES["openai-key"]], ids=["email", "key"])
@@ -201,6 +279,10 @@ def test_a_line_break_in_json_inside_json_is_replaced_with_the_value_as_before(g
     assert not json.loads(redacted)["inner"].startswith('{"n": "one' + BS + "n")
 
 
+def _provider_headers() -> dict:
+    return {"Authorization": "Bearer " + "sk-" + "proj-escape-test", "X-Session-ID": f"routes-{next(_sessions)}"}
+
+
 def _chat(text: str) -> dict:
     call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": text}}
     asked = {"role": "assistant", "content": None, "tool_calls": [call]}
@@ -237,13 +319,12 @@ def _parts(route: str, body: dict) -> list[str]:
 
 @pytest.mark.parametrize("route,build", [("chat/completions", _chat), ("responses", _responses)], ids=["chat", "responses"])
 @pytest.mark.parametrize("name", ["email", "openai-key", "github-key", "ssn"])
-@pytest.mark.parametrize("escape", [BS + "n", BS + "t", BS + "u00e9"])
+@pytest.mark.parametrize("escape", [BS + "n", BS + "t", BS + "u000a"])
 def test_tool_arguments_and_a_tool_result_on_the_provider_routes(httpx_mock, route, build, name, escape):
     httpx_mock.add_callback(_echo, method="POST")
     text = _text(name, escape, "before")
 
-    headers = {"Authorization": "Bearer " + "sk-" + "proj-escape-test", "X-Session-ID": f"routes-{next(_sessions)}"}
-    response = client.post(f"/v1/{route}", headers=headers, json={"model": "gpt-4o", **build(text)})
+    response = client.post(f"/v1/{route}", headers=_provider_headers(), json={"model": "gpt-4o", **build(text)})
 
     assert response.status_code == 200, response.text
     for sent in _parts(route, json.loads(httpx_mock.get_requests()[0].content)):

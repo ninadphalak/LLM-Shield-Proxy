@@ -6,6 +6,7 @@ import bisect
 import copy
 import json
 import re
+import unicodedata
 from typing import List, Tuple
 
 Span = Tuple[int, int, str, str]
@@ -20,7 +21,7 @@ _REST_OF_STRING = re.compile(r'(?s)[^"\\]*(?:\\.[^"\\]*)*')
 _WORD = re.compile(r'[^\s{}\[\],:"]*')
 _NUMBER_SO_FAR = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]*)?)?")
 _MAX_DEPTH = 1000
-# An escape that the detector can take for the start of a value (pii_engine._ESCAPE_BODY).
+# An escape that the detector can take into the start of a value (pii_engine._ESCAPE_BODY).
 _ESCAPE = re.compile(r"\\(?:[bfnrt]|u([0-9A-Fa-f]{4}))")
 # What comes after a number in JSON, or the end of what is known. "[4155550132](tel:" is a link.
 _AFTER_NUMBER = re.compile(r"\s*(?:[,}]|\]\s*(?:[,\]}]|\Z)|\Z)")
@@ -39,21 +40,22 @@ def _is_json(text: str) -> bool:
 
 
 def _past_escapes(text: str, start: int, end: int) -> int:
-    """Where the value of the span `start` to `end` starts, past the JSON escapes in front of it."""
+    """Where the value of the span `start` to `end` starts, past the white space and control
+    characters written as JSON escapes in front of it. Any other character written as an escape stays
+    in the span: json.dumps writes every letter of a Cyrillic password that way."""
     run = start
     while run and text[run - 1] == "\\":
         run -= 1
     at = start - (start - run) % 2  # an odd run: the span starts on the letter of an escape
     while (escape := _ESCAPE.match(text, at, end)) is not None and escape.end() < end:
-        character = chr(int(escape[1], 16)) if escape[1] else ""
-        if character.isascii() and (character.isalnum() or character in tuple("._%+-")):
-            break  # a character of the value itself, written as an escape
+        if escape[1] and not ((character := chr(int(escape[1], 16))).isspace() or unicodedata.category(character) == "Cc"):
+            break
         at = escape.end()
     return max(start, at)
 
 
 def keep_escapes(text: str, spans: List[Span]) -> List[Span]:
-    """`spans` of `text`, where a span that takes in the JSON escape before its value starts after it.
+    """`spans` of `text`, where a span that takes in the line break or tab before its value starts after it.
 
     In plain text "\\nancy@example.com" can be the end of a path, so the detector takes the backslash
     and the "n" too. In a JSON object or array they are a line break, which is no part of the value."""

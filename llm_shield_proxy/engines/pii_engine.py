@@ -158,9 +158,10 @@ _ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 # "CORP\u1234@corp.example.com". So each pattern is also scanned in a form that matches only
 # where the pattern as it was would start on such an escape letter, and the match includes the
 # backslash (_on_an_escape). The value is then replaced whole, with the escape before it. In a
-# request text that is a JSON object or array the escape is not part of the value, and
-# keep_escapes leaves it in place. In a piece of JSON it goes into the placeholder, which holds
-# no backslash, so the JSON stays valid and restoring the value puts the escape back.
+# request text that is a JSON object or array, an escape that spells white space or a control
+# character is not part of the value, and keep_escapes leaves it in place. Any other goes into the
+# placeholder, which holds no backslash, so the JSON stays valid and restoring the value puts the
+# escape back.
 # What follows the backslash of an escape. _WORD_CHAR_NOT_ENDING_AN_ESCAPE spells it out again,
 # one lookbehind per width (a lookbehind has a fixed width): change the two together.
 _ESCAPE_BODY = r"(?:[bfnrt]|u[0-9A-Fa-f]{4})"
