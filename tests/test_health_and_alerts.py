@@ -115,7 +115,7 @@ async def test_readyz_endpoint(monkeypatch):
     assert data["status"] == "ready"
     assert data["components"]["pii_engine"] == "ok"
     assert data["components"]["vault"] == "ok"
-    assert data["components"]["redis"] == "ok"
+    assert data["components"]["redis"] == "disabled"  # no REDIS_URL here
 
     # Test cache logic
     health._readyz_cache["timestamp"] = 9999999999.0  # Future time
@@ -138,6 +138,19 @@ async def test_readyz_endpoint(monkeypatch):
     assert data_failed["status"] == "degraded"
     assert data_failed["components"]["redis"] == "degraded"
     assert data_failed["components"]["pii_engine"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_readyz_is_ready_and_says_redis_is_off_without_redis_url(monkeypatch):
+    from llm_shield_proxy.api import health
+    from llm_shield_proxy.engines.vault import VaultStore
+
+    monkeypatch.setattr(health, "vault_store", VaultStore())
+    health._readyz_cache.clear()
+    response = client.get("/readyz")
+    health._readyz_cache.clear()
+    assert response.status_code == 200
+    assert response.json()["components"]["redis"] == "disabled"
 
 
 def test_prometheus_rule_yaml():

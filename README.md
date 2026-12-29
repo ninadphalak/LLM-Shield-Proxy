@@ -149,12 +149,14 @@ docker exec shield pii-leak-benchmark selfcheck --wait 60 \
 ```
 
 It should print `CLEAN`. Remove the container with `docker rm -f shield`. The same check with pip
-(Python 3.11 or later):
+(Python 3.11 or later). Run it in a new
+empty folder outside your project: the trial proxy reads a `.env` in its folder or above it. The first three settings keep test records out of a real audit log and telemetry collector.
 
 ```bash
 pip install llm-shield-proxy
 
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
+AUDIT_DURABILITY=best_effort AUDIT_DURABLE_PATH= TELEMETRY_ENABLED=false \
+  UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```

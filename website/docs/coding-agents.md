@@ -42,6 +42,13 @@ Anything after the agent's name goes to the agent unchanged, so
 `llm-shield-proxy agent gemini -p "explain this repo"` work as they do without the proxy.
 Options for the command itself go before the agent's name.
 
+To resume a session, run `llm-shield-proxy agent claude --resume <id>`,
+`llm-shield-proxy agent codex resume <id>` or `llm-shield-proxy agent gemini --resume <id>`, with the id
+the agent printed. Do not use the agent's own resume line: after a launcher run, Claude Code and Codex
+cannot follow it, and Gemini CLI would start without the proxy. When you run the command in a terminal,
+its last line shows the form to use. This line needs version 1.16.0 or later.
+Resuming with an id was checked with Gemini CLI 0.74.1.
+
 Each run starts its own proxy on a free port and stops it at the end. So `agent claude`,
 `agent codex` and `agent gemini` can run at the same time, and there is nothing to manage.
 

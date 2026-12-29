@@ -9,7 +9,7 @@ The proxy exposes Kubernetes-native health probes (liveness and readiness) and P
 Kubernetes uses these probes to determine if a pod should receive traffic or be restarted.
 
 1. **Liveness (`/livez`):** A shallow check. If the HTTP server can respond at all, it returns 200 OK. It does not check dependencies. If this fails, Kubernetes restarts the pod.
-2. **Readiness (`/readyz`):** A deep check. It verifies that critical dependencies are functional before accepting traffic. It checks that regex patterns are loaded, Vault (if enabled) has cached secrets, and Redis (if enabled) responds to a `PING` within 0.5 seconds. If this fails, Kubernetes stops sending new traffic to the pod.
+2. **Readiness (`/readyz`):** A deep check. It verifies that critical dependencies are functional before accepting traffic. It checks that regex patterns are loaded, Vault (if enabled) has cached secrets, and Redis (if enabled) responds to a `PING` within 0.5 seconds. If this fails, Kubernetes stops sending new traffic to the pod. Without `REDIS_URL`, the reply shows `"redis": "disabled"` under `components`, and the proxy is still ready. This word needs version 1.16.0 or later.
 3. **Prometheus Alerts:** The Helm chart has three alert rules: the share of `503` replies, the 99th percentile latency, and failed Vault refreshes. There is no alert for failed probes.
 
 ```mermaid

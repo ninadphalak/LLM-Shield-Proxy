@@ -815,3 +815,74 @@ def test_a_folder_that_stays_in_use_is_named_and_the_agents_exit_code_kept(
     assert capsys.readouterr().err == f"llm-shield-proxy: could not remove the temporary folder {folder}\n"
     # The settings file holds the key of this run. It is gone in both cases.
     assert [path.name for path in folder.iterdir()] == left
+
+
+# ---- How to resume ------------------------------------------------------------------------
+
+
+def _run_the_stand_in(monkeypatch, tmp_path: Path, *arguments: str, terminal: bool) -> int:
+    """The whole command with an agent that exits 7 and a proxy that only waits."""
+    script = tmp_path / "exits-7.py"
+    script.write_text("import sys\nprint('agent: last line', file=sys.stderr, flush=True)\nsys.exit(7)\n")
+    if os.name == "nt":
+        program = tmp_path / "stand-in.cmd"
+        program.write_text(f'@"{sys.executable}" "{script}"\n')
+    else:
+        program = tmp_path / "stand-in"
+        program.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}'\n")
+        program.chmod(0o755)
+
+    class _Input:
+        def isatty(self) -> bool:
+            return terminal
+
+    python = getattr(sys, "_base_executable", sys.executable)
+    monkeypatch.setattr(coding_agent, "proxy_argv", lambda port: [python, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(coding_agent, "wait_until_ready", lambda *args: True)
+    monkeypatch.setattr(sys, "stdin", _Input())
+    for name in PROXY_SECRETS:
+        monkeypatch.delenv(name, raising=False)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "UPSTREAM_API_KEY"):
+        monkeypatch.setenv(name, PROVIDER_KEY)
+    monkeypatch.setenv("SHIELD_ENCRYPTION_KEY", KEY)
+    return coding_agent.agent_main(["--agent-command", str(program), *arguments])
+
+
+@pytest.mark.parametrize(
+    "agent, name, resume",
+    [
+        ("claude", "Claude Code", "--resume <id>"),
+        ("codex", "Codex CLI", "resume <id>"),
+        ("gemini", "Gemini CLI", "--resume <id>"),
+    ],
+)
+def test_the_last_line_says_how_to_resume_through_the_proxy(agent, name, resume, tmp_path, monkeypatch, capfd):
+    code = _run_the_stand_in(monkeypatch, tmp_path, agent, terminal=True)
+
+    assert code == 7
+    lines = capfd.readouterr().err.splitlines()
+    assert lines[-1] == (
+        f"llm-shield-proxy: to resume through the proxy, run: llm-shield-proxy agent {agent} {resume} "
+        f"(<id> is the one {name} printed)"
+    )
+    assert lines[-2] == "agent: last line"
+
+
+def test_the_resume_line_keeps_the_other_upstream(tmp_path, monkeypatch, capsys):
+    _run_the_stand_in(
+        monkeypatch, tmp_path, "--upstream", "https://openrouter.ai/api", "codex", terminal=True
+    )
+
+    assert "llm-shield-proxy agent --upstream https://openrouter.ai/api codex resume <id>" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "arguments, terminal",
+    [(("claude", "-p", "hi"), False), (("--quiet", "claude"), True), (("--dry-run", "claude"), True)],
+    ids=["from-a-script", "quiet", "dry-run"],
+)
+def test_no_resume_line(arguments, terminal, tmp_path, monkeypatch, capsys):
+    _run_the_stand_in(monkeypatch, tmp_path, *arguments, terminal=terminal)
+
+    captured = capsys.readouterr()
+    assert "to resume" not in captured.out + captured.err
