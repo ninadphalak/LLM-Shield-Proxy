@@ -39,10 +39,11 @@ docker exec shield-trial pii-leak-benchmark selfcheck --wait 60 \
 docker rm -f shield-trial
 ```
 
-With pip:
+With pip. Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it. The first three settings keep test records out of a real audit log and telemetry collector.
 
 ```bash
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
+AUDIT_DURABILITY=best_effort AUDIT_DURABLE_PATH= TELEMETRY_ENABLED=false \
+  UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \
   llm-shield-proxy --host 127.0.0.1 --port 4000 &
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
@@ -130,7 +131,8 @@ README, that still describe the old way.
 | `401`, `Invalid Proxy API Key` | The client's key is not in `VALID_VIRTUAL_KEYS`. Compare where both come from, not the values. |
 | `403`, `Unauthorized virtual key` | A policies file is in force and gives this key no role. See [different rules](choose-settings.md#different-rules-for-each-team-or-application). |
 | `413` | The request is over a size limit. The message names it: `MAX_PAYLOAD_SIZE_BYTES` for "payload exceeds", `PAYLOAD_MAX_SCAN_CHARS` for "more text than the proxy scans". Send less, or raise that setting. |
-| `400`, `Invalid JSON body` on a file upload | The proxy refuses form uploads, such as to `/v1/files`. Send the file inside the message. A PDF or Word file there is read only with `DOCUMENT_SCAN` on. |
+| `400`, `multipart_not_supported` (`Invalid JSON body` up to 1.15.0) | The proxy refuses form uploads, such as to `/v1/files`. Send the file inside the message. A PDF or Word file there is read only with `DOCUMENT_SCAN` on. |
+| `426`, `websocket_not_supported` | The proxy has no Realtime API. That client connects to the provider directly, unscanned. |
 | `400` (`500` up to 1.15.0), `Upstream provider API Key is missing` | Set the provider key where the proxy runs, under the name for that provider. |
 | `Upstream provider answered HTTP 401` | The provider refused the provider key. The person checks it. |
 | `503` with `REDIS_URL` set | The proxy cannot reach Redis. |

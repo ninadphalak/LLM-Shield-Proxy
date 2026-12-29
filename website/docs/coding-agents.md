@@ -43,6 +43,13 @@ Anything after the agent's name goes to the agent unchanged, so
 `llm-shield-proxy agent gemini -p "explain this repo"` work as they do without the proxy.
 Options for the command itself go before the agent's name.
 
+To resume a session, run `llm-shield-proxy agent claude --resume <id>`,
+`llm-shield-proxy agent codex resume <id>` or `llm-shield-proxy agent gemini --resume <id>`, with the id
+the agent printed. Do not use the agent's own resume line: after a launcher run, Claude Code and Codex
+cannot follow it, and Gemini CLI would start without the proxy. When you run the command in a terminal,
+its last line shows the form to use. This line needs version 1.16.0 or later.
+Resuming with an id was checked with Gemini CLI 0.74.1.
+
 Each run starts its own proxy on a free port and stops it at the end. So `agent claude`,
 `agent codex` and `agent gemini` can run at the same time, and there is nothing to manage.
 
@@ -421,7 +428,8 @@ later). Its key then goes in a variable of its own, not in one of the proxy's se
   string that is JSON text gets the values escaped for JSON, so it still parses, except with
   `STATELESS_CRYPTO`. [Limitations](limitations.md) lists the exceptions.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
-  provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
+  provider key in `x-api-key`, whichever header the agent used, except on a
+  `/v1/chat/completions` request that it does not convert. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
   in `x-goog-api-key`, and on Azure OpenAI in `api-key`, also on the `/openai/` paths of an
@@ -479,7 +487,7 @@ later). Its key then goes in a variable of its own, not in one of the proxy's se
   [`ANTHROPIC_LOGIN_PASSTHROUGH`](deployment.md#security--authentication) for its run. A ChatGPT login
   in Codex CLI is not used: give the command `OPENAI_API_KEY`.
 - **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
-  `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
+  `/v1/files`, answers HTTP 400 `multipart_not_supported`, and nothing reaches the provider.
 - **Gemini file uploads are refused.** google-genai `files.upload`, a request to an upload path
   such as `/upload/v1beta/files` and a request with an `x-goog-upload-*` header answer HTTP 400
   `invalid_request_error`, and nothing reaches the provider. Google answers an upload's first

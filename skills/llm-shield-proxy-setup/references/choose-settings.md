@@ -41,8 +41,8 @@ folder [are read again without a restart](https://llmshieldproxy.com/docs/deploy
 | Any of these next to another provider, with a name: clients use `/<name>/v1` | leave unset. Add the address to `EXTRA_PROVIDERS` as `name=address KEY_VARIABLE` | a variable of its own, or none |
 
 One proxy serves OpenAI, Anthropic and Gemini with no address: give it each provider's key, and the path a
-client calls decides the provider (1.16.0 or later). With only an OpenAI key and no
-`EXTRA_PROVIDERS`, every request goes to OpenAI.
+client calls decides the provider (1.16.0 or later). With only an OpenAI key, a request for
+Claude or Gemini gets HTTP 400 that names the key to set.
 An `UPSTREAM_BASE_URL`, even the default one, turns the choice by path off: remove it from the set-up. Up to
 1.15.0, set it for Anthropic (`https://api.anthropic.com`) and for Gemini
 (`https://generativelanguage.googleapis.com`), one proxy for each provider. A local model server that asks for

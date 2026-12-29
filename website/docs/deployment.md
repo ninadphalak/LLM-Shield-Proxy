@@ -7,14 +7,14 @@ LLM-Shield-Proxy is configured with environment variables, and optionally with t
 ## Minimum configuration
 
 The proxy needs both of these before it forwards a request. Without a client key it answers
-401; without a provider key it answers 500.
+401; without a provider key it answers 400 (500 up to 1.15.0).
 
 1. **A client key.** `VALID_VIRTUAL_KEYS` lists the keys your clients send as their bearer
    token. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 2. **A provider key.** The proxy replaces the client key with the provider key for the
    request's destination: `OPENAI_API_KEY` for `api.openai.com`, `ANTHROPIC_API_KEY`,
    `GEMINI_API_KEY` and `DEEPSEEK_API_KEY` for theirs, and `UPSTREAM_API_KEY` for any other
-   host or when the provider's own key is unset. With no provider key the proxy answers 500.
+   host or when the provider's own key is unset. With no provider key the proxy answers 400 (500 up to 1.15.0).
 
 ```bash
 export VALID_VIRTUAL_KEYS=<client key>
@@ -204,6 +204,7 @@ Point every client at this proxy, as you would with one provider. The path that 
 | A path that more than one of them has, such as `/v1/models` or `/v1/files` | Anthropic when the request has an `anthropic-version` header, Gemini when it has an `x-goog-api-key` header, otherwise OpenAI. The Anthropic and Gemini SDKs send these headers. |
 
 - This is on when `UPSTREAM_BASE_URL` is not set and one of these is: `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `EXTRA_PROVIDERS`, or `ANTHROPIC_LOGIN_PASSTHROUGH=true`. So with only an OpenAI key and `EXTRA_PROVIDERS`, a request to `/v1/messages` is refused and does not go to OpenAI. The start-up summary then has the line `Providers by route:`.
+- With only an OpenAI key, or no key, and none of these, a path that only Anthropic or only Gemini has is refused too, also for a caller that sends its own provider key (needs 1.16.0 or later). All other paths go to OpenAI.
 - To turn it off, set `UPSTREAM_BASE_URL`, also to `https://api.openai.com`. The Terraform module of this repository and the n8n and Open WebUI compose files set it. `AIR_GAPPED_MODE` turns it off too.
 - Each provider gets its own key only. `UPSTREAM_API_KEY` is a key for OpenAI here. `FALLBACK_BASE_URL` is used for OpenAI requests only.
 - With `ENABLE_OPEN_BYOK_PASSTHROUGH`, a caller that sends its own provider key reaches the provider of its path with that key, also when the proxy has no key for that provider.
@@ -255,7 +256,8 @@ EXTRA_PROVIDERS="ollama=http://localhost:11434,openrouter=https://openrouter.ai/
 The Azure client then uses `azure_endpoint="http://localhost:8000/azure"`.
 
 An entry can also be a second account at Anthropic or Gemini, such as `team-claude=https://api.anthropic.com TEAM_KEY`. The key
-goes in the header that provider reads. For Anthropic, the proxy adds an `anthropic-version` header when the client sends none.
+goes in the header that provider reads. At Anthropic's address, here or in `UPSTREAM_BASE_URL`, the key goes in `x-api-key` and the proxy
+adds an `anthropic-version` header when the client sends none; only a `/v1/chat/completions` request that is not converted keeps the key in `Authorization: Bearer` and gets no version header.
 A request to `/team-claude/v1/chat/completions` with a model name that contains `claude` is converted to Anthropic's format and
 its reply is converted back, as with that address in `UPSTREAM_BASE_URL`.
 

@@ -2,7 +2,7 @@
 
 Up to 1.8.0 the troubleshooting page named a masking mode that does not exist as the default,
 the home page said the provider sees placeholders (the default sends made-up values), the
-deployment page said the proxy answers 401 when the provider key is missing (it answers 500),
+deployment page said the proxy answers 401 when the provider key is missing (it answers 400),
 the README said every setting is in .env.example, docker-compose.yml sent a mock key to OpenAI
 when OPENAI_API_KEY was unset, and no page listed the commands.
 """
@@ -41,10 +41,10 @@ def test_home_page_says_made_up_values_as_the_default_mode_sends():
     assert "sees placeholders" not in home and "The provider sees made-up values" in home
 
 
-def test_deployment_page_gives_401_for_the_client_key_and_500_for_the_provider_key():
+def test_deployment_page_gives_401_for_the_client_key_and_400_for_the_provider_key():
     page = (DOCS / "deployment.md").read_text(encoding="utf-8")
     assert "with a 401 until it has both" not in page
-    assert "Without a client key it answers\n401; without a provider key it answers 500." in page
+    assert "Without a client key it answers\n401; without a provider key it answers 400 (500 up to 1.15.0)." in page
 
 
 def test_readme_does_not_claim_every_setting_is_in_env_example():

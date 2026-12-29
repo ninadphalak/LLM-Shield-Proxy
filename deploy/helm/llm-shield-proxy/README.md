@@ -46,8 +46,8 @@ You can generate a client key with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 One proxy serves OpenAI, Anthropic and Gemini: add `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` to the same Secret,
-and the path a client calls decides the provider (1.16.0 or later). With only an OpenAI key, every request goes
-to OpenAI. For DeepSeek use `DEEPSEEK_API_KEY`, and for any other address `UPSTREAM_API_KEY`.
+and the path a client calls decides the provider (1.16.0 or later). With only an OpenAI key, a request for Claude or Gemini gets
+HTTP 400 that names the key to set. For DeepSeek use `DEEPSEEK_API_KEY`, and for any other address `UPSTREAM_API_KEY`.
 
 An encryption key, `SHIELD_ENCRYPTION_KEY`, is not needed for a first install. Add it to the same
 Secret if you use the `STATELESS_CRYPTO` masking mode, if you want stream digest receipts, or if

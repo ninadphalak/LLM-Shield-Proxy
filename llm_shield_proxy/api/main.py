@@ -33,7 +33,7 @@ from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set
 from urllib.parse import ParseResult, urlparse
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -46,6 +46,7 @@ from llm_shield_proxy.api import (
     provider_routes,
     session_vaults,
     upstream_io,
+    websocket_refusal,
 )
 from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
@@ -1289,7 +1290,7 @@ def uses_anthropic_adapter(target_provider: Optional[str], path: str) -> bool:
     """
     if target_provider != "anthropic":
         return False
-    return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or path.strip("/").endswith("chat/completions")
+    return settings.ANTHROPIC_ADAPTER_ALL_ROUTES or provider_routes.is_openai_chat_path(path)
 
 
 def _remove_credentials(headers: Dict[str, Any]) -> None:
@@ -1940,6 +1941,28 @@ async def proxy_catch_all(
             raise exc
 
 
+@app.websocket("/{path:path}")
+async def refuse_websocket(websocket: WebSocket, path: str) -> None:
+    """Answers a websocket handshake as the catch-all answers the same request over plain HTTP.
+
+    The ASGI server makes a websocket of it only when a websocket package is installed. The proxy
+    key is checked there too, so an unknown caller gets 401 and a known one the refusal.
+    """
+    if _is_own_path(path) or "websocket.http.response" not in (websocket.scope.get("extensions") or {}):
+        await websocket.close(code=1008, reason="The proxy has no websocket support. Connect to the provider directly.")
+        return
+    headers = [*websocket.scope["headers"], (b"upgrade", b"websocket")]  # not there over HTTP/2
+    scope = {**websocket.scope, "type": "http", "method": "GET", "scheme": "http", "headers": headers}
+
+    async def receive() -> Dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Any) -> None:
+        await websocket.send({**message, "type": f"websocket.{message['type']}"})
+
+    await app(scope, receive, send)
+
+
 def _record_traffic(request: Request, path: str, x_session_id: Optional[str], status_code: int) -> None:
     """The PROXY_TRAFFIC_EVENT of a non-POST request, written once it has its answer.
 
@@ -2121,6 +2144,19 @@ async def _proxy_catch_all_internal(
     if isinstance(route, provider_routes.RouteRefused):
         error_type = "security_error" if route.status == 403 else "invalid_request_error"
         return _route_refused(route.status, route.message, error_type, route.code)
+    if websocket_refusal.opens_websocket(",".join(request.headers.getlist("upgrade"))):
+        refused = _route_refused(
+            websocket_refusal.STATUS, websocket_refusal.MESSAGE, "invalid_request_error", websocket_refusal.CODE
+        )
+        refused.headers["Upgrade"] = "HTTP/1.1"
+        return refused
+    # Also for a caller that brings its own key: it is not one of OpenAI, where the request would go.
+    other = provider_routes.other_providers_path(route, path, request.headers)
+    if other:
+        route_rule_ctx.set(other.rule)
+        return _route_refused(
+            400, provider_routes.missing_key_message(other, path), "invalid_request_error", "provider_key_missing"
+        )
     # The key of the provider the path named, for this caller's role. None when the path did not decide.
     routed_key = route.key()
     # The header the provider reads a key from (see upstream_credential).
@@ -2296,8 +2332,9 @@ async def _proxy_catch_all_internal(
         )
         put_provider_key(headers, injected or settings.UPSTREAM_API_KEY, key_header)
 
-    if route.to_anthropic:
-        # On every method and path: a model list or a batch read needs both headers too.
+    if route.to_anthropic and not provider_routes.is_openai_chat_path(path):
+        # On every method: a model list or a batch read needs both headers too. A chat-completions
+        # request gets them below, if it is converted; if not, it keeps its Bearer key.
         _prepare_native_anthropic_headers(headers, "anthropic", keep_bearer=login_in_use)
 
     if settings.AIR_GAPPED_MODE and not settings.FORWARD_CLIENT_AUTH:
@@ -2349,10 +2386,19 @@ async def _proxy_catch_all_internal(
     if file_upload.is_gemini_upload(urlparse(target_url).path, request.headers):
         return file_upload.upload_refused_response()
 
-    # The body is read, not parsed or inspected: that is the scan's job.
+    def multipart_refused() -> JSONResponse:
+        return _route_refused(
+            400, file_upload.MULTIPART_REFUSED_MESSAGE, "invalid_request_error", file_upload.MULTIPART_REFUSED_CODE
+        )
+
+    # The body is read, not parsed or inspected: that is the scan's job. A multipart one is read too:
+    # a client still sending its file could miss the answer.
+    multipart = file_upload.is_multipart(request.headers.get("content-type"))
     try:
         body_bytes = await read_body_with_limit(request)
     except ValueError as ve:
+        if multipart:
+            return multipart_refused()
         if str(ve) == "Payload Too Large":
             return JSONResponse(
                 status_code=413,
@@ -2378,6 +2424,8 @@ async def _proxy_catch_all_internal(
             status_code=400,
             content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
         )
+    if multipart and body_bytes:  # on every method; one without a body holds no upload
+        return multipart_refused()
 
     # The agent breaker compares a digest the scan makes from the body as received; the key
     # is fetched first (it can live in Redis). Nothing of the request is read for this.

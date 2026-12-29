@@ -240,6 +240,15 @@ def test_with_only_an_anthropic_key_an_openai_request_is_refused(start, provider
     assert not [server for server in providers.values() if server.seen]
 
 
+def test_with_only_an_openai_key_a_claude_request_is_refused(start, providers):
+    anthropic = _sdk("anthropic")
+    client = anthropic.Anthropic(api_key=CLIENT_KEY, base_url=f"http://127.0.0.1:{start('openai')}", max_retries=0)
+    with pytest.raises(anthropic.BadRequestError) as refused:
+        client.messages.create(model="claude-opus-5-6", max_tokens=10, messages=[{"role": "user", "content": "hello"}])
+    assert "provider_key_missing" in str(refused.value.body) and "Set ANTHROPIC_API_KEY" in str(refused.value.body)
+    assert not [server for server in providers.values() if server.seen]
+
+
 def test_a_key_that_is_not_listed_gets_a_401(start, providers):
     openai = _sdk("openai")
     client = openai.OpenAI(api_key="sk-not-listed", base_url=f"http://127.0.0.1:{start()}/v1", max_retries=0)

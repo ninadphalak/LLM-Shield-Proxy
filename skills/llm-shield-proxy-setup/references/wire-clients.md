@@ -83,8 +83,10 @@ OpenAI SDK it needs `UPSTREAM_BASE_URL`, which sends every request to Gemini: se
 
 ## A local model or another named provider
 
-For an entry of `EXTRA_PROVIDERS` (1.16.0 or later), the name goes in front of the path. The key is the proxy
-key, as for the others:
+One proxy serves a cloud provider and a local model together, so do not set up two. Name the local model in
+`EXTRA_PROVIDERS` (1.16.0 or later):
+[a local model or another provider next to the cloud ones](https://llmshieldproxy.com/docs/deployment#a-local-model-or-another-provider-next-to-the-cloud-ones).
+The client puts the name in front of the path. The key is the proxy key, as for the others:
 
 ```python
 client = OpenAI(base_url="http://127.0.0.1:8000/ollama/v1", api_key=os.environ["SHIELD_CLIENT_KEY"])

@@ -54,7 +54,8 @@ One provider key is enough, because `-e NAME` passes nothing when the variable i
 
 - With only an Anthropic key, a request for OpenAI gets HTTP 400 `provider_key_missing`, and the message
   says which key to set.
-- With only an OpenAI key, every request goes to OpenAI, so a Claude request fails there.
+- With only an OpenAI key, a Claude request gets HTTP 400 with a message that says to set
+  `ANTHROPIC_API_KEY`, and nothing is sent.
 
 Gemini works the same way: add `-e GEMINI_API_KEY` and use Google's own SDK. Azure OpenAI, OpenRouter,
 Groq and company gateways are not chosen by path. They need
@@ -338,10 +339,13 @@ pii-leak-benchmark 0.8.0 or newer.
 
 ### With pip
 
+Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it. The first three settings keep test records out of a real audit log and telemetry collector.
+
 ```bash
 pip install llm-shield-proxy
 
-UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
+AUDIT_DURABILITY=best_effort AUDIT_DURABLE_PATH= TELEMETRY_ENABLED=false \
+  UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo llm-shield-proxy --host 127.0.0.1 --port 4000 &
 
 pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v1 --target-api-key sk-demo
 ```
