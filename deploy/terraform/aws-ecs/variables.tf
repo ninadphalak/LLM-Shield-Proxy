@@ -94,7 +94,7 @@ variable "upstream_provider" {
 }
 
 variable "upstream_base_url" {
-  description = "UPSTREAM_BASE_URL. For Bedrock's OpenAI-compatible endpoint: https://bedrock-runtime.<region>.amazonaws.com/openai (see examples/bedrock and examples/bedrock-api-key)."
+  description = "UPSTREAM_BASE_URL. The module always sets it, so every request goes to this one address; use one deployment for each provider. For Bedrock's OpenAI-compatible endpoint: https://bedrock-runtime.<region>.amazonaws.com/openai (see examples/bedrock and examples/bedrock-api-key)."
   type        = string
   default     = "https://api.openai.com"
 }

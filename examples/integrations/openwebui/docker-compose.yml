@@ -8,6 +8,7 @@ services:
   llm-shield:
     image: ${SHIELD_IMAGE:-ghcr.io/ninadphalak/llm-shield-proxy:latest}
     environment:
+      # One address for every request: Open WebUI calls OpenAI's chat completions only in this set-up.
       UPSTREAM_BASE_URL: ${UPSTREAM_BASE_URL:-https://api.openai.com}
       # The provider key stays here. Open WebUI never gets it.
       UPSTREAM_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY}
