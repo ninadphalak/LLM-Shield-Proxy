@@ -30,7 +30,7 @@ Other subcommands:
   selfcheck : Run without publishing (no claim flags needed).
   ci        : Run as a pipeline step (starts gateway, runs control, writes summary).
   cite      : Generate a citation block for a finished report.
-  submit    : Open a public submission with the citation block.
+  submit    : Show a public submission with the citation block, and post it once you agree.
   detection : Count how much of a 1,159-text labeled test set the gateway catches.
 
 The gateway under test MUST route upstream traffic to the capture server.
