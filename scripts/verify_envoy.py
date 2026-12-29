@@ -134,6 +134,8 @@ def envoy_config(sock):
     for old, new in (
         ("{address: api.openai.com, port_value: 443}", "{address: stub, port_value: 9100}"),
         (SAMPLE_SOCKET, sock),
+        # Not in the sample: without it Envoy refuses a websocket itself, before the listener is asked.
+        ("stat_prefix: llm_gateway", "stat_prefix: llm_gateway\n                upgrade_configs: [{upgrade_type: websocket}]"),
     ):
         if old not in text:
             raise SystemExit(f"{SAMPLES[0]} no longer holds {old!r}: update this script")
@@ -226,6 +228,14 @@ class Setup:
                 return reply.status, gzip.decompress(data) if reply.headers["content-encoding"] == "gzip" else data
         except urllib.error.HTTPError as error:
             return error.code, error.read()
+
+    def open_websocket(self):
+        """A handshake to the Realtime API. Its own client: urllib writes its own Connection header."""
+        client = http.client.HTTPConnection("127.0.0.1", self.envoy_port, timeout=60)
+        handshake = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "eA=="}
+        client.request("GET", "/v1/realtime?model=stub", headers=handshake)
+        reply = client.getresponse()
+        return reply.status, reply.read()
 
     def send_and_kill_the_listener(self):
         """Half of a chat, then the proxy is killed, then the other half."""
@@ -342,6 +352,7 @@ def main():
         setup.intact("audio, compressed", "/v1/audio/speech?format=gzip", SPEECH, AUDIO)
         setup.url_and_header()
         setup.refused("body that is not JSON", setup.send(b"write to " + EMAIL.encode()), (400,))
+        setup.refused("websocket, allowed in Envoy", setup.open_websocket(), (426,))
         setup.refused("listener killed during a request", setup.send_and_kill_the_listener())
         setup.refused("listener not reachable", setup.send(chat(TEXT)))
         setup.start_proxy(BROKEN)

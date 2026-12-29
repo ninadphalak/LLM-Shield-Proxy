@@ -125,7 +125,7 @@ pii-leak-benchmark selfcheck --wait 60 --target-base-url http://127.0.0.1:4000/v
 
 `VALID_VIRTUAL_KEYS` is the key your client must send, and `UPSTREAM_API_KEY` is the key the
 proxy sends on to the capture, which ignores it. Without the first every request gets a 401;
-without the second every request gets a 500.
+without the second every request gets a 400 (500 up to 1.15.0).
 
 The started process keeps the settings, and the `Remove-Item` line takes them back out of your shell.
 Without it they last as long as the window, and the next gateway you start in it would be

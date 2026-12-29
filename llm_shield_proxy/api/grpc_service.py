@@ -14,7 +14,7 @@ import betterproto
 import grpclib
 import grpclib.server
 
-from llm_shield_proxy.api import file_upload, upstream_io
+from llm_shield_proxy.api import file_upload, upstream_io, websocket_refusal
 from llm_shield_proxy.api.ext_proc_pb import (
     BodyMutation,
     BodyResponse,
@@ -492,12 +492,15 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
     names: dict = {}
     path: Optional[str] = None
     path_raw = False
+    protocol = ""  # of a websocket over HTTP/2, where Envoy has not turned it into an Upgrade header
     for entry in http_headers.headers.headers:
         if entry.key == ":path" and path is None:
             # surrogateescape: bytes that are not UTF-8 come back unchanged when encoded the
             # same way, so a piece the scan does not change keeps its bytes.
             path = entry.raw_value.decode("utf-8", "surrogateescape") if entry.raw_value else entry.value
             path_raw = bool(entry.raw_value)
+        if entry.key == ":protocol":
+            protocol = entry.raw_value.decode("utf-8", "replace") if entry.raw_value else entry.value
         if not entry.key or entry.key.startswith(":"):
             continue
         value = entry.raw_value.decode("utf-8", "replace") if entry.raw_value else entry.value
@@ -509,6 +512,15 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
     # is percent-decoded there.
     if file_upload.is_gemini_upload((path or "").partition("?")[0], headers):
         return _immediate_json(400, "invalid_request_error", file_upload.UPLOAD_REFUSED_MESSAGE)
+    if file_upload.is_multipart(headers.get("content-type")):
+        return _immediate_json(
+            400, "invalid_request_error", file_upload.MULTIPART_REFUSED_MESSAGE, file_upload.MULTIPART_REFUSED_CODE
+        )
+
+    if websocket_refusal.opens_websocket(headers.get("upgrade", ""), protocol):
+        return _immediate_json(
+            websocket_refusal.STATUS, "invalid_request_error", websocket_refusal.MESSAGE, websocket_refusal.CODE
+        )
 
     try:
         scanned = request_scan.scan_request_sync(
