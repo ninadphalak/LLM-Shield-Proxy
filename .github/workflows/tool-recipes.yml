@@ -19,6 +19,7 @@ on:
       - "tests/recipe_harness.py"
       - "tests/test_agent_claude_with_a_claude_ai_login.py"
       - "tests/test_agent_gemini_with_the_real_cli.py"
+      - "tests/test_every_sdk_path_has_one_provider.py"
       - ".github/workflows/tool-recipes.yml"
   pull_request:
     branches: [main]
@@ -29,6 +30,7 @@ on:
       - "tests/recipe_harness.py"
       - "tests/test_agent_claude_with_a_claude_ai_login.py"
       - "tests/test_agent_gemini_with_the_real_cli.py"
+      - "tests/test_every_sdk_path_has_one_provider.py"
       - ".github/workflows/tool-recipes.yml"
 
 permissions:
@@ -66,7 +68,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install ./pii-leak-benchmark
-          pip install -e . openai anthropic pytest pytest-asyncio pytest-httpx pytest-mock
+          pip install -e . openai anthropic google-genai pytest pytest-asyncio pytest-httpx pytest-mock
           npm install --global @anthropic-ai/claude-code @continuedev/cli cline @google/gemini-cli
           # Aider pins old versions of packages the proxy uses, so it gets an environment of its own.
           # pipx uses the runner's own Python unless told otherwise. Aider needs Python 3.10 to 3.12; on
@@ -78,7 +80,7 @@ jobs:
           gemini --version
           cline --version
           aider --version
-          pip list | grep -E "^(openai|anthropic) "
+          pip list | grep -E "^(openai|anthropic|google-genai) "
 
       - name: Run the recipes
         env:
@@ -88,6 +90,14 @@ jobs:
           tests/integrations/tools/test_openrouter.py
           tests/test_agent_claude_with_a_claude_ai_login.py
           tests/test_agent_gemini_with_the_real_cli.py -v -p no:cacheprovider
+
+      # With several provider keys, the path of a request chooses its provider. A path that a new SDK
+      # version added is refused until it is in the table of llm_shield_proxy/api/provider_routes.py.
+      - name: Check that each path of the newest SDKs belongs to one provider
+        if: ${{ !cancelled() }}
+        env:
+          SHIELD_REQUIRE_SDKS: "1"
+        run: python -m pytest tests/test_every_sdk_path_has_one_provider.py -v -p no:cacheprovider
 
   frameworks:
     name: Vercel AI SDK, LangChain and LlamaIndex

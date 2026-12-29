@@ -39,7 +39,14 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolConversionError, refusal_message
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
-from llm_shield_proxy.api import bedrock_sigv4, file_upload, previous_turns, session_vaults, upstream_io
+from llm_shield_proxy.api import (
+    bedrock_sigv4,
+    file_upload,
+    previous_turns,
+    provider_routes,
+    session_vaults,
+    upstream_io,
+)
 from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
 from llm_shield_proxy.api.health import health_router
@@ -52,7 +59,7 @@ from llm_shield_proxy.api.upstream_credential import (
     provider_key_header,
     put_provider_key,
 )
-from llm_shield_proxy.api.upstream_io import client_api_format
+from llm_shield_proxy.api.upstream_io import client_api_format, error_body
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import request_policy_ctx, settings
@@ -70,7 +77,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
-from llm_shield_proxy.observability.audit import AuditLogger, audit_router
+from llm_shield_proxy.observability.audit import AuditLogger, audit_router, route_rule_ctx
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
 from llm_shield_proxy.observability.log_safety import (
     error_frames,
@@ -1415,18 +1422,21 @@ def upstream_wire_path(raw_path: Optional[bytes], path: str) -> Optional[str]:
     return "/".join(unquote(segment).replace("/", "%2F") for segment in segments)
 
 
-def build_target_url(upstream_base: str, path: str, wire_path: Optional[str] = None) -> str:
+def build_target_url(
+    upstream_base: str, path: str, wire_path: Optional[str] = None, keep_path: bool = False
+) -> str:
     """Construct sanitized upstream target URL, resolving provider-specific pathing.
 
     Raises UnsafeUpstreamPath for a path with `?`, `#`, a backslash, a control
     character or a dot segment, so the result always stays under `upstream_base`.
     The checks run on the decoded `path`; `wire_path` (see upstream_wire_path), when
-    given, is what goes on the wire.
+    given, is what goes on the wire. `keep_path`: the path chose the provider, so it is that
+    provider's own and nothing is taken off it.
     """
     _check_client_path(path)
     base = upstream_base.rstrip("/")
     p = (wire_path or path).lstrip("/")
-    if p.startswith("v1/"):
+    if p.startswith("v1/") and not keep_path:
         if base.endswith("/v1"):
             p = p[3:]
         elif "generativelanguage" in base and not (_is_gemini_native_route(p) and _base_has_no_version(base)):
@@ -1435,22 +1445,16 @@ def build_target_url(upstream_base: str, path: str, wire_path: Optional[str] = N
     return f"{base}/{p}"
 
 
-def _upstream_target(upstream_base: str, path: str, raw_path: Optional[bytes]) -> str:
+def _upstream_target(upstream_base: str, path: str, raw_path: Optional[bytes], keep_path: bool = False) -> str:
     """build_target_url for the path as it is now, with an encoded `/` kept encoded.
 
     Worked out on every call from the current `path`: once the path scan has redacted
     something, the raw path no longer decodes to `path`, so the redacted `path` is used.
     """
     wire_path = upstream_wire_path(raw_path, path)
-    if wire_path is None:
+    if wire_path is None and not keep_path:
         return build_target_url(upstream_base, path)
-    return build_target_url(upstream_base, path, wire_path)
-
-
-# Gemini API methods. google-genai calls them under /v1/ by default (its api_version).
-_GEMINI_NATIVE_METHODS = frozenset(
-    {"generateContent", "streamGenerateContent", "countTokens", "embedContent", "batchEmbedContents"}
-)
+    return build_target_url(upstream_base, path, wire_path, keep_path)
 
 
 def _is_gemini_native_route(p: str) -> bool:
@@ -1461,7 +1465,7 @@ def _is_gemini_native_route(p: str) -> bool:
         return False
     name, colon, method = parts[-1].rpartition(":")
     if colon:
-        return bool(name) and method in _GEMINI_NATIVE_METHODS
+        return bool(name) and method in provider_routes.GEMINI_NATIVE_METHODS
     return parts[1] == "models" and len(parts) <= 3
 
 
@@ -1891,9 +1895,14 @@ async def proxy_catch_all(
     ctx = propagator.extract(request.headers)
     with tracer.start_as_current_span("proxy_catch_all", context=ctx):
         try:
+            # The one decision about where this request goes; everything below is given it.
+            route = provider_routes.choose_route(path, request.headers)
+            logger.debug("Route rule: %s", route.rule)
+            route_rule_ctx.set(route.rule if route.recorded else None)
             response = await _proxy_catch_all_internal(
                 request,
                 path,
+                route,
                 x_session_id,
                 x_upstream_base_url,
                 x_shield_masking_mode,
@@ -1944,6 +1953,7 @@ def _record_traffic(request: Request, path: str, x_session_id: Optional[str], st
 async def _proxy_catch_all_internal(
     request: Request,
     path: str,
+    route: Union[provider_routes.Route, provider_routes.RouteRefused],
     x_session_id: Optional[str],
     x_upstream_base_url: Optional[str],
     x_shield_masking_mode: Optional[str] = None,
@@ -1980,7 +1990,7 @@ async def _proxy_catch_all_internal(
             )
         upstream_base, target_host, sni_hostname = gateway
     else:
-        upstream_base = settings.UPSTREAM_BASE_URL
+        upstream_base = route.address
 
     # The host the CLIENT picked, when it picked one; see proxy_key_for_client_chosen_host.
     # Its scheme and port are kept too: a proxy key is bound to TLS on the provider's port.
@@ -1991,26 +2001,23 @@ async def _proxy_catch_all_internal(
     client_base_origin = client_base_path = client_base_query = ""
 
     # SSRF Protection on Dynamic Client Upstream Override
-    if x_upstream_base_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE:
-        if x_upstream_base_url.startswith(("http://", "https://")):
-            chosen = await _client_destination(
-                "X-Upstream-Base-Url", x_upstream_base_url, "upstream", egress_gateway_url
-            )
-            if isinstance(chosen, JSONResponse):
-                return chosen
-            parsed, client_base_origin = chosen
-            target_host = parsed.netloc
-            sni_hostname = client_chosen_host = parsed.hostname
-            client_chosen_scheme = parsed.scheme
-            client_chosen_port = parsed.port
-            client_base_path, client_base_query = parsed.path, parsed.query
-            upstream_base = client_base_origin + client_base_path
+    if x_upstream_base_url and route.rule == provider_routes.CLIENT_ADDRESS:
+        chosen = await _client_destination("X-Upstream-Base-Url", x_upstream_base_url, "upstream", egress_gateway_url)
+        if isinstance(chosen, JSONResponse):
+            return chosen
+        parsed, client_base_origin = chosen
+        target_host = parsed.netloc
+        sni_hostname = client_chosen_host = parsed.hostname
+        client_chosen_scheme = parsed.scheme
+        client_chosen_port = parsed.port
+        client_base_path, client_base_query = parsed.path, parsed.query
+        upstream_base = client_base_origin + client_base_path
 
     # Effective upstream hostname before SSRF IP pinning.
     upstream_host = sni_hostname or urlparse(upstream_base).hostname
 
     try:
-        target_url = _upstream_target(upstream_base, path, raw_path)
+        target_url = _upstream_target(upstream_base, path, raw_path, bool(route.provider))
     except UnsafeUpstreamPath:
         return _unsafe_path_response()
 
@@ -2025,9 +2032,6 @@ async def _proxy_catch_all_internal(
     # Inject trace context into upstream HTTP request headers
     propagator.inject(headers)
 
-    # The header the provider reads a key from (see upstream_credential).
-    key_header = provider_key_header(upstream_host, urlparse(target_url).path)
-
     # Extract client authorization
     shield_key = headers.get(VIRTUAL_KEY_HEADER, "").strip()
     client_auth = shield_key or headers.get("authorization", "").replace("Bearer ", "").strip()
@@ -2040,6 +2044,7 @@ async def _proxy_catch_all_internal(
 
     valid_keys = settings.valid_virtual_keys_set
     is_virtual_key = False
+    client_has_provider_key = False
     virtual_key_id = "BYOK"
 
     matched_key = match_configured_key(client_auth, valid_keys) if valid_keys else None
@@ -2056,6 +2061,7 @@ async def _proxy_catch_all_internal(
         # deployment fronts is a deployment fact, and hardcoding it meant every new upstream
         # (OpenRouter being the case that surfaced it) was a source change and a release.
         is_virtual_key = False
+        client_has_provider_key = True
     elif settings.OVERRIDE_CLIENT_AUTH:
         # Bypass strict prefix checks if enterprise secret injection is active
         is_virtual_key = False
@@ -2091,11 +2097,25 @@ async def _proxy_catch_all_internal(
     if policy_error is not None:
         return policy_error
 
+    def _route_refused(status_code: int, message: str, error_type: str, code: str) -> JSONResponse:
+        request.state.traffic_due = True  # the record that names the rule
+        return JSONResponse(status_code=status_code, content=error_body(client_api_format(path), message, error_type, code))
+
+    # Only now: the message says which providers this proxy has, so it is for a known caller.
+    if isinstance(route, provider_routes.RouteRefused):
+        return _route_refused(400, route.message, "invalid_request_error", "no_provider_for_path")
+    # The key of the provider the path named, for this caller's role. None when the path did not decide.
+    routed_key = route.key()
+    # The header the provider reads a key from (see upstream_credential).
+    key_header = route.key_header or provider_key_header(upstream_host, urlparse(target_url).path)
+
     def _client_host_key(host: Optional[str]) -> Optional[str]:
         return proxy_key_for_client_chosen_host(host, client_chosen_scheme, client_chosen_port)
 
     # Set when the proxy, not the caller, supplies the credential on this request.
-    proxy_key_in_use = is_virtual_key or (settings.OVERRIDE_CLIENT_AUTH and bool(settings.UPSTREAM_API_KEY))
+    proxy_key_in_use = is_virtual_key or (
+        settings.OVERRIDE_CLIENT_AUTH and bool(routed_key or settings.UPSTREAM_API_KEY)
+    )
     if proxy_key_in_use and client_chosen_host and _client_host_key(client_chosen_host) is None:
         return JSONResponse(
             status_code=403,
@@ -2125,6 +2145,11 @@ async def _proxy_catch_all_internal(
                     }
                 },
             )
+
+    if role_upstream_key and route.own_key_only and (is_virtual_key or settings.OVERRIDE_CLIENT_AUTH):
+        return _route_refused(
+            403, provider_routes.role_key_message(route, path), "security_error", "role_key_is_for_openai"
+        )
 
     if client_chosen_host:
         # The key's policy is known now: the base URL's path is scanned before it is used.
@@ -2171,6 +2196,8 @@ async def _proxy_catch_all_internal(
         hostname = parsed_url.hostname or ""
         if role_upstream_key:
             resolved_key = role_upstream_key
+        elif route.provider:
+            resolved_key = routed_key
         else:
             resolved_key = (
                 _client_host_key(client_chosen_host)
@@ -2195,18 +2222,19 @@ async def _proxy_catch_all_internal(
                     }
                 },
             )
-        elif settings.ANTHROPIC_LOGIN_PASSTHROUGH:
+        elif settings.ANTHROPIC_LOGIN_PASSTHROUGH and route.provider in ("", provider_routes.ANTHROPIC):
             # 400, not 500: Claude Code retries a 500 for minutes before it shows the message.
+            key_name = provider_routes.KEY_SETTINGS.get(route.provider) or PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY")
+            login_message = no_usable_login_message(headers, key_name, request.url.path)
+            if route.provider:
+                return _route_refused(400, login_message, "invalid_request_error", "provider_key_missing")
             return JSONResponse(
                 status_code=400,
-                content={
-                    "error": {
-                        "message": no_usable_login_message(
-                            headers, PROVIDER_KEY_MAP.get(hostname, "UPSTREAM_API_KEY"), request.url.path
-                        ),
-                        "type": "invalid_request_error",
-                    }
-                },
+                content={"error": {"message": login_message, "type": "invalid_request_error"}},
+            )
+        elif route.provider:
+            return _route_refused(
+                400, provider_routes.missing_key_message(route, path), "invalid_request_error", "provider_key_missing"
             )
         else:
             return JSONResponse(
@@ -2222,11 +2250,23 @@ async def _proxy_catch_all_internal(
                     }
                 },
             )
+    elif settings.OVERRIDE_CLIENT_AUTH and route.provider:
+        injected = routed_key if route.own_key_only else settings.UPSTREAM_API_KEY or routed_key
+        if injected:
+            put_provider_key(headers, injected, key_header)
+        elif not client_has_provider_key:
+            return _route_refused(
+                400, provider_routes.missing_key_message(route, path), "invalid_request_error", "provider_key_missing"
+            )
     elif settings.OVERRIDE_CLIENT_AUTH and settings.UPSTREAM_API_KEY:
         injected = (
             _client_host_key(client_chosen_host) if client_chosen_host and not role_upstream_key else None
         )
         put_provider_key(headers, injected or settings.UPSTREAM_API_KEY, key_header)
+
+    if route.provider == provider_routes.ANTHROPIC:
+        # On every method and path: a model list or a batch read needs both headers too.
+        _prepare_native_anthropic_headers(headers, "anthropic", keep_bearer=login_in_use)
 
     if settings.AIR_GAPPED_MODE and not settings.FORWARD_CLIENT_AUTH:
         for key_name in KEY_HEADERS:
@@ -2348,14 +2388,16 @@ async def _proxy_catch_all_internal(
     except request_scan.RequestRefused as refusal:
         setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
-    if turn is not None:
-        turn.scanned(scanned.body)
+    expired = turn.scanned(scanned.body, path) if turn is not None else None
+    if expired is not None:
+        setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
+        return _refusal_response(expired)
     headers = scanned.headers
     session_ref = scanned.session_ref
     # From here on the path is the scanned one: forwarded, retried, logged and audited.
     path = scanned.path if scanned.path is not None else path
     setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
-    target_url = _upstream_target(upstream_base, path, raw_path)
+    target_url = _upstream_target(upstream_base, path, raw_path, bool(route.provider))
 
     # Handle POST Payload Redaction
     if request.method == "POST":
@@ -2554,7 +2596,8 @@ async def _proxy_catch_all_internal(
             fallback_sni_hostname: Optional[str] = None
             # With failover off the header can never be acted on, so it is not inspected
             # either: an inert header must not refuse an otherwise valid request.
-            if x_shield_fallback_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and settings.ENABLE_RETRY_FAILOVER:
+            failover_on = settings.ENABLE_RETRY_FAILOVER and route.failover
+            if x_shield_fallback_url and settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE and failover_on:
                 chosen = await _client_destination(
                     "X-Shield-Fallback-Url", x_shield_fallback_url, "fallback", egress_gateway_url
                 )
@@ -2879,7 +2922,7 @@ async def _proxy_catch_all_internal(
                             attempt += 1
                             continue
 
-                        if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
+                        if failover_on and not is_fallback:
                             failover = await failover_target()
                             if failover:
                                 fallback_url, fallback_host_header, current_sni_hostname = failover
@@ -3080,7 +3123,7 @@ async def _proxy_catch_all_internal(
                             attempt += 1
                             continue
 
-                        if settings.ENABLE_RETRY_FAILOVER and not is_fallback:
+                        if failover_on and not is_fallback:
                             failover = await failover_target()
                             if failover:
                                 fallback_url, fallback_host_header, current_sni_hostname = failover

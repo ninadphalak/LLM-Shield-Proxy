@@ -495,7 +495,12 @@ class Settings(BaseSettings):
         ),
     )
     UPSTREAM_BASE_URL: str = Field(
-        default="https://api.openai.com", description="Default upstream LLM provider base URL"
+        default="https://api.openai.com",
+        description=(
+            "The address every request goes to. When it is not set, and the proxy has ANTHROPIC_API_KEY or "
+            "GEMINI_API_KEY (or ANTHROPIC_LOGIN_PASSTHROUGH is on), the path of each request names its provider: "
+            "OpenAI, Anthropic or Gemini. Set it, also to its default value, to send everything to one address."
+        ),
     )
     UPSTREAM_API_KEY: Optional[str] = Field(default=None, description="Fallback upstream API key")
     OPENAI_API_KEY: Optional[str] = Field(default=None, description="Centralized OpenAI API key")
@@ -965,8 +970,32 @@ class Settings(BaseSettings):
         default=True,
         description=(
             "For a Responses API request without X-Session-ID, keep its values and stand-ins under the id of "
-            "the reply for SESSION_TTL_SECONDS, so a later request that names it in previous_response_id gets "
+            "the reply for NEXT_TURN_VALUES_SECONDS, so a later request that names it in previous_response_id gets "
             "them restored. Not for a request with store set to false."
+        ),
+    )
+    NEXT_TURN_VALUES_SECONDS: int = Field(
+        default=28800,
+        ge=1,
+        description=(
+            "How long the values of KEEP_VALUES_FOR_NEXT_TURN are kept after their last use (8 hours). "
+            "SESSION_TTL_SECONDS is for sessions (X-Session-ID) only."
+        ),
+    )
+    EXPIRED_TURN_POLICY: Literal["refuse", "answer"] = Field(
+        default="refuse",
+        description=(
+            "A Responses API request names an earlier reply (previous_response_id) whose values the proxy kept and "
+            "no longer has. 'refuse': HTTP 400, nothing is forwarded. 'answer': it is answered with the header "
+            "X-Shield-Previous-Response: unknown, and a stand-in in the reply can look like a real value."
+        ),
+    )
+    EXPIRED_TURN_MARKER_SECONDS: int = Field(
+        default=2592000,
+        ge=1,
+        description=(
+            "How long the proxy remembers, as a hash without a value, that a Responses API reply had values, for "
+            "EXPIRED_TURN_POLICY. At least NEXT_TURN_VALUES_SECONDS is used."
         ),
     )
     VAULT_MAX_ENTRIES_PER_SESSION: int = Field(
@@ -1922,6 +1951,8 @@ class Settings(BaseSettings):
         """
         with _config_reload_lock:
             object.__setattr__(self, "__dict__", other.__dict__)
+            # As in _install: whether UPSTREAM_BASE_URL is set decides how requests are routed.
+            object.__setattr__(self, "__pydantic_fields_set__", set(other.model_fields_set))
             self._canary_token_generated = other._canary_token_generated
             self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
             self._settings_files_read = ()
