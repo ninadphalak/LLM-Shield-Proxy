@@ -125,5 +125,6 @@ def test_a_project_that_picks_a_google_login_gets_no_prompt_out(tmp_path):
     stub, done = _run(tmp_path, "oauth-personal", saved_in="project")
 
     assert done.returncode != 0 and not stub.requests
-    assert ".invalid" in done.stderr, done.stderr
+    # The CLI names the closed address in its error, or, when its requests go through a proxy, asks that proxy for it.
+    assert ".invalid" in done.stderr or any(".invalid" in host for host in Refuses.hosts), done.stderr
     assert not [host for host in Refuses.hosts if "cloudcode" in host or "generativelanguage" in host], Refuses.hosts
