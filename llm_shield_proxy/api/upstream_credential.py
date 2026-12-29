@@ -83,7 +83,7 @@ def no_usable_login_message(headers: Mapping[str, Any], key_name: str, path: str
     if headers.get("x-api-key"):
         got = "an API key (from a Claude Console account or an apiKeyHelper), not a claude.ai login"
     return (
-        f"The proxy received {got} with the request to {path[:200]}, and it has no provider key of its own. Sign in to Claude Code with a "
+        f"The proxy received {got} with the request to {path[:200]}, and it has no provider key for it. Sign in to Claude Code with a "
         f"claude.ai account (/login), or set {key_name} for the proxy."
     )
 

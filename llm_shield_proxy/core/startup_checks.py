@@ -686,8 +686,11 @@ def _provider_key_state(settings: Any) -> str:
         parsed = urlparse(settings.UPSTREAM_BASE_URL or "")
         if bedrock_sigv4.signs_for(parsed.hostname, parsed.scheme):
             return "not needed (Bedrock requests are signed with the proxy's AWS credentials, BEDROCK_AUTH=sigv4)"
+    from llm_shield_proxy.api import provider_routes
     from llm_shield_proxy.api.main import resolve_upstream_key
 
+    if provider_routes.path_decides():
+        return "yes" if any(map(provider_routes.provider_key, provider_routes.LABELS)) else NO_PROVIDER_KEY
     host = (urlparse(settings.UPSTREAM_BASE_URL or "").hostname or "").lower().rstrip(".")
     return "yes" if resolve_upstream_key(host) else NO_PROVIDER_KEY
 
@@ -755,6 +758,35 @@ def profile_state(settings: Any) -> str:
     return f"{shown_name} ({changes})" + (f"; set by you: {', '.join(own)}" if own else "")
 
 
+def _forwarding_lines(settings: Any) -> List[str]:
+    """Where requests go. With several provider keys, also which providers are on, or why only one is."""
+    from llm_shield_proxy.api import provider_routes as routes
+
+    if routes.path_decides():
+        on, off = routes.providers_on_and_off()
+        states = []
+        for state, names in (("on", on), ("off", off)):
+            for label, _, why in (name.partition(" ") for name in names):
+                states.append(f"{label} {state} {why}".rstrip())
+        return [
+            "  Forwarding to: the provider that the path of each request belongs to",
+            f"  Providers by route: {', '.join(states)}",
+        ]
+    lines = [f"  Forwarding to: {url_for_log(settings.UPSTREAM_BASE_URL)}"]
+    if routes.address_is_set() and not settings.AIR_GAPPED_MODE:
+        host = urlparse(settings.UPSTREAM_BASE_URL or "").hostname
+        others = [
+            routes.KEY_SETTINGS[provider]
+            for provider, address in routes.ADDRESSES.items()
+            if urlparse(address).hostname != host and routes.provider_key(provider, shared=False)
+        ]
+        if others:
+            # A client that names its provider in X-Upstream-Base-Url gets that provider's key.
+            unused = "" if settings.ALLOW_CLIENT_UPSTREAM_OVERRIDE else f" ({', '.join(others)} not used)"
+            lines.append(f"  Providers by route: off, one provider: UPSTREAM_BASE_URL is set{unused}")
+    return lines
+
+
 def _document_scan_state(settings: Any) -> str:
     mode = settings.DOCUMENT_SCAN
     if mode == "off":
@@ -812,7 +844,7 @@ def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
     lines = ["Start-up summary:"]
     if LISTEN_ADDRESS:
         lines.append(f"  Listen address: {LISTEN_ADDRESS}")
-    lines.append(f"  Forwarding to: {url_for_log(settings.UPSTREAM_BASE_URL)}")
+    lines += _forwarding_lines(settings)
     if settings.AIR_GAPPED_MODE and settings.EGRESS_GATEWAY_URL:
         lines.append(f"  Through the egress gateway: {url_for_log(settings.EGRESS_GATEWAY_URL)}")
         if settings.FALLBACK_BASE_URL and not on_egress_gateway(settings.FALLBACK_BASE_URL, settings.EGRESS_GATEWAY_URL):
