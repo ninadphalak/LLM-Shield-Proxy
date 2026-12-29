@@ -160,25 +160,40 @@ For another provider with an OpenAI-compatible API, give it
 ### A model server of your own (Ollama, vLLM, LM Studio)
 
 Your client sends a key from `VALID_VIRTUAL_KEYS`, as with any provider. The proxy does not pass it on.
+A model server that asks for no key needs none here either. There are two ways. Both need version 1.16.0 or
+later.
 
-From version 1.16.0 on, a local model server that asks for no key needs no `UPSTREAM_API_KEY`. The proxy
-then sends it no key at all. A local address is `localhost`, `host.docker.internal`, a loopback or private
-IP address, or a name without a dot, such as the Compose service `ollama`. Any other address needs
-`UPSTREAM_API_KEY`, or a name in [`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones).
-Up to 1.15.0 every address needs a value there, so these examples set `UPSTREAM_API_KEY=unused`. That
-still works: the server gets the value as a bearer token. We ran this once by hand with Ollama 0.40.26 and
-the model `qwen2.5:0.5b`, on Windows, with the proxy on the same computer and in Docker Desktop.
+**Next to your cloud providers.** Give the server a name in
+[`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones), and point the
+client at `http://127.0.0.1:8000/ollama/v1`:
 
-For Ollama on the same machine, with the proxy installed by pip:
+```bash
+export VALID_VIRTUAL_KEYS=sk-my-client-key
+export EXTRA_PROVIDERS="ollama=http://localhost:11434"
+llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+With `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` set as well, the same proxy serves them too.
+
+**As the only provider.** Set `UPSTREAM_BASE_URL` to a local address, and point the client at
+`http://127.0.0.1:8000/v1`:
 
 ```bash
 export VALID_VIRTUAL_KEYS=sk-my-client-key
 export UPSTREAM_BASE_URL=http://localhost:11434
-export UPSTREAM_API_KEY=unused
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
 
-In Windows PowerShell, write `$env:UPSTREAM_API_KEY = "unused"`, and the same for the other two.
+A local address is `localhost`, `host.docker.internal`, a loopback or private IP address, or a name without
+a dot, such as the Compose service `ollama`. Any other address needs `UPSTREAM_API_KEY`, or a name in
+`EXTRA_PROVIDERS`.
+
+In Windows PowerShell, write `$env:UPSTREAM_BASE_URL = "http://localhost:11434"`, and the same for the others.
+Up to 1.15.0 only the second way exists, and it needs `UPSTREAM_API_KEY=unused` as well.
+
+We ran Ollama 0.40.26 with the model `qwen2.5:0.5b` once by hand, on Windows, with the proxy on the same
+computer and in Docker Desktop. Other OpenAI-compatible servers, such as vLLM and LM Studio, were tested with
+a stand-in only.
 
 With the proxy in Docker, `localhost` is the container itself, and the request gets HTTP 503,
 `Could not connect to the upstream provider`. Use `host.docker.internal` for your machine:
@@ -188,11 +203,11 @@ docker run -d --name shield -p 127.0.0.1:8000:8000 \
   --add-host=host.docker.internal:host-gateway \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e UPSTREAM_BASE_URL=http://host.docker.internal:11434 \
-  -e UPSTREAM_API_KEY=unused \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
 
-No other setting is needed to reach a private address set in `UPSTREAM_BASE_URL`.
+With a named provider, write `-e EXTRA_PROVIDERS=ollama=http://host.docker.internal:11434` in place of the
+`UPSTREAM_BASE_URL` line. No other setting is needed to reach a private address set in either.
 
 On Linux, `--add-host` is what makes the name work, and a model server that listens on `127.0.0.1`
 only still cannot be reached through it. Either make the model server listen on an address the
@@ -203,7 +218,6 @@ docker run -d --name shield --network host \
   -e HOST=127.0.0.1 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e UPSTREAM_BASE_URL=http://127.0.0.1:11434 \
-  -e UPSTREAM_API_KEY=unused \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
 
