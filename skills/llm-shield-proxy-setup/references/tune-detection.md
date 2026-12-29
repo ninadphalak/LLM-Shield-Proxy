@@ -142,6 +142,10 @@ The provider gets a stand-in for each value. The proxy looks for that same stand
 real value back. If the model rewrote it, for example in another format, the proxy cannot find it. Then the reader sees
 the stand-in.
 
+It also stays when the value came from an earlier turn that the application did not send again, and the proxy no longer
+knows that turn. With `previous_response_id` the reply then has the header `X-Shield-Previous-Response: unknown`. More
+than one process or pod needs `REDIS_URL` for this.
+
 `SHIELD_DEFAULT_MASKING_MODE` decides what a stand-in looks like:
 
 | Mode | The provider sees | Use it for |

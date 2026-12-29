@@ -3,7 +3,8 @@
 A later turn can bring an earlier stand-in back without the client sending its value again
 (`previous_response_id`, a stored conversation), so the session must still know it. The
 session ends by SESSION_TTL_SECONDS, as after a reply that was read to its end. A request
-without a session id has a vault of its own, which goes with the request. Over real
+without a session id has a vault of its own, which goes with the request (a Responses request
+leaves a copy for the next turn: test_a_follow_up_turn_finds_its_values.py). Over real
 sockets, with the in-memory store and with the Redis store.
 """
 

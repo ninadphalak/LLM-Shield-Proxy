@@ -469,7 +469,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   the rest of the reply waits while a URL can still become one of these. The URLs are kept with
   the session: in Redis with `REDIS_URL`, so every replica knows them, else in the memory of the one
   process. A request without a session id, and `STATELESS_CRYPTO` mode, have no stored session. There
-  only the URLs of the same request count, and `/v1/guard/rehydrate`, which is a request of its own,
+  only the URLs of the same request count (and of the earlier turns that `previous_response_id` names), and `/v1/guard/rehydrate`, which is a request of its own,
   shows a placeholder in every URL. While an earlier version uses the same Redis, a URL that it
   received is not known.
 - The rule reads URL text only. An address without a scheme (`www.example.com/...`) or a `mailto:` link
@@ -677,6 +677,18 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Use a session id that no one else can guess or learn: a random value such as a UUID4, new for
   each conversation and never shared between users. Do not use a user name, an email address, a
   counter, or a conversation id that other users can see.
+- The same holds for the id of a Responses API reply. For a request without `X-Session-ID` the proxy keeps
+  the values under the id of the reply, for `SESSION_TTL_SECONDS`. A caller with the same key and the same
+  role that names this id in `previous_response_id` can get them restored. Callers who send no key
+  are not told apart, so nothing is kept for them. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off.
+- When the values of that earlier turn are not known (too old, another process without Redis, a restart),
+  its stand-ins are not restored. The reply has the header `X-Shield-Previous-Response: unknown`. The proxy
+  cannot mark the stand-in in the text, because an invented value looks like any other value. In
+  `STRUCTURAL_TAG` mode a tag of that turn can come back as a real value of the new turn, because the
+  numbers of the tags start again.
+- Not restored without the text being sent again: values of a `conversation` object, of an
+  `item_reference`, of a stored reply read
+  with `GET /v1/responses/{id}`, and of an Assistants API thread.
 - Give each user or tenant who must not see another's values a virtual key of its own.
 - Keep the proxy's port on localhost or a private network. The example compose files in this
   repository do.
