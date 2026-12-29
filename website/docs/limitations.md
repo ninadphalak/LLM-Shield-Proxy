@@ -49,8 +49,8 @@ Personal data that the model writes on its own is not redacted, unless you set
 scanned or replaced.
 
 - **File uploads** (`/v1/files`), **audio transcription** and **image edits** are sent as
-  `multipart/form-data`. Each is refused with HTTP 400, `Invalid JSON body`, and nothing reaches the
-  provider. Call the provider directly for these.
+  `multipart/form-data`. Each is refused with HTTP 400 and the code `multipart_not_supported`, and
+  nothing reaches the provider. Call the provider directly for these.
 - **Gemini file uploads** are refused with HTTP 400. Put the text in the request itself, or upload
   the file directly.
 - **The OpenAI Batch API** starts with a file upload, so the input file is refused with HTTP 400. Send
@@ -59,8 +59,10 @@ scanned or replaced.
   results do not: the SDK fetches them from Anthropic's own address, and the stand-ins in them are not
   replaced with the real values. Send the requests one by one through the proxy when you need the real
   values back.
-- **The Realtime API** (websocket). The proxy has no websocket route, so a session does not open
-  through it. Connect that client directly.
+- **The Realtime API** (websocket). A websocket request is refused with HTTP 426 and the code
+  `websocket_not_supported`, and nothing reaches the provider. Connect that client directly. This
+  holds for the HTTP proxy and the Envoy listener; with the sample configuration Envoy refuses it
+  itself, with its own answer.
 
 ## Can I exclude a request?
 

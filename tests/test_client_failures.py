@@ -275,11 +275,15 @@ def test_body_at_the_size_limit_is_handled_alike_for_every_content_type(proxy, s
         content=body,
         timeout=30,
     )
-    if extra:
+    if content_type.startswith("multipart/"):
+        # An upload is refused by this header, whatever its size.
+        assert (response.status_code, response.json()["error"]["code"]) == (400, "multipart_not_supported")
+        assert stub.requests == []
+    elif extra:
         assert response.status_code == 413
         assert stub.requests == []
     else:
-        # The proxy parses the body as JSON whatever the header says.
+        # The proxy parses any other body as JSON whatever the header says.
         assert response.status_code == 200, response.text
         assert len(stub.requests) == 1
     assert EMAIL not in stub.all_received()

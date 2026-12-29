@@ -102,7 +102,7 @@ benchmark instead of to OpenAI, which is what lets the benchmark see what was fo
 The other two are keys. `VALID_VIRTUAL_KEYS` lists the keys a client may use to call the
 proxy; any other key gets a 401. `UPSTREAM_API_KEY` is the key the proxy sends on to its
 upstream. The capture accepts whatever it is given, so the value does not matter, but
-without one the proxy answers 500.
+without one the proxy answers 400 (500 up to 1.15.0).
 
 Wait for it to come up, then measure, sending the client key:
 
