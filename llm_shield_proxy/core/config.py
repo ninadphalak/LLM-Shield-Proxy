@@ -495,7 +495,12 @@ class Settings(BaseSettings):
         ),
     )
     UPSTREAM_BASE_URL: str = Field(
-        default="https://api.openai.com", description="Default upstream LLM provider base URL"
+        default="https://api.openai.com",
+        description=(
+            "The address every request goes to. When it is not set, and the proxy has ANTHROPIC_API_KEY or "
+            "GEMINI_API_KEY (or ANTHROPIC_LOGIN_PASSTHROUGH is on), the path of each request names its provider: "
+            "OpenAI, Anthropic or Gemini. Set it, also to its default value, to send everything to one address."
+        ),
     )
     UPSTREAM_API_KEY: Optional[str] = Field(default=None, description="Fallback upstream API key")
     OPENAI_API_KEY: Optional[str] = Field(default=None, description="Centralized OpenAI API key")
@@ -1946,6 +1951,8 @@ class Settings(BaseSettings):
         """
         with _config_reload_lock:
             object.__setattr__(self, "__dict__", other.__dict__)
+            # As in _install: whether UPSTREAM_BASE_URL is set decides how requests are routed.
+            object.__setattr__(self, "__pydantic_fields_set__", set(other.model_fields_set))
             self._canary_token_generated = other._canary_token_generated
             self._valid_virtual_keys_set = _parse_virtual_keys(self.VALID_VIRTUAL_KEYS)
             self._settings_files_read = ()

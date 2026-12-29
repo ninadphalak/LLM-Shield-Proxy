@@ -165,6 +165,56 @@ def test_summary_never_prints_a_token_in_a_url_path(tmp_path, stub, setting):
     assert TOKEN8 not in output
 
 
+@pytest.mark.parametrize(
+    "keys, forwarding, by_route",
+    [
+        (
+            {"OPENAI_API_KEY": MARKER, "ANTHROPIC_API_KEY": MARKER},
+            "the provider that the path of each request belongs to",
+            ["OpenAI on, Anthropic on, Gemini off (GEMINI_API_KEY is not set)"],
+        ),
+        (
+            {"OPENAI_API_KEY": MARKER, "ANTHROPIC_LOGIN_PASSTHROUGH": "true"},
+            "the provider that the path of each request belongs to",
+            [
+                "OpenAI on, Anthropic on for a claude.ai login only (ANTHROPIC_API_KEY is not set), "
+                "Gemini off (GEMINI_API_KEY is not set)"
+            ],
+        ),
+        (
+            {"UPSTREAM_BASE_URL": "https://api.openai.com", "OPENAI_API_KEY": MARKER, "ANTHROPIC_API_KEY": MARKER},
+            "https://api.openai.com",
+            ["off, one provider: UPSTREAM_BASE_URL is set (ANTHROPIC_API_KEY not used)"],
+        ),
+        (
+            {"OPENAI_API_KEY": MARKER, "GEMINI_API_KEY": MARKER, "ENABLE_OPEN_BYOK_PASSTHROUGH": "true"},
+            "the provider that the path of each request belongs to",
+            ["OpenAI on, Anthropic on for callers' own provider keys only (ANTHROPIC_API_KEY is not set), Gemini on"],
+        ),
+        (
+            {
+                "UPSTREAM_BASE_URL": "https://api.openai.com", "OPENAI_API_KEY": MARKER, "ANTHROPIC_API_KEY": MARKER,
+                "ALLOW_CLIENT_UPSTREAM_OVERRIDE": "true",
+            },
+            "https://api.openai.com",
+            ["off, one provider: UPSTREAM_BASE_URL is set"],
+        ),
+        ({"OPENAI_API_KEY": MARKER}, "https://api.openai.com", []),
+        ({"UPSTREAM_BASE_URL": "https://api.anthropic.com", "ANTHROPIC_API_KEY": MARKER}, "https://api.anthropic.com", []),
+    ],
+    ids=[
+        "two keys", "a login and a key", "two keys and an address", "callers' own keys", "a client may name the address",
+        "only an OpenAI key", "one key and its address",
+    ],
+)
+def test_the_summary_says_which_providers_are_on_by_route(tmp_path, keys, forwarding, by_route):
+    output = _start_up_output(tmp_path, **keys)
+    assert _value(output, "Forwarding to:") == [forwarding]
+    assert _value(output, "Providers by route:") == by_route
+    assert _value(output, "Provider key set:") == ["yes"]
+    assert MARKER not in output
+
+
 def test_a_guard_only_shield_says_a_provider_key_is_not_needed_for_the_guard(tmp_path):
     """The LiteLLM guardrail set-up: client keys only, no provider key, no provider URL. Up to
     1.10 the line read only "Provider key set: no", which looked like a misconfiguration.
