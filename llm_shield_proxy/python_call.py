@@ -101,7 +101,7 @@ class Shield:
         the scan is off in this profile, so here it does the same as "balanced"."""
         _load_engine()
         from llm_shield_proxy.core.config import PROFILES, Settings
-        from llm_shield_proxy.engines.pii_engine import TIER3_NER_ENTITIES, CompiledProfile, tier1_patterns
+        from llm_shield_proxy.engines.pii_engine import CompiledProfile, tier1_patterns
         from llm_shield_proxy.engines.sent_values import SentValues
 
         if profile not in PROFILES:
