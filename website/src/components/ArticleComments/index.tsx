@@ -3,7 +3,14 @@ import Link from '@docusaurus/Link';
 import {useBlogPost} from '@docusaurus/plugin-content-blog/client';
 import {useColorMode} from '@docusaurus/theme-common';
 import Heading from '@theme/Heading';
-import {DISCUSSIONS_URL, GISCUS_ORIGIN, commentsEnabled, giscusAttributes} from './giscus.mjs';
+import {
+  DISCUSSIONS_URL,
+  GISCUS_ORIGIN,
+  PRESSED_KEY,
+  commentsEnabled,
+  giscusAttributes,
+  mayLoadWithoutPress,
+} from './giscus.mjs';
 import styles from './styles.module.css';
 
 /**
@@ -11,7 +18,8 @@ import styles from './styles.module.css';
  *
  * Nothing is loaded from another origin until the reader asks: the page holds a button, and the
  * script is added on the press. The one exception is the return from signing in: GitHub sends the
- * reader back with `?giscus=` in the address, which only the script can read.
+ * reader back with `?giscus=` in the address. That loads the script again only for a reader who
+ * pressed the button earlier in the same tab, so a link made by somebody else loads nothing.
  *
  * Give it a `key` per article, so that a press on one article does not carry over to the next.
  */
@@ -33,8 +41,26 @@ export default function ArticleComments(): ReactNode {
     frame?.contentWindow?.postMessage({giscus: {setConfig: {theme: theme.current}}}, GISCUS_ORIGIN);
   }
 
+  // A reader's own press is remembered for this tab, so that only they come back to open comments.
+  function pressedBefore(): boolean {
+    try {
+      return window.sessionStorage.getItem(PRESSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function show(): void {
+    try {
+      window.sessionStorage.setItem(PRESSED_KEY, '1');
+    } catch {
+      // Storage is switched off: the comments still open now; after signing in the button shows again.
+    }
+    setShown(true);
+  }
+
   useEffect(() => {
-    if (!new URLSearchParams(window.location.search).has('giscus')) return;
+    if (!mayLoadWithoutPress(window.location.search, pressedBefore())) return;
     signedIn.current = true;
     setShown(true);
   }, []);
@@ -77,7 +103,7 @@ export default function ArticleComments(): ReactNode {
     <section className={styles.section} data-article-comments="">
       <Heading as="h2">Comments</Heading>
       {!shown && (
-        <button className="button button--secondary" type="button" onClick={() => setShown(true)}>
+        <button className="button button--secondary" type="button" onClick={show}>
           Show comments
         </button>
       )}

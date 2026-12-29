@@ -33,3 +33,16 @@ export function giscusAttributes(permalink, theme) {
     'data-loading': 'lazy',
   };
 }
+
+/** Remembers, for this browser tab only, that the reader pressed Show comments. */
+export const PRESSED_KEY = 'article-comments-shown';
+
+/**
+ * Whether the comments may load with no press on this visit.
+ *
+ * Only on the way back from signing in: the address then has `giscus=`, and the reader pressed the
+ * button earlier in the same tab. A link somebody else made with `?giscus=` in it loads nothing.
+ */
+export function mayLoadWithoutPress(search, pressedBefore) {
+  return pressedBefore === true && new URLSearchParams(search).has('giscus');
+}
