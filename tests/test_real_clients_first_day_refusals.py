@@ -66,6 +66,14 @@ def test_the_openai_sdk_cannot_open_a_realtime_session(shield):
     assert not stub.requests
 
 
+def test_the_anthropic_sdk_names_the_missing_key_on_a_proxy_with_only_an_openai_key(tmp_path):
+    with running_stub(Recorder) as stub, running_proxy({"openai": stub.url}, tmp_path, OPENAI_API_KEY=HELD) as url:
+        messages = anthropic.Anthropic(base_url=url, api_key=CLIENT_KEY).messages
+        with pytest.raises(anthropic.BadRequestError, match="Set ANTHROPIC_API_KEY on the proxy"):
+            messages.create(model="claude-x", max_tokens=5, messages=[{"role": "user", "content": "hi"}])
+    assert not stub.requests
+
+
 def test_the_anthropic_sdk_lists_models_at_the_plain_address(tmp_path):
     with running_anthropic_stub(tmp_path) as (stub, reach):
         stub.RequestHandlerClass = Recorder

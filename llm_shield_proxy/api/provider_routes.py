@@ -2,7 +2,8 @@
 
 One proxy serves OpenAI, Anthropic and Gemini when it holds a key for Anthropic or Gemini (or
 passes a claude.ai login on) and UPSTREAM_BASE_URL is not set: the path the client called names the
-provider. In every other set-up all requests go to one address, as before.
+provider. In every other set-up all requests go to one address, as before. At the default one, a path
+that only Anthropic or only Gemini has is refused (`other_providers_path`).
 
 `choose_route` answers with a Route or a RouteRefused and nothing else. Each answer has the name of
 the rule behind it. A path that no rule claims, or that two claim, is refused: it is never sent to a
@@ -269,6 +270,16 @@ def choose_route(path: str, headers: Mapping[str, str]) -> Union[Route, RouteRef
         "generativelanguage.googleapis.com", "/" + path.lstrip("/")  # its OpenAI-style paths read Bearer
     )
     return Route(found[0], ADDRESSES[provider], provider, header, failover=provider == OPENAI, recorded=True)
+
+
+def other_providers_path(route: Route, path: str, headers: Mapping[str, str]) -> Optional[Route]:
+    """At the default address, OpenAI's: the route of a path that only Anthropic or only Gemini has. The
+    proxy holds no key for that provider in this set-up. None for OpenAI's, shared and unknown paths."""
+    found = claims(path, headers) if route.rule == DEFAULT_ADDRESS else []
+    if found not in ([ANTHROPIC_PATH], [GEMINI_PATH]):
+        return None
+    provider = _RULE_PROVIDER[found[0]]
+    return Route(found[0], ADDRESSES[provider], provider)
 
 
 def missing_key_message(route: Route, path: str) -> str:

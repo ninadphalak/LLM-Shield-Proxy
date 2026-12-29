@@ -204,6 +204,7 @@ Point every client at this proxy, as you would with one provider. The path that 
 | A path that more than one of them has, such as `/v1/models` or `/v1/files` | Anthropic when the request has an `anthropic-version` header, Gemini when it has an `x-goog-api-key` header, otherwise OpenAI. The Anthropic and Gemini SDKs send these headers. |
 
 - This is on when `UPSTREAM_BASE_URL` is not set and one of these is: `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `EXTRA_PROVIDERS`, or `ANTHROPIC_LOGIN_PASSTHROUGH=true`. So with only an OpenAI key and `EXTRA_PROVIDERS`, a request to `/v1/messages` is refused and does not go to OpenAI. The start-up summary then has the line `Providers by route:`.
+- With only an OpenAI key and none of these, a path that only Anthropic or only Gemini has is refused too (needs 1.16.0 or later). All other paths go to OpenAI.
 - To turn it off, set `UPSTREAM_BASE_URL`, also to `https://api.openai.com`. The compose file, `.env.example` and the Terraform module of this repository set it. `AIR_GAPPED_MODE` turns it off too.
 - Each provider gets its own key only. `UPSTREAM_API_KEY` is a key for OpenAI here. `FALLBACK_BASE_URL` is used for OpenAI requests only.
 - With `ENABLE_OPEN_BYOK_PASSTHROUGH`, a caller that sends its own provider key reaches the provider of its path with that key, also when the proxy has no key for that provider.

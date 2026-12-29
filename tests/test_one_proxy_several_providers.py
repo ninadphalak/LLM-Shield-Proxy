@@ -361,10 +361,41 @@ def test_everything_goes_to_one_address_when_the_rule_is_off(name, path, provide
         monkeypatch.setattr(settings, setting, value)
     route = provider_routes.choose_route(path, {})
     assert (route.rule, route.recorded, route.failover) == (rule, False, True)
+    if name == "only an OpenAI key" and path in ("/v1/messages", "/v1beta/models/m:generateContent"):
+        return  # refused: the next test
     assert _send("POST", path, CHAT).status_code == 200
     ((sent_to, credentials),) = _sent(provider)
     assert sent_to == host
     assert not {KEYS["ANTHROPIC_API_KEY"], KEYS["GEMINI_API_KEY"]} & {v.removeprefix("Bearer ") for v in credentials.values()}
+
+
+ONLY_OTHERS = {
+    "/v1/messages": "ANTHROPIC_API_KEY", "/v1/messages/count_tokens": "ANTHROPIC_API_KEY",
+    "/v1beta/models/m:generateContent": "GEMINI_API_KEY", "/v1/models/m:streamGenerateContent": "GEMINI_API_KEY",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("path", ONLY_OTHERS)
+@pytest.mark.parametrize("held", ["OPENAI_API_KEY", "UPSTREAM_API_KEY"])
+def test_with_only_an_openai_key_another_providers_path_is_refused(path, held, provider, monkeypatch):
+    for name in KEYS.keys() - {held}:
+        monkeypatch.setattr(settings, name, None)
+    error = _send("POST", path, CHAT, **VERSION).json()["error"]
+    assert (error["code"], error["type"]) == ("provider_key_missing", "invalid_request_error")
+    assert "so nothing was sent" in error["message"] and f"Set {ONLY_OTHERS[path]} on the proxy" in error["message"]
+    assert _send("POST", path, CHAT, key="wrong").status_code == 401
+    assert _sent(provider) == []
+    for shared in ("/v1/models", "/v1/files"):  # as before, also with Anthropic's header
+        assert _send("GET", shared, **VERSION).status_code == 200
+    assert {host for host, _ in _sent(provider)} == {"api.openai.com"}
+
+
+def test_with_only_an_openai_key_a_callers_own_key_goes_where_it_went(provider, monkeypatch):
+    changed = {"ANTHROPIC_API_KEY": None, "GEMINI_API_KEY": None, "ENABLE_OPEN_BYOK_PASSTHROUGH": True}
+    for name, value in changed.items():
+        monkeypatch.setattr(settings, name, value)
+    assert _send("POST", "/v1/messages", CHAT, key="sk-ant-callers-own").status_code == 200
+    assert _sent(provider) == [("api.openai.com", {"authorization": "Bearer sk-ant-callers-own"})]
 
 
 def test_an_address_the_client_may_choose_wins(provider, monkeypatch):

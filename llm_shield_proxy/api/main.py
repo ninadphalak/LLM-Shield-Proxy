@@ -2155,6 +2155,13 @@ async def _proxy_catch_all_internal(
         refused = _route_refused(426, _WEBSOCKET_REFUSED_MESSAGE, "invalid_request_error", _WEBSOCKET_REFUSED_CODE)
         refused.headers["Upgrade"] = "HTTP/1.1"
         return refused
+    # A caller's own key goes where it went before (ENABLE_OPEN_BYOK_PASSTHROUGH).
+    other = None if client_has_provider_key else provider_routes.other_providers_path(route, path, request.headers)
+    if other:
+        route_rule_ctx.set(other.rule)
+        return _route_refused(
+            400, provider_routes.missing_key_message(other, path), "invalid_request_error", "provider_key_missing"
+        )
     # The key of the provider the path named, for this caller's role. None when the path did not decide.
     routed_key = route.key()
     # The header the provider reads a key from (see upstream_credential).
