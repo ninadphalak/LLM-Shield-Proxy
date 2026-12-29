@@ -22,6 +22,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from llm_shield_proxy.core.built_in_defaults import only_defaults
 from llm_shield_proxy.core.profile_file import ProfileFile
 
 logger = logging.getLogger(__name__)
@@ -1751,6 +1752,8 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
+        if only_defaults.get():
+            return (init_settings,)
         contents = _env_file_contents.get()
         if contents is not None:
             cast(Any, dotenv_settings).env_vars = _parse_env_files(contents)
@@ -2150,7 +2153,13 @@ class DynamicSettingsProxy:
     def __setattr__(self, name: str, value: Any) -> None:
         setattr(self._base, name, value)
 
-_global_settings = Settings()
-_global_settings.watch_settings_files()  # before reload() reads them, so no change is missed
-_global_settings.reload(initial=True)
+# True when a Shield (python_call.py) loaded this module: the settings in force are then the defaults, and
+# api/main.py refuses to run on them.
+LOADED_FOR_PYTHON_CALL: bool = only_defaults.get()
+if LOADED_FOR_PYTHON_CALL:
+    _global_settings = Settings(_env_file=None)  # type: ignore[call-arg]
+else:
+    _global_settings = Settings()
+    _global_settings.watch_settings_files()  # before reload() reads them, so no change is missed
+    _global_settings.reload(initial=True)
 settings = DynamicSettingsProxy(_global_settings)

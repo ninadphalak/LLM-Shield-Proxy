@@ -63,7 +63,7 @@ from llm_shield_proxy.api.upstream_credential import (
 from llm_shield_proxy.api.upstream_io import client_api_format, error_body
 from llm_shield_proxy.api.webhook import webhook_router
 from llm_shield_proxy.core import jsonio
-from llm_shield_proxy.core.config import request_policy_ctx, settings
+from llm_shield_proxy.core.config import LOADED_FOR_PYTHON_CALL, request_policy_ctx, settings
 from llm_shield_proxy.core.startup_checks import (
     StartupRefusal,
     StartupRefusalReporter,
@@ -142,6 +142,14 @@ from llm_shield_proxy.streaming.streaming import (
     rehydrate_sse_stream,
     sealed_keys,
 )
+
+if LOADED_FOR_PYTHON_CALL:
+    # The settings were loaded without the environment, and the session store and the detectors were made
+    # from them. Serving on that would leave out the operator's keys, Redis and patterns.
+    raise RuntimeError(
+        "The proxy cannot start in a process that made a llm_shield_proxy.Shield first, because its settings were "
+        "not read. Run the proxy in a process of its own, or import llm_shield_proxy.api.main before the first Shield()."
+    )
 
 logger = logging.getLogger(__name__)
 # httpx logs each provider call with its full URL; keep the origin only.
