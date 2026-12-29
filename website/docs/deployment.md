@@ -60,8 +60,7 @@ Before you choose `strict`:
   in a Responses reply, pictures from the images endpoint, and pictures, sound and video in a Gemini reply. The
   proxy does not read their bytes, so text inside them is not found.
 - A reply that is itself a sound, a picture or another binary file arrives as the provider sent it and is not
-  scanned. So does text that is not UTF-8, such as a Latin-1 CSV download, and the reply to a POST when it
-  holds a NUL byte. A reply labelled JSON that is not valid text is refused with HTTP 502 and the code
+  scanned. So does text that is not UTF-8, such as a Latin-1 CSV download. A reply labelled JSON that is not valid text is refused with HTTP 502 and the code
   `reply_json_not_text`. With `SHIELD_FAILURE_MODE=FAIL_OPEN`, and always on the Envoy `ext_proc` listener, it
   is passed on not scanned instead. Do not ask for a binary reply with
   `stream: true`: see [Limitations](limitations.md#requests-it-does-not-handle).

@@ -1,6 +1,6 @@
 """A whole reply that is not text reaches the client byte for byte, whatever type it names.
 
-Text is valid UTF-8 without a NUL byte. It is restored, and scanned where replies are scanned.
+Text is valid UTF-8. It is restored, and scanned where replies are scanned.
 """
 
 from __future__ import annotations
@@ -119,11 +119,11 @@ def test_json_that_is_not_text_is_passed_on_under_fail_open(httpx_mock, monkeypa
 
 @pytest.mark.parametrize("method", ["POST", "GET"])
 def test_utf8_with_a_nul_byte(httpx_mock, profile, method):
-    """No text on POST. The other methods scan it as text."""
+    """Valid UTF-8 is text on every method, also with a NUL byte: reply scanning still reads it."""
     body = f"a\0b {OWN} .".encode()
     httpx_mock.add_response(headers=_head("text/plain"), content=body)
     reply = client.request(method, "/v1/chat/completions", headers=BYOK, **({"json": ASK} if method == "POST" else {}))
-    if method == "GET" and profile == "strict":
+    if profile == "strict":
         assert OWN.encode() not in reply.content and reply.content.startswith(b"a\0b ")
     else:
         _is_as_sent(reply, "text/plain", body)

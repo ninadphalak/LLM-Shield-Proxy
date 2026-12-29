@@ -3422,19 +3422,15 @@ class JsonReplyNotText(ReplyScanFailed):
     """Under FAIL_CLOSED with reply scanning on: a reply labelled JSON is not text, so the scan cannot read it."""
 
 
-def _whole_reply_text(
-    content: bytes, content_type: Optional[str], scan: bool, nul_is_text: bool = False
-) -> Optional[str]:
+def _whole_reply_text(content: bytes, content_type: Optional[str], scan: bool) -> Optional[str]:
     """A whole reply that is not one JSON document, as text. None: it is a binary file, to be sent on
     exactly as received, neither restored nor scanned.
 
-    The bytes decide, not the type: text is valid UTF-8 without a NUL byte. `nul_is_text`: for the
-    routes that scanned valid UTF-8 with a NUL byte before this rule was shared.
+    The bytes decide, not the type: text is valid UTF-8. Decoding and encoding it again gives the
+    same bytes, so a binary file that happens to be valid UTF-8 is not harmed by being read as text.
     """
     try:
-        text = content.decode("utf-8")
-        if nul_is_text or "\0" not in text:
-            return text
+        return content.decode("utf-8")
     except UnicodeDecodeError:
         pass
     kind = (content_type or "").partition(";")[0].strip().lower()
@@ -3465,7 +3461,7 @@ def _redact_passthrough_reply(
     except (jsonio.JSONDecodeError, ReplyTooDeep) as exc:
         if isinstance(exc, ReplyTooDeep):
             logger.warning("Structured response rehydration failed (%s), using raw-text fallback", type(exc).__name__)
-        text = _whole_reply_text(content, content_type, redact, nul_is_text=True)
+        text = _whole_reply_text(content, content_type, redact)
         if text is None:
             return content
         if redact:

@@ -44,9 +44,9 @@ Personal data that the model writes on its own is not redacted, unless you set
 `ENABLE_RESPONSE_PII_REDACTION=true`.
 
 Speech, pictures and other binary replies arrive as the provider sent them. They are never scanned.
-The same goes for text that is not UTF-8, such as a Latin-1 CSV download, and for the reply to a POST
-when it holds a NUL byte: stand-ins in it are not replaced with the real values. With reply scanning
-on, such a reply labelled JSON is refused with HTTP 502. With `SHIELD_FAILURE_MODE=FAIL_OPEN`, and
+The same goes for text that is not UTF-8, such as a Latin-1 CSV download: stand-ins in it are not
+replaced with the real values. With reply scanning on, such a reply labelled JSON is refused with
+HTTP 502. With `SHIELD_FAILURE_MODE=FAIL_OPEN`, and
 always on the Envoy `ext_proc` listener, it is passed on not scanned instead.
 
 ## Requests it does not handle
