@@ -45,7 +45,8 @@ of addresses.
 **What is not done.** No open tracking and no click tracking: the mails carry no tracking image
 and links are not rewritten. This form loads no script and sets no cookie. It sends your address
 straight to Buttondown, without telling it which page you came from. Like every page of this
-site, this page counts the visit with Cloudflare Web Analytics, which sets no cookie.
+site, this page counts the visit with Cloudflare Web Analytics, which sets no cookie. Article pages have
+comments, which load a script from giscus.app only when you press **Show comments**.
 
 **Confirming.** Nothing is sent until you confirm your address from the first mail you get.
 
