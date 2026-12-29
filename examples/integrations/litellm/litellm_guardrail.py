@@ -124,6 +124,9 @@ JsonBody: TypeAlias = dict
 # bound is what stops a crafted one from becoming an unbounded walk.
 _MAX_CONTENT_DEPTH: Final = 8
 
+# Anthropic blocks that hold a tool call. Their `input` is an arbitrary JSON object.
+_TOOL_USE_BLOCKS: Final = frozenset({"tool_use", "server_tool_use", "mcp_tool_use"})
+
 _Slot: TypeAlias = tuple[str, Callable[[str], None]]  # mutable-ok: Callable's param list.
 
 # The accumulator the collectors below append into. It never escapes
@@ -177,6 +180,50 @@ def _collect_prompt(data: MutableRequest, slots: _SlotSink) -> None:
         _collect_entry(prompt, index, slots)
 
 
+def _same_shape(sent: object, returned: object) -> bool:
+    """Whether `returned` is `sent` with nothing but texts, numbers and key names replaced.
+
+    A number may come back as a text: a phone number written as digits gets a stand-in too.
+    """
+    if isinstance(sent, dict):
+        return (
+            isinstance(returned, dict)
+            and len(sent) == len(returned)
+            and all(map(_same_shape, sent.values(), returned.values()))
+        )
+    if isinstance(sent, (list, tuple)):
+        return isinstance(returned, list) and len(sent) == len(returned) and all(map(_same_shape, sent, returned))
+    if sent is None or isinstance(sent, bool):
+        return returned is sent
+    if isinstance(sent, (int, float)):
+        return isinstance(returned, (int, float, str)) and not isinstance(returned, bool)
+    return isinstance(returned, str)
+
+
+def _write_tool_input(part: MutableRequest, sent: str, redacted: str) -> None:
+    """Puts a redacted `input` back as an object. Raises ValueError if it no longer fits."""
+    if redacted == sent:
+        return
+    parsed: Final = json.loads(redacted)
+    if not _same_shape(part["input"], parsed):
+        raise ValueError("the redacted tool input has another shape")
+    part["input"] = parsed
+
+
+def _collect_tool_input(part: MutableRequest, slots: _SlotSink) -> None:
+    """Collects the `input` of an earlier tool call (`tool_use`, `server_tool_use`, `mcp_tool_use`).
+
+    It goes out as one JSON text with its field names, like an OpenAI tool call's `arguments`:
+    a value that only its field name gives away, such as a password, is found that way.
+    """
+    tool_input: Final = part.get("input")
+    if isinstance(tool_input, (dict, list)) and tool_input:
+        text: Final = json.dumps(tool_input, ensure_ascii=False)
+        slots.append((text, functools.partial(_write_tool_input, part, text)))
+    else:
+        _collect(part, "input", slots)
+
+
 def _collect_content(container: MutableRequest, slots: _SlotSink) -> None:
     """Collects `content`, a string or a list of typed parts.
 
@@ -202,6 +249,7 @@ def _collect_content(container: MutableRequest, slots: _SlotSink) -> None:
                 continue
             # Image and audio parts have no text and fall through untouched.
             _collect(part, "text", slots)
+            _collect_tool_input(part, slots)
             if "content" in part:
                 pending.append((part, depth + 1))
 
@@ -901,7 +949,10 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
         if self.should_run_guardrail(data=data, event_type=GuardrailEventHooks.pre_call) is not True:
             return data
 
-        slots, privileged = self._locate_request_texts(data)
+        try:
+            slots, privileged = self._locate_request_texts(data)
+        except (TypeError, ValueError, RecursionError):
+            raise self._unreadable_tool_input() from None
         if not slots and not privileged:
             return data
 
@@ -918,8 +969,18 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
     async def _redact_into(self, slots: Sequence[_Slot], session_id: str) -> None:
         """Redacts every span in `slots` under one vault and writes the result back."""
         redacted: Final = await self._redact(tuple(text for text, _ in slots), session_id)
-        for (_, write), replacement in zip(slots, redacted):
-            write(replacement)
+        try:
+            for (_, write), replacement in zip(slots, redacted):
+                write(replacement)
+        except (TypeError, ValueError, RecursionError):
+            raise self._unreadable_tool_input() from None
+
+    def _unreadable_tool_input(self) -> GuardrailRaisedException:
+        """Blocks a request whose tool input cannot be sent as JSON text, or read back from it."""
+        return GuardrailRaisedException(
+            guardrail_name=self.guardrail_name,
+            message="LLM Shield Proxy could not redact the input of an earlier tool call; blocking the request.",
+        )
 
     # KNOWN LIMIT: a tool call's `arguments` is a JSON *string*, and a restored value is
     # spliced into it as raw text. If the original value contained a double quote, a
@@ -1016,7 +1077,7 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
             kind: Final = block.get("type")
             if kind == "text" and isinstance(block.get("text"), str) and block["text"]:
                 slots.append((block["text"], lambda new, b=block: b.__setitem__("text", new)))
-            elif kind == "tool_use" and isinstance(block.get("input"), dict):
+            elif kind in _TOOL_USE_BLOCKS and isinstance(block.get("input"), dict):
                 _collect_json_leaves(block["input"], slots)
         if not slots:
             return response
