@@ -1,0 +1,40 @@
+version: 0.1.0
+type: plugin
+author: ninadphalak
+name: llm-shield-proxy
+label:
+  en_US: LLM-Shield-Proxy
+description:
+  en_US: Replaces the emails, phone numbers, card numbers and keys it detects before a prompt reaches the model provider, and puts the real values back in the reply. Works through your own LLM-Shield-Proxy.
+icon: icon.svg
+resource:
+  memory: 268435456
+  permission:
+    model:
+      enabled: true
+      llm: true
+      text_embedding: false
+      rerank: false
+      tts: false
+      speech2text: false
+      moderation: false
+plugins:
+  models:
+    - provider/llm_shield_proxy.yaml
+meta:
+  version: 0.0.1
+  arch:
+    - amd64
+    - arm64
+  runner:
+    language: python
+    version: "3.12"
+    entrypoint: main
+  minimum_dify_version: 1.9.0
+created_at: 2026-12-29T09:00:00.000000000-06:00
+privacy: PRIVACY.md
+repo: https://github.com/ninadphalak/LLM-Shield-Proxy
+contact: ninadphalak@gmail.com
+verified: false
+tags:
+  - utilities

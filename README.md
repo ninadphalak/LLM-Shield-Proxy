@@ -1,6 +1,7 @@
 # LLM-Shield-Proxy
 
 [![Build Status](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml)
+[![Daily run against OpenRouter](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/real-services.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/real-services.yml)
 [![PyPI: llm-shield-proxy](https://img.shields.io/pypi/v/llm-shield-proxy.svg?color=green&label=llm-shield-proxy)](https://pypi.org/project/llm-shield-proxy/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
@@ -17,6 +18,8 @@ Your app got back:       The provider read: Write to Jane Doe at jane.doe@exampl
 Jane Doe is still there, because names need a name model or a name service. To see this on your machine with no key, run
 `pip install llm-shield-proxy` and `llm-shield-proxy demo --text "Write to Jane Doe at jane.doe@example.com"`.
 A stub provider that repeats what it receives stands in for the real one. The made-up address differs from run to run.
+
+Or try it in your browser, with nothing to install: [a simplified demo](https://llmshieldproxy.com/playground).
 
 LLM-Shield-Proxy is a self-hosted, Apache 2.0 HTTP proxy. It replaces the card numbers, emails,
 phone numbers, SSNs, API keys and other secrets it detects with stand-ins before a request leaves
@@ -194,7 +197,8 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set. After a 
 
 [What is tested, and how](website/docs/what-is-tested.md) explains the three labels and names the CI
 job behind each one. [Use it with the tools you have](website/docs/use-with-your-tools.md) has short
-recipes for LiteLLM, Open WebUI, n8n, OpenRouter, the Vercel AI SDK, LangChain, Haystack and coding agents.
+recipes for LiteLLM, Open WebUI, n8n, Dify, OpenRouter, the Vercel AI SDK, LangChain, Haystack and coding agents.
+For a router or aggregator, see [the address to give the proxy](website/docs/guides/routers-and-aggregators.md).
 
 **LiteLLM:** add `guardrail: llm_shield_proxy` with `mode: [pre_call, post_call]`. A LiteLLM older
 than 1.106.0 does not stop on that config. It logs one error line, `Skipping guardrail 'llm-shield':
