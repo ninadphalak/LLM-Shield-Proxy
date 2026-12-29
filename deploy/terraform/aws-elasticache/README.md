@@ -93,4 +93,5 @@ kubectl create secret generic llm-shield-redis \
 - **A failover drops open connections.** Requests in flight then follow
   `SHIELD_FAILURE_MODE`: `FAIL_CLOSED` answers HTTP 503 until the new primary answers.
 - The cache holds session vaults: the values that were replaced and their stand-ins, for
-  `SESSION_TTL_SECONDS`. Treat it as you treat the data the proxy protects.
+  `SESSION_TTL_SECONDS`, and the values of Responses API requests without a session id, for
+  `NEXT_TURN_VALUES_SECONDS`. Treat it as you treat the data the proxy protects.

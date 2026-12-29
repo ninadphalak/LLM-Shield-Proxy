@@ -1514,6 +1514,9 @@ class VaultStore:
         self._pool_member: Dict[str, bool] = {}
         self._configured_cache: Tuple[Any, frozenset] = (None, frozenset())
 
+    def _new_vault(self, session_id: str, virtual_key_id: str) -> Vault:
+        return Vault(session_id=session_id, virtual_key_id=virtual_key_id)
+
     def _configured_tenants(self) -> frozenset:
         """Fingerprints of the configured virtual keys, recomputed when the set changes."""
         keys = settings.valid_virtual_keys_set
@@ -1678,7 +1681,7 @@ class VaultStore:
             while len(self._sessions) >= self.max_capacity:
                 self._evict_one_for(virtual_key_id)
 
-            new_vault = Vault(session_id=session_id, virtual_key_id=virtual_key_id)
+            new_vault = self._new_vault(session_id, virtual_key_id)
             new_vault.max_entries = _session_entry_cap()
             self._sessions[vault_key] = new_vault
             self._timestamps[vault_key] = now

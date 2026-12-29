@@ -58,7 +58,7 @@ criteria are in your scope, with your auditor.
 | CC7.5 and A1: recovery and availability | `/livez` and `/readyz`, retries and a fallback provider, and several replicas that share Redis. The Helm chart has a disruption budget and an optional autoscaler. By default it fails closed: a request it cannot mask is not sent. | Capacity, redundancy, recovery tests and service levels. The proxy backs up nothing. If Redis data is lost, stand-ins from earlier turns may not be restored. |
 | CC8.1: control changes | Versioned releases with release notes. A settings or policy file that cannot be used is not applied. See [how this project controls its own changes](change-control.md). | Test and approve upgrades and changes to your settings. Keep them in version control. The audit log records policy file changes, not changes to `config.yaml` or `.env`, and it is not your approval record. |
 | C1.1: protect confidential data | Puts stand-ins in place of detected values. Audit records name types and counts, not the values. | Decide what is confidential and test detection on samples of your own data. Scanned images and, by default, PDF and Word files are not read for values. |
-| C1.2: delete confidential data | Real values of a session are kept for `SESSION_TTL_SECONDS` (3600) after their last use. So are the real values of a Responses API request without a session id, unless it has `"store": false`; `KEEP_VALUES_FOR_NEXT_TURN=false` turns that off. With Redis, they are stored there in plain text for that time by default. A role can enforce `STATELESS_CRYPTO` (needs `SHIELD_ENCRYPTION_KEY`), which keeps no stored values; the stand-in then carries the value, encrypted, to the provider. `SCRUB` keeps no values and does not restore them. | Redis snapshots, append-only files and backups can keep copies longer. There is no request to delete one session early. Logs and what the provider received are under your retention rules. |
+| C1.2: delete confidential data | Real values of a session are kept for `SESSION_TTL_SECONDS` (3600) after their last use. The real values of a Responses API request without a session id are kept for `NEXT_TURN_VALUES_SECONDS` (28800) after their last use, unless it has `"store": false`; `KEEP_VALUES_FOR_NEXT_TURN=false` turns that off. With Redis, all these real values are stored there in clear text for that time by default. For a Responses API reply that had values the proxy also keeps a marker for 30 days (`EXPIRED_TURN_MARKER_SECONDS`): a hash, with no value. A role can enforce `STATELESS_CRYPTO` (needs `SHIELD_ENCRYPTION_KEY`), which keeps no stored values; the stand-in then carries the value, encrypted, to the provider. `SCRUB` keeps no values and does not restore them. | Redis snapshots, append-only files and backups can keep copies longer. There is no request to delete one session early. Logs and what the provider received are under your retention rules. |
 | PI1: processing integrity | Restores stand-ins in replies in the default mode. A request it cannot mask is refused under `FAIL_CLOSED`. | The proxy does not check that model output is correct. A stand-in that the model rewrites is not restored. Test with your own traffic. Read [limitations](/docs/limitations). |
 | Privacy criteria (P1 to P8) | Supports them only, by reducing the personal data that reaches the provider. | Notice, choice and consent, requests from people, retention, disclosure records and your agreement with the provider are all yours. |
 
@@ -84,8 +84,9 @@ mode, set `enforced_masking_mode` (or limit `allowed_masking_modes`) in the role
 6. **Secure Redis.** Use TLS and authentication. Stored values are plain text. If they must not
    be written to disk, turn off Redis persistence and snapshots, or enforce a mode that stores no
    values. Requests without `X-Session-ID` save no values, except Responses API requests: their real
-   values are kept in plain text for `SESSION_TTL_SECONDS` after their last use, for the
+   values are kept in plain text for `NEXT_TURN_VALUES_SECONDS` (8 hours) after their last use, for the
    [next turn](/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#follow-up-turns-without-a-session-id).
+   A hash without a value or an id in clear stays for 30 days (`EXPIRED_TURN_MARKER_SECONDS`).
    A request with `"store": false` saves none. `KEEP_VALUES_FOR_NEXT_TURN=false` turns this off.
    `SHIELD_ENCRYPTION_KEY` does not encrypt stored values.
 7. **Manage keys.** Give each caller its own key. To rotate, add the new key to
@@ -119,6 +120,8 @@ RATE_LIMIT_BURST=100
 REDIS_URL=rediss://:<password>@<redis-host>:6379/0
 # Unused session values expire after this time.
 SESSION_TTL_SECONDS=3600
+# So do the values of a Responses API request without a session id.
+NEXT_TURN_VALUES_SECONDS=28800
 # One key per caller; remove unused keys.
 VALID_VIRTUAL_KEYS=<key-for-app-a>,<key-for-app-b>
 ```
@@ -163,6 +166,9 @@ extraEnv:
   # Unused session values expire after this time.
   - name: SESSION_TTL_SECONDS
     value: "3600"
+  # So do the values of a Responses API request without a session id.
+  - name: NEXT_TURN_VALUES_SECONDS
+    value: "28800"
 
 extraVolumes:
   # Persistent disk that holds the audit files.
