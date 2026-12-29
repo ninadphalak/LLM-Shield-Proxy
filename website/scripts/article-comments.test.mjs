@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {commentsEnabled, giscusAttributes, mayLoadWithoutPress} from '../src/components/ArticleComments/giscus.mjs';
+import {commentsEnabled, giscusAttributes} from '../src/components/ArticleComments/giscus.mjs';
 import {checkArticleComments} from './check-article-comments.mjs';
 
 const websiteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,16 +61,10 @@ test('the check of the built site finds a missing, a misplaced and an early-load
   ]);
 });
 
-test('a link with giscus= in it loads nothing unless this reader pressed the button before', () => {
-  assert.equal(mayLoadWithoutPress('?giscus=1', false), false);
-  assert.equal(mayLoadWithoutPress('?giscus=abc&x=1', false), false);
-  assert.equal(mayLoadWithoutPress('?giscus=abc', true), true);
-  assert.equal(mayLoadWithoutPress('', true), false);
-  assert.equal(mayLoadWithoutPress('?other=1', true), false);
-});
-
-test('the page asks before it loads on a return from signing in', () => {
+test('only a press loads the comments: the page reads nothing from the address or from storage', () => {
   const source = read('src/components/ArticleComments/index.tsx');
-  assert.match(source, /mayLoadWithoutPress\(window\.location\.search, pressedBefore\(\)\)/);
-  assert.doesNotMatch(source, /URLSearchParams\(window\.location\.search\)\.has\('giscus'\)/);
+  assert.doesNotMatch(source, /location\.search|URLSearchParams|sessionStorage|localStorage/);
+  // The one place that turns the comments on is the button.
+  assert.equal(source.match(/setShown\(true\)/g).length, 1);
+  assert.match(source, /onClick=\{\(\) => setShown\(true\)\}/);
 });

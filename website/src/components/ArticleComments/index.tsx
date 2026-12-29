@@ -3,23 +3,15 @@ import Link from '@docusaurus/Link';
 import {useBlogPost} from '@docusaurus/plugin-content-blog/client';
 import {useColorMode} from '@docusaurus/theme-common';
 import Heading from '@theme/Heading';
-import {
-  DISCUSSIONS_URL,
-  GISCUS_ORIGIN,
-  PRESSED_KEY,
-  commentsEnabled,
-  giscusAttributes,
-  mayLoadWithoutPress,
-} from './giscus.mjs';
+import {DISCUSSIONS_URL, GISCUS_ORIGIN, commentsEnabled, giscusAttributes} from './giscus.mjs';
 import styles from './styles.module.css';
 
 /**
  * Reader comments, kept in the repository's GitHub Discussions and shown by giscus.
  *
  * Nothing is loaded from another origin until the reader asks: the page holds a button, and the
- * script is added on the press. The one exception is the return from signing in: GitHub sends the
- * reader back with `?giscus=` in the address. That loads the script again only for a reader who
- * pressed the button earlier in the same tab, so a link made by somebody else loads nothing.
+ * script is added on the press, and on nothing else. A reader who comes back from signing in at
+ * GitHub presses the button once more; the script then finds the sign-in in the address.
  *
  * Give it a `key` per article, so that a press on one article does not carry over to the next.
  */
@@ -31,7 +23,6 @@ export default function ArticleComments(): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const theme = useRef<string>(colorMode);
   const frameSpoke = useRef(false);
-  const signedIn = useRef(false);
   const enabled = commentsEnabled(frontMatter);
 
   // Before the frame has sent its first message it may still be a blank page, which takes no message.
@@ -40,30 +31,6 @@ export default function ArticleComments(): ReactNode {
     const frame = box.current?.querySelector<HTMLIFrameElement>('iframe.giscus-frame');
     frame?.contentWindow?.postMessage({giscus: {setConfig: {theme: theme.current}}}, GISCUS_ORIGIN);
   }
-
-  // A reader's own press is remembered for this tab, so that only they come back to open comments.
-  function pressedBefore(): boolean {
-    try {
-      return window.sessionStorage.getItem(PRESSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  }
-
-  function show(): void {
-    try {
-      window.sessionStorage.setItem(PRESSED_KEY, '1');
-    } catch {
-      // Storage is switched off: the comments still open now; after signing in the button shows again.
-    }
-    setShown(true);
-  }
-
-  useEffect(() => {
-    if (!mayLoadWithoutPress(window.location.search, pressedBefore())) return;
-    signedIn.current = true;
-    setShown(true);
-  }, []);
 
   useEffect(() => {
     theme.current = colorMode;
@@ -89,8 +56,6 @@ export default function ArticleComments(): ReactNode {
       script.setAttribute(name, value);
     }
     container.appendChild(script);
-    // Back from signing in, the reader is at the top of the page. Return them to the comments.
-    if (signedIn.current) container.scrollIntoView();
     return () => {
       window.removeEventListener('message', onMessage);
       container.replaceChildren();
@@ -103,7 +68,7 @@ export default function ArticleComments(): ReactNode {
     <section className={styles.section} data-article-comments="">
       <Heading as="h2">Comments</Heading>
       {!shown && (
-        <button className="button button--secondary" type="button" onClick={show}>
+        <button className="button button--secondary" type="button" onClick={() => setShown(true)}>
           Show comments
         </button>
       )}
