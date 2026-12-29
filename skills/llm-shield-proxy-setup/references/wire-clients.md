@@ -127,6 +127,15 @@ model = OpenAI(model="gpt-4o-mini", api_base="http://127.0.0.1:8000/v1", api_key
 have an address of their own. Point each one at the proxy.
 On `OpenAIEmbeddings` also set `check_embedding_ctx_length=False`. By default it sends token ids, which the proxy forwards as sent.
 
+## Haystack
+
+```python
+generator = OpenAIChatGenerator(api_key=Secret.from_env_var("SHIELD_CLIENT_KEY"), api_base_url="http://127.0.0.1:8000/v1", model="gpt-4o-mini")
+```
+
+Embedders have an address of their own, and were not run through the proxy. More:
+[Haystack](https://llmshieldproxy.com/docs/guides/haystack).
+
 ## Vercel AI SDK
 
 ```js
