@@ -403,7 +403,8 @@ Other providers were not tested.
   string that is JSON text gets the values escaped for JSON, so it still parses, except with
   `STATELESS_CRYPTO`. [Limitations](limitations.md) lists the exceptions.
 - **Credentials for Anthropic.** With the upstream at `api.anthropic.com`, the proxy sends the
-  provider key in `x-api-key`, whichever header the agent used. An `anthropic-version` header
+  provider key in `x-api-key`, whichever header the agent used, except on a
+  `/v1/chat/completions` request that it does not convert. An `anthropic-version` header
   from the agent is kept; `ANTHROPIC_API_VERSION` fills it in when the agent sent none.
 - **Credentials for Gemini and Azure OpenAI.** On the Gemini API the proxy sends the provider key
   in `x-goog-api-key`, and on Azure OpenAI in `api-key`, also on the `/openai/` paths of an
@@ -461,7 +462,7 @@ Other providers were not tested.
   [`ANTHROPIC_LOGIN_PASSTHROUGH`](deployment.md#security--authentication) for its run. A ChatGPT login
   in Codex CLI is not used: give the command `OPENAI_API_KEY`.
 - **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
-  `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
+  `/v1/files`, answers HTTP 400 `multipart_not_supported`, and nothing reaches the provider.
 - **Gemini file uploads are refused.** google-genai `files.upload`, a request to an upload path
   such as `/upload/v1beta/files` and a request with an `x-goog-upload-*` header answer HTTP 400
   `invalid_request_error`, and nothing reaches the provider. Google answers an upload's first

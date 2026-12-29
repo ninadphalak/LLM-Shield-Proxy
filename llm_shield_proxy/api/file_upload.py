@@ -1,4 +1,8 @@
-"""Gemini file uploads are refused: the proxy cannot scan a file, and must not be bypassed.
+"""File uploads are refused: multipart requests, and Gemini's own kind.
+
+A multipart request (`is_multipart`) is not JSON, and the proxy does not scan the files in one.
+
+Gemini file uploads are refused: the proxy cannot scan a file, and must not be bypassed.
 
 Gemini's resumable upload starts with a request that carries only the file's metadata. The
 provider answers it with `x-goog-upload-url`, an absolute address on its own host, and the
@@ -11,7 +15,7 @@ bytes sent in chunks either, so it refuses the upload as it refuses a multipart 
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 from urllib.parse import unquote
 
 from fastapi.responses import JSONResponse
@@ -39,6 +43,17 @@ UPLOAD_REFUSED_MESSAGE = (
     "the proxy. Put the text in the request itself, or upload the file with a client that connects "
     "to the provider directly."
 )
+
+MULTIPART_REFUSED_CODE = "multipart_not_supported"
+MULTIPART_REFUSED_MESSAGE = (
+    "The proxy does not handle multipart uploads (files, audio, images), so nothing was sent. Call the "
+    "provider directly for uploads, or send the content as JSON."
+)
+
+
+def is_multipart(content_type: Optional[str]) -> bool:
+    """Whether the `Content-Type` header says that the body is multipart. The body is not looked at."""
+    return (content_type or "").strip().lower().startswith("multipart/")
 
 
 def is_gemini_upload(path: str, headers: Mapping[str, Any]) -> bool:
