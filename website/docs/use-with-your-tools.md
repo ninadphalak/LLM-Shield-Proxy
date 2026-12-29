@@ -30,6 +30,9 @@ except Aider, which stays at a fixed version.
 | [Gemini CLI](coding-agents.md#gemini-cli) | `llm-shield-proxy agent gemini`, with an API key (1.16.0 or later) | Tested with the real client in CI |
 | [Cursor](coding-agents.md#cursor) | Its own servers send the requests, and see the real values | Not yet run against the real thing |
 
+Using a router or aggregator? [Routers and aggregators](guides/routers-and-aggregators.md) has the base
+URL to give the proxy for each.
+
 Is your tool missing? If it lets you change the base URL of an OpenAI or Anthropic client, use the
 [SDK recipe](coding-agents.md#openai-and-anthropic-sdks) as the pattern: the proxy's address and one
 of its client keys. Then check the proxy's log for a `PII_REDACTION_EVENT` line.

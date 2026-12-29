@@ -48,6 +48,7 @@ const sidebars: SidebarsConfig = {
         'guides/open-webui',
         'guides/n8n',
         'guides/openrouter',
+        'guides/routers-and-aggregators',
         'guides/vercel-ai-sdk',
         'pluggable-rbac-engine',
         'migration-from-presidio',

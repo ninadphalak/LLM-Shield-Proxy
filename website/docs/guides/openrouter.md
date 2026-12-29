@@ -7,8 +7,9 @@ description: Put LLM-Shield-Proxy between your application and OpenRouter, and w
 
 # OpenRouter through the proxy
 
-This was tested with a stand-in for OpenRouter, not with OpenRouter itself. Your application talks to
-the Shield, and the Shield talks to OpenRouter. OpenRouter and the model provider behind it get
+The checks listed on this page were made with a stand-in in OpenRouter's dialect. On 2026-12-29,
+release 1.16.0 was also run against OpenRouter itself with a free model, streamed and not streamed, and
+the values came back. Your application talks to the Shield, and the Shield talks to OpenRouter. OpenRouter and the model provider behind it get
 made-up values in place of personal data.
 
 ## Set it up
@@ -53,4 +54,6 @@ key or a phone number is redacted: a long `user_id` usually comes back as `[SECR
 quotes your request, as `flagged_input` does, you do not get your own values back there: an e-mail
 address reads `[EMAIL_REDACTED]`.
 
-Tested with the `openai` Python SDK 3.76.1 and a stand-in for OpenRouter on 2026-12-23
+The checks above were made with the `openai` Python SDK 3.76.1 and a stand-in in OpenRouter's dialect on
+2026-12-23. On 2026-12-29, release 1.16.0 was also run against OpenRouter itself with a free model,
+streamed and not streamed, and the values came back.
