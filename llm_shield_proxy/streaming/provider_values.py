@@ -6,7 +6,8 @@ request fail; rewriting an embedding, a picture or a link gives the client wrong
 or a dead link.
 
 An id is known by its place: what its object is (`type`, `object`, `role`), and every key above it is
-one under which a provider puts its own structure (`place_below`). JSON that the model wrote can
+one under which a provider puts its own structure: by the kinds of the objects (`_place_by_kind`), or
+because the path names a resource whose replies are written down step by step (`_RESOURCES`). JSON that the model wrote can
 arrive decoded under any other key, or be the reply itself: a file it made, an answer that is an
 object, an agent's data. It gets no such place, and is scanned like any text. Where an id is, only the
 detector for long random strings is left out: an address, a number or a key of a known kind is still
@@ -31,6 +32,13 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
 from llm_shield_proxy.streaming.reply_scan import ReplyScan
 
 
+class Fields(NamedTuple):
+    """One object in the replies of a resource: the keys of its ids, and what it holds below."""
+
+    ids: FrozenSet[str]
+    below: Dict[str, Any]  # key -> Fields
+
+
 class Where(NamedTuple):
     """Where an object of a reply sits: the kind of the object that holds it and the key it is under,
     through any lists."""
@@ -38,8 +46,9 @@ class Where(NamedTuple):
     kind: str = ""
     key: str = ""
     # What `reply_place` read from the path: the reply itself, or its `data`. "gemini" and "chat": every
-    # step from the top. "responses": any known provider holder.
+    # step from the top. "responses": any known provider holder. "resource": only `at` knows this place.
     route: str = ""
+    at: Optional[Fields] = None  # the same object in the table of the resource that the path names
 
 
 # None where the model's or a tool's JSON can be.
@@ -83,7 +92,7 @@ _UNNAMED_OBJECTS = frozenset({("", "output", "message"), ("", "content", "toolUs
 
 # Gemini native: the last segment of the path is `<model>:<method>`. Its objects do not say what they
 # are, so every step from the top is named: (key of the holder, "" at the top; key). In a candidate's
-# `content`, where the model writes, only a picture or a sound has a place.
+# `content`, where the model writes, only a picture, a sound or a stored file has a place.
 GEMINI_METHODS = frozenset({"generateContent", "streamGenerateContent"})
 GEMINI_ROOT: Place = Where(route="gemini")
 _GEMINI_STEPS = frozenset({
@@ -94,20 +103,36 @@ _GEMINI_STEPS = frozenset({
     ("groundingChunks", "retrievedContext"),
     ("maps", "placeAnswerSources"),
     ("placeAnswerSources", "reviewSnippets"),
+    ("placeAnswerSources", "reviewSnippet"),
+    ("reviewSnippets", "authorAttribution"),
+    ("reviewSnippet", "authorAttribution"),
+    ("retrievedContext", "ragChunk"),
+    ("groundingMetadata", "sourceFlaggingUris"),
+    ("candidates", "citationMetadata"),
+    ("citationMetadata", "citationSources"),
     ("groundingChunks", "web"),
     ("groundingChunks", "image"),
     ("groundingMetadata", "searchEntryPoint"),
     ("candidates", "content"),
     ("content", "parts"),
     ("parts", "inlineData"),
+    ("parts", "fileData"),
 })
+_REVIEW = frozenset({"reviewId", "googleMapsUri", "flagContentUri"})
 _GEMINI_IDS: Dict[str, FrozenSet[str]] = {
     "": frozenset({"responseId"}),
     "candidates": frozenset({"continuationToken"}),
     "groundingMetadata": frozenset({"googleMapsWidgetContextToken"}),
     "maps": frozenset({"placeId", "uri"}),
-    "retrievedContext": frozenset({"fileSearchStore", "mediaId", "uri"}),
-    "reviewSnippets": frozenset({"reviewId"}),
+    "retrievedContext": frozenset({"fileSearchStore", "mediaId", "uri", "documentName"}),
+    "ragChunk": frozenset({"fileId", "chunkId"}),
+    "placeAnswerSources": frozenset({"flagContentUri"}),
+    "reviewSnippets": _REVIEW,
+    "reviewSnippet": _REVIEW,
+    "authorAttribution": frozenset({"uri", "photoUri"}),
+    "sourceFlaggingUris": frozenset({"sourceId", "flagContentUri"}),
+    "citationSources": frozenset({"uri"}),
+    "fileData": frozenset({"fileUri"}),
     "web": frozenset({"uri"}),
     "image": frozenset({"sourceUri", "imageUri"}),
     "searchEntryPoint": frozenset({"sdkBlob"}),  # base64 of the search terms and links: read decoded
@@ -166,6 +191,125 @@ _BY_HOLDER: Dict[str, FrozenSet[str]] = {
     "attachments": _FILE,
     "message_creation": frozenset({"message_id"}),
 }
+
+
+# The replies of each resource, by the last two words of the path or the first known word in it (`/v1/vector_stores/{id}/search`):
+# {the steps from the top of the reply to an object, through any lists: the ids that object holds}.
+# A list of a resource holds the same objects one step down, in `data` (`_listed`). What is not named has
+# no place: `metadata`, `attributes`, arguments, what a tool returned.
+# tests/test_every_id_of_the_sdks_is_kept.py compares this with the response types of the SDKs.
+def _listed(fields: Dict[str, str]) -> Dict[str, str]:
+    below = {f"data.{steps}" if steps else "data": ids for steps, ids in fields.items()}
+    return {**fields, **below, "": fields.get("", "") + " first_id last_id next_page"}
+
+
+def _under(steps: str, fields: Dict[str, str]) -> Dict[str, str]:
+    return {f"{steps}.{further}" if further else steps: ids for further, ids in fields.items()}
+
+
+_TOOL = {
+    "": "tunnel_id vector_store_ids", "container": "file_ids", "environment": "container_id file_ids",
+    "environment.skills": "skill_id", "input_image_mask": "file_id",
+}
+_TOOL_FILES = {"tool_resources.code_interpreter": "file_ids", "tool_resources.file_search": "vector_store_ids"}
+_MESSAGE_PART = {
+    "image_file": "file_id", "text.annotations.file_citation": "file_id", "text.annotations.file_path": "file_id",
+}
+_STEP_DETAILS = {
+    "message_creation": "message_id", "tool_calls.code_interpreter.outputs.image": "file_id",
+    "tool_calls.file_search.results": "file_id",
+}
+# An item of the Responses API. Not its `output`: a tool wrote that.
+_ITEM = {
+    "": "call_id approval_request_id container_id file_id video_id", "caller": "caller_id", "content": "file_id video_id",
+    "content.annotations": "file_id container_id", "results": "file_id", "environment": "container_id",
+    **_under("tools", _TOOL), **_under("tools.add.definition", _TOOL), **_under("tools.replace.definition", _TOOL),
+}
+_RESPONSE = {
+    "": "previous_response_id", "prompt_cache_options": "comparison_response_id",
+    **_under("output", _ITEM), **_under("instructions", _ITEM), **_under("tools", _TOOL),
+}
+_BLOCK = {"": "file_id tool_use_id", "caller": "tool_id", "citations": "file_id", "content.content": "file_id"}  # Anthropic
+_STOPPED = {"": "fallback_credit_token", "resumption": "token"}  # the client sends these two back
+_CLAUDE_REPLY = {
+    **_under("content", _BLOCK), **_under("incomplete_content", _BLOCK), "container.skills": "skill_id",
+    **_under("stop_details", _STOPPED),
+}
+_FILE_NAMES = "name uri downloadUri"
+_OPERATION = {"": "name", "response": "parent documentName", "response.generateVideoResponse.generatedSamples.video": "uri"}
+_GEMINI_REPLY = "(a reply of generateContent)"  # from here down, `_GEMINI_STEPS` says what is an id
+_BATCH_OUTPUT = {"": "responsesFile", "inlinedResponses.inlinedResponses.response": _GEMINI_REPLY}
+_MODELS = {
+    **_OPERATION, "": "name nextPageToken first_id last_id", "models": "name", "tunedModels": "name",
+    **_under("metadata.output", _BATCH_OUTPUT),
+}
+_RESOURCES: Dict[str, Dict[str, str]] = {
+    # OpenAI, and Anthropic where the word is the same
+    "assistants": _listed(_TOOL_FILES),
+    "threads": _listed({
+        "": "thread_id assistant_id run_id", "attachments": "file_id", **_TOOL_FILES, **_under("content", _MESSAGE_PART),
+        **_under("delta.content", _MESSAGE_PART), **_under("step_details", _STEP_DETAILS), **_under("delta.step_details", _STEP_DETAILS),
+    }),
+    "audio": {"": "segment_id"},
+    "batches": {"": "input_file_id output_file_id error_file_id first_id last_id name nextPageToken",
+                "data": "input_file_id output_file_id error_file_id", "operations": "name",
+                **_under("metadata.output", _BATCH_OUTPUT), **_under("response", _BATCH_OUTPUT),
+                **_under("operations.metadata.output", _BATCH_OUTPUT), **_under("operations.response", _BATCH_OUTPUT)},
+    "chat": {},  # so that `/v1/chat/completions/{id}/messages` is not read as `messages`
+    "containers": _listed({"": "container_id"}),
+    "conversations": _listed(_ITEM),
+    "evals": _listed({
+        "": "eval_id run_id", "data_source.input_messages.template.content": "file_id",
+        **_under("data_source.sampling_params.tools", _TOOL),
+    }),
+    "fine_tuning": _listed({"": "organization_id training_file validation_file result_files fine_tuning_job_id project_id"}),
+    "images": {"data": "url"},
+    # A short-lived credential for a browser: handing it to the client is what these replies are for.
+    "realtime/client_secrets": {"": "value", "session.tracing": "group_id", **_under("session.tools", _TOOL)},
+    "translations/client_secrets": {"": "value"},
+    "realtime/sessions": {"client_secret": "value", "tracing": "group_id"},  # nosec B105 - field names, not a secret
+    "realtime/transcription_sessions": {"client_secret": "value"},  # nosec B105 - field names, not a secret
+    "chatkit/sessions": {"": "client_secret"},
+    "responses": {
+        **_RESPONSE, **_under("data", _ITEM), **_under("item", _ITEM), **_under("response", _RESPONSE),
+    },
+    "skills": _listed({"": "skill_id skill_version_id latest_version_id"}),
+    "uploads": {"": "upload_id"},
+    "vector_stores": _listed({"": "vector_store_id file_id"}),
+    "videos": _listed({"": "remixed_from_video_id"}),
+    "messages": {
+        **_listed({"": "message_batch_id results_url"}), **_CLAUDE_REPLY, **_under("message", _CLAUDE_REPLY),
+        **_under("content_block", _BLOCK), "delta.citation": "file_id", "delta.container.skills": "skill_id",
+        **_under("delta.stop_details", _STOPPED),
+    },
+    # Gemini: a stored object is called by its `name`, such as `cachedContents/abc`
+    "auth_tokens": {"": "name"},
+    "cachedContents": {"": "name nextPageToken", "cachedContents": "name"},
+    "files": {"": f"{_FILE_NAMES} nextPageToken next_page first_id last_id", "files": _FILE_NAMES, "file": _FILE_NAMES},
+    "fileSearchStores": {**_OPERATION, "": "name nextPageToken", "fileSearchStores": "name", "documents": "name"},
+    "models": _MODELS,
+    "operations": _OPERATION,
+    "tunedModels": _MODELS,
+}
+
+
+def _fields(table: Dict[str, str]) -> Fields:
+    top: Dict[str, Any] = {}
+    for steps, ids in table.items():
+        node, keys = top, steps.split(".") if steps else []
+        for key in keys:
+            node = node.setdefault(key, {})
+        node[""] = ids
+    return _built(top)
+
+
+def _built(node: Dict[str, Any]) -> Fields:
+    ids = node.get("", "")
+    return Fields(frozenset([ids] if ids == _GEMINI_REPLY else ids.split()), {key: _built(held) for key, held in node.items() if key})
+
+
+_RESOURCE_FIELDS = {word: _fields(table) for word, table in _RESOURCES.items()}
+
 # An id that is a UUID, with at most a word in front ("call_"): its groups of digits can read as a
 # phone or card number. One with no letter in it is scanned, and so is a UUID in a longer text.
 _UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
@@ -176,8 +320,29 @@ _MAX_WORD = 32
 
 def reply_place(path: str, is_post: bool = True) -> Place:
     """The place of a whole reply to a request on `path` (decoded, without its query)."""
-    if path.rstrip("/").endswith("/content"):  # a file, which the model can have written
+    if _is_file(path.strip("/")):
         return None
+    words = [word.partition(":")[0] for word in path.strip("/").split("/")]
+    place = _place_by_route(path, is_post)
+    if place.route in _STEPS:  # every step is named there
+        return place
+    return place._replace(at=next((_RESOURCE_FIELDS[word] for word in ("/".join(words[-2:]), *words) if word in _RESOURCE_FIELDS), None))
+
+
+def _is_file(path: str) -> bool:
+    """True when the reply is what a file holds, which the user, the model or a tool wrote."""
+    if path.endswith(("/content", ":download")):
+        return True
+    words = path.split("/")
+    # Gemini: `fileSearchStores/{store}/media/{id}`, and `environments/{id}/files/{path of the file}`
+    for holder, kind in (("fileSearchStores", "media"), ("environments", "files")):
+        below = words[words.index(holder) + 2 :] if holder in words else []
+        if len(below) > 1 and below[0] == kind:
+            return True
+    return False
+
+
+def _place_by_route(path: str, is_post: bool) -> Where:
     # The last segments: a base URL or a provider may put a prefix before them.
     *_, fourth, third, second, last = ["", "", "", "", *path.removesuffix("/").rsplit("/", 4)]
     if fourth == "conversations" and third and second == "items" and last:
@@ -191,8 +356,8 @@ def reply_place(path: str, is_post: bool = True) -> Place:
     if "responses" in (second, last) or (third == "conversations" and last == "items"):
         return Where(route="responses")
     if is_post and ":" in last and last.rpartition(":")[2] in GEMINI_METHODS:
-        return GEMINI_ROOT
-    return ROOT
+        return Where(route="gemini")
+    return Where()
 
 
 def _kind(node: Dict[str, Any]) -> str:
@@ -207,6 +372,14 @@ def place_below(node: Dict[str, Any], key: Any, place: Place) -> Place:
     its own structure there."""
     if place is None:
         return None
+    known = _place_by_kind(node, key, place) if place.route != "resource" else None
+    at = place.at.below.get(key) if place.at else None
+    if at and _GEMINI_REPLY in at.ids:
+        return GEMINI_ROOT
+    return known._replace(at=at) if known else at and Where("", key, "resource", at)
+
+
+def _place_by_kind(node: Dict[str, Any], key: Any, place: Where) -> Place:
     steps = _STEPS.get(place.route)
     if steps is not None and (place.key, key) in steps:
         return Where("", key, place.route)
@@ -240,6 +413,11 @@ def id_keys(node: Dict[str, Any], place: Place) -> FrozenSet[str]:
     """The keys of `node`, an object of a reply at `place`, under which the provider puts an id."""
     if place is None:
         return _NONE
+    listed = place.at.ids if place.at else _NONE
+    return listed if place.route == "resource" else listed | _ids_by_kind(node, place)
+
+
+def _ids_by_kind(node: Dict[str, Any], place: Where) -> FrozenSet[str]:
     gemini = _GEMINI_IDS.get(place.key, _NONE) if place.route == "gemini" else _NONE
     if place.route in _STEPS and place.key:
         return gemini
