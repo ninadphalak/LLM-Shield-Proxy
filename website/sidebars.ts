@@ -45,6 +45,7 @@ const sidebars: SidebarsConfig = {
         'policies',
         'litellm-ollama-recipe',
         'openwebui-langchain-recipe',
+        'guides/python-call',
         'guides/open-webui',
         'guides/n8n',
         'guides/dify',

@@ -65,6 +65,13 @@ def framework_telemetry_off(app_class: type) -> Dict[str, Any]:
 
 def _init_tracing() -> trace.Tracer:
     """Initializes and returns the global tracer instance with constrained memory limits."""
+    from llm_shield_proxy.core.config import LOADED_FOR_PYTHON_CALL, settings
+
+    if LOADED_FOR_PYTHON_CALL:
+        # In somebody else's program (python_call.py): the global provider can be set only once and is
+        # theirs to set. No span is made at all, so none of ours turns up in their traces.
+        return trace.NoOpTracer()
+
     # Check if a TracerProvider is already configured to avoid duplicate providers in testing
     current_provider = trace.get_tracer_provider()
     if isinstance(current_provider, TracerProvider):
@@ -74,8 +81,6 @@ def _init_tracing() -> trace.Tracer:
 
     # Use BatchSpanProcessor on a background daemon thread to prevent ASGI event loop starvation.
     # We strictly bound the queue size and export batch size to prevent unbounded memory bloat.
-    from llm_shield_proxy.core.config import settings
-
     if settings.TELEMETRY_ENABLED and settings.TELEMETRY_ENDPOINT_URL:
         headers = {}
         if settings.TELEMETRY_API_KEY:
