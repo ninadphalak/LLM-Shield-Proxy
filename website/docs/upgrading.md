@@ -122,6 +122,7 @@ Full notes: [1.15.0](releases/1.15.0.md#upgrade).
 
 1.16.0 is not released yet. Before you upgrade to it:
 
+- **Check your provider keys.** If `UPSTREAM_BASE_URL` is not set and the proxy has `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, the path of each request now decides its provider. Set `UPSTREAM_BASE_URL` to send every request to one address.
 - **Check the TLS settings.** Give `TLS_CERT_FILE` and `TLS_KEY_FILE` together, or unset both and `CLIENT_CA_FILE` to serve plain HTTP. With only part of them, the proxy will not start. This holds for a Helm release and for the `--tls-cert-file`, `--tls-key-file` and `--client-ca-file` options too.
 - **Check your `.env` file before you use `SHIELD_PROFILE=strict`.** Remove an `UNMAPPED_BLOB_POLICY=warn` line copied from an older `.env.example`. It switches off half of `strict`.
 
