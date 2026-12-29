@@ -572,6 +572,11 @@ class OwnUrls:
                 dropped.append(oldest)
         return new, dropped
 
+    def listed(self) -> List[str]:
+        """The URLs, the newest last."""
+        with self._lock:
+            return list(self._urls)
+
     def holds(self, url: str) -> bool:
         return len(url) <= MAX_OWN_URL and all(part in self._urls for part in _parts(url))
 

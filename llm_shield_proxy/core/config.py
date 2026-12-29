@@ -961,6 +961,14 @@ class Settings(BaseSettings):
     )
     SESSION_TTL_SECONDS: int = Field(default=3600, description="Time-to-live in seconds for session vault states")
     MAX_SESSION_VAULTS: int = Field(default=10000, description="Maximum capacity of in-memory LRU session vault cache")
+    KEEP_VALUES_FOR_NEXT_TURN: bool = Field(
+        default=True,
+        description=(
+            "For a Responses API request without X-Session-ID, keep its values and stand-ins under the id of "
+            "the reply for SESSION_TTL_SECONDS, so a later request that names it in previous_response_id gets "
+            "them restored. Not for a request with store set to false."
+        ),
+    )
     VAULT_MAX_ENTRIES_PER_SESSION: int = Field(
         default=10000,
         ge=0,

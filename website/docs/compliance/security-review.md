@@ -85,8 +85,10 @@ The proxy adds the provider key to the outgoing request.
 ### How are teams or customers kept apart?
 
 Stored values belong to one caller key and one session id. A reply gets real values back only for
-the same key and session that sent them. A session id works as a secret within a key, so give
-each application its own key and use random session ids. With `OVERRIDE_CLIENT_AUTH` on, every
+the same key and session that sent them. A Responses API request without a session id is the one
+exception: its values belong to the caller key, its role and the id of the reply, and a later request that
+names this id in `previous_response_id` gets them back. A session id or a reply id works as a
+secret within a key, so give each application its own key and use random session ids. With `OVERRIDE_CLIENT_AUTH` on, every
 caller counts as the same key. See [limitations](/docs/limitations).
 
 ### Does the supplier have remote access to our deployment?
@@ -122,8 +124,16 @@ it on synthetic samples of your own data before you rely on it. See
 
 The real values of a session are kept for `SESSION_TTL_SECONDS` after their last use, 3600 seconds
 by default, in the proxy's memory or in Redis if you connect it. They are also in the proxy's
-memory while it handles a request, so run it inside your trust boundary. A request without a
-session id stores nothing for later requests. How long logs are kept is your choice.
+memory while it handles a request, so run it inside your trust boundary. How long logs are kept is
+your choice.
+
+A request without a session id stores nothing for later requests, with one exception that is on by
+default. For an OpenAI Responses API request the proxy keeps the real values with their stand-ins, so that
+the next turn of the conversation can have them restored. They are kept in the same place and for
+the same time as those of a session, in clear text: `SHIELD_ENCRYPTION_KEY` does not encrypt them. Nothing is
+kept when the request has `"store": false` or the caller sends no key. To turn it off for all requests, set
+`KEEP_VALUES_FOR_NEXT_TURN=false`. See
+[follow-up turns](/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#follow-up-turns-without-a-session-id).
 
 ### How is data deleted, for example at the end of a contract?
 

@@ -551,14 +551,7 @@ def test_a_tool_call_and_its_result(shield, provider, made, app, stream):
     _repeat(provider, one_round)
 
 
-_one_mapping_a_request = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="without X-Session-ID a value is restored only in the reply to its own request"
-)
-
-
-@pytest.mark.parametrize(
-    "session", [pytest.param(True, id="session-id"), pytest.param(False, id="no-session-id", marks=_one_mapping_a_request)]
-)
+@pytest.mark.parametrize("session", [True, False], ids=["session-id", "no-session-id"])
 @whole_and_streamed
 def test_a_value_of_an_earlier_turn_that_the_provider_kept(shield, provider, made, stream, session):
     """The second turn names the first by its id and does not repeat the value, which the reply holds."""
