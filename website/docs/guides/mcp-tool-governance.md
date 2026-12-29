@@ -34,6 +34,7 @@ This was run with the clients of the official MCP Python SDK, versions 1.29.0 an
 - `Mcp-Session-Id` is passed on in both directions and is not scanned. The proxy keeps no session and does not tie an id to a key. When the MCP server no longer knows the session (HTTP 404), the client gets HTTP 404 and connects again. In a JSON-RPC batch, only that call gets an error, with HTTP 200. `GET` and `DELETE` get HTTP 405.
 - The caller's own `Authorization` header is not sent to the MCP server. The MCP specification forbids passing a client's token on. A server that wants a token of each user cannot be used through this route.
 - The tool policy covers `/v1/mcp` only. A call to another path, such as plain `/mcp`, goes to the provider route like any other request.
+- An MCP server that the provider calls itself is not covered either: a tool of type `mcp` in an OpenAI request, or `mcp_servers` in an Anthropic one. Those calls do not pass through the proxy. The provider gets the access token you put there as you wrote it: see [MCP tokens by place](../features/data-protection-pii-redaction/request-field-coverage.md#ids-sealed-values-and-mcp-tokens-by-place).
 
 ---
 
