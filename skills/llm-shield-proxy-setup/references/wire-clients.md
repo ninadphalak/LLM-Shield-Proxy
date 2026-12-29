@@ -47,8 +47,9 @@ client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key=os.environ["SHIELD_
 
 ## Anthropic SDK
 
-The proxy's `UPSTREAM_BASE_URL` is `https://api.anthropic.com`, or the address of the company's own gateway
-if the project uses one.
+The proxy has `ANTHROPIC_API_KEY` and no `UPSTREAM_BASE_URL` (1.16.0 or later; see
+[choose-settings.md](choose-settings.md#provider)). For the company's own gateway, set `UPSTREAM_BASE_URL` to
+its address.
 
 ```python
 client = Anthropic(base_url="http://127.0.0.1:8000", api_key=os.environ["SHIELD_CLIENT_KEY"])
@@ -76,8 +77,18 @@ client = genai.Client(api_key=os.environ["SHIELD_CLIENT_KEY"], http_options={"ba
 ```
 
 This is Google's own SDK, `google-genai`. The address has no `/v1`. A project that calls Gemini with an OpenAI
-SDK follows [OpenAI SDK](#openai-sdk). The proxy's `UPSTREAM_BASE_URL` is not the same for the two: see
+SDK follows [OpenAI SDK](#openai-sdk). The proxy needs no address for Google's SDK (1.16.0 or later). For the
+OpenAI SDK it needs `UPSTREAM_BASE_URL`, which sends every request to Gemini: see
 [choose-settings.md](choose-settings.md#provider).
+
+## A local model or another named provider
+
+For an entry of `EXTRA_PROVIDERS` (1.16.0 or later), the name goes in front of the path. The key is the proxy
+key, as for the others:
+
+```python
+client = OpenAI(base_url="http://127.0.0.1:8000/ollama/v1", api_key=os.environ["SHIELD_CLIENT_KEY"])
+```
 
 ## Amazon Bedrock
 

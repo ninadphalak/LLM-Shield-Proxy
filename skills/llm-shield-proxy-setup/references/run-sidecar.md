@@ -120,8 +120,9 @@ spec:
   listen there.
 - **The pod is ready only when the proxy is.** While the `readinessProbe` fails, the pod gets no traffic from
   its Service.
-- **Other settings** go in `env` as `name` and `value`. Put `true`, `false` and numbers in quotes. For a
-  provider other than OpenAI, add `UPSTREAM_BASE_URL`: see [choose-settings.md](choose-settings.md#provider).
+- **Other settings** go in `env` as `name` and `value`. Put `true`, `false` and numbers in quotes. For
+  Anthropic or Gemini, put its key in the Secret and set no address (1.16.0 or later). For another provider see
+  [choose-settings.md](choose-settings.md#provider).
 
 ### More than one pod
 

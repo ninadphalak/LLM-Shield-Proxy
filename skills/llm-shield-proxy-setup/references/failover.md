@@ -29,6 +29,10 @@ expired is not covered by a fallback: somebody has to fix it.
 - It must know **the same model name** and speak **the same API format**. The proxy changes neither. The second
   answer can differ in style and quality. Good pairs are two regions, or two hosts of one model.
 - It costs quota there, and the client waits longer.
+- It does not cover every request. When the path picks the provider (no `UPSTREAM_BASE_URL`, and an Anthropic
+  key, a Gemini key or `EXTRA_PROVIDERS`), only OpenAI requests use it. A request for Anthropic, Gemini or a
+  named provider is retried, and then the client gets the error. For a second provider behind Claude or Gemini,
+  set `UPSTREAM_BASE_URL` to the first one.
 
 | What | Setting | Default |
 | :--- | :--- | :--- |

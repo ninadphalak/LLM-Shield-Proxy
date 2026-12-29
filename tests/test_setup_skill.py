@@ -14,6 +14,7 @@ import pytest
 import yaml
 from pydantic import TypeAdapter
 
+from llm_shield_proxy.api import provider_routes
 from llm_shield_proxy.api.health import health_router
 from llm_shield_proxy.cli import SUBCOMMANDS
 from llm_shield_proxy.core.config import _KNOWN_ENVIRONMENT_NAMES, Settings
@@ -47,6 +48,9 @@ NOT_SETTINGS = {
     "OPENAI_BASE_URL",
     "OPENAI_API_BASE",
     "LLM_SHIELD_PROXY_API_KEY",
+    # The variable that holds a named provider's key in EXTRA_PROVIDERS: the person's own name.
+    "KEY_VARIABLE",
+    "OPENROUTER_API_KEY",
     "SHIELD_CLIENT_KEY",
     "AZURE_OPENAI_ENDPOINT",
     "AZURE_OPENAI_API_KEY",
@@ -560,6 +564,14 @@ def test_every_role_key_in_the_index_exists() -> None:
     cells = " ".join(re.findall(r"role keys? ((?:`\w+`(?:, )?)+)", _text(INDEX)))
     keys = {key for key in INLINE_CODE.findall(cells) if key.islower()}
     assert len(keys) >= 10 and not keys - ROLE_KEYS
+
+
+def test_the_provider_rows_agree_with_the_route_table() -> None:
+    """A provider the path can name needs its key and no address: an address turns the choice by path off."""
+    rows = [line.strip("| ").split(" | ") for line in _section(SKILL / "references" / "choose-settings.md", "Provider").splitlines() if line.startswith("| ")]
+    for provider, label in provider_routes.LABELS.items():
+        (row,) = [row for row in rows if row[0] in (label, f"{label} API, called with Google's own SDK")]
+        assert row[1:] == ["leave unset", f"`{provider_routes.KEY_SETTINGS[provider]}`"], row
 
 
 def test_the_skill_points_to_the_index() -> None:
