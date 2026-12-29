@@ -18,7 +18,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import pii_engine as engine_module
 from llm_shield_proxy.engines.json_text import JsonPlace
 from llm_shield_proxy.engines.vault import RedisVaultStore, Vault
-from llm_shield_proxy.streaming.streaming import json_escaped_vault
+from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, json_escaped_vault
 from tests.fake_redis import FakeRedisServer
 
 client = TestClient(app)
@@ -256,6 +256,42 @@ def test_every_place_is_right_or_as_it_was(httpx_mock, monkeypatch, name, place)
         assert set(received.values()) == {put("<>").replace("<>", written)}
     else:
         assert set(received.values()) == {put("<>").replace("<>", WRITTEN[name])}
+
+
+def test_a_backslash_in_plain_text_is_a_character_of_the_value():
+    value = "Tr0ub4dor" + BS + "/and-3"
+    vault = Vault(synthetic=False)
+
+    stand_in = engine_module.pii_engine.redact_text(f"password: {value}", vault).removeprefix("password: ")
+
+    assert vault.token_to_original == {stand_in: value} and not vault.json_written
+    assert json.loads(json_escaped_vault(vault).rehydrate('{"v": "' + stand_in + '"}')) == {"v": value}
+
+
+def test_a_value_that_a_later_text_gives_away_is_noted_too():
+    value, vault = WRITTEN["slash"], Vault(synthetic=False)
+    texts = ['{"n": "' + value + '"}', f"password: {value}"]  # only the first one is JSON
+
+    sent = engine_module.pii_engine.redact_payload({"messages": [{"role": "user", "content": one} for one in texts]}, vault)
+
+    assert value not in json.dumps(sent).replace(BS * 2, BS)
+    assert vault.json_written == {value}
+
+
+def test_a_value_the_reply_never_gets_is_not_noted():
+    vault = Vault(synthetic=False)
+    engine_module.pii_engine.redact_text(SENT["umlaut"], vault, restorable=False)
+    assert vault.one_way_original_to_token and not vault.json_written
+
+
+def test_after_text_that_went_past_the_window_a_value_is_restored_as_before():
+    value = WRITTEN["umlaut"]
+    vault, stand_in = _vault_with(value)
+    vault.note_json_written([value])
+    window = SSERehydrationBuffer(json_escaped_vault(vault))
+    window.process_delta_text('{"v": "')
+    window.forget_sent()
+    assert window.process_delta_text(stand_in + '"}', is_final=True) == BS + value + '"}'
 
 
 def _vault_with(value: str) -> tuple[Vault, str]:
