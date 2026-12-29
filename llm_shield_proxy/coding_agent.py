@@ -1,4 +1,4 @@
-"""`llm-shield-proxy agent claude|codex`: run a coding agent with the proxy in front of it.
+"""`llm-shield-proxy agent claude|codex|gemini`: run a coding agent with the proxy in front of it.
 
 One command does what the coding-agents page used to ask a person to do by hand:
 
@@ -6,7 +6,7 @@ One command does what the coding-agents page used to ask a person to do by hand:
    the provider key from the environment, a kept encryption key, `SYNTAX_HASHES=keep` and
    the scan cache on.
 2. Wait until the proxy answers.
-3. Start Claude Code or Codex CLI with its base URL and key pointed at the proxy, in the
+3. Start Claude Code, Codex CLI or Gemini CLI with its base URL and key pointed at the proxy, in the
    same terminal, with the arguments given after the agent's name.
 4. Stop the proxy when the agent exits, and exit with the agent's exit code.
 
@@ -16,7 +16,9 @@ What it guarantees:
   base URL and token both in its environment and in a settings file passed with
   `--settings`, which wins over the user's own settings files, and any `CLAUDE_CODE_USE_*`
   provider switch (Bedrock, Vertex, Foundry) is cleared. Codex gets a model provider of its
-  own, given on the command line with `-c`, so a ChatGPT login is not used.
+  own, given on the command line with `-c`, so a ChatGPT login is not used. Gemini CLI gets its
+  base URL and key in its environment. The addresses it would use with a Google login or Vertex
+  AI are replaced by one that does not exist, so a saved login cannot take a request past the proxy.
 * With no API key set, Claude Code uses its own claude.ai login. The proxy sends that login to
   https://api.anthropic.com only, in the header Claude Code put it in, and the key of this run
   travels in `X-Shield-Virtual-Key`, which the proxy checks and removes.
@@ -105,11 +107,27 @@ def _kept_from_agent(environ: Mapping[str, str]) -> List[str]:
 # ANTHROPIC_BASE_URL. Cleared for the agent; an empty value counts as unset.
 CLAUDE_PROVIDER_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
+# Gemini CLI switches that pick a Google login or Vertex AI, and a key it could use past the proxy.
+GEMINI_PROVIDER_SWITCHES = (
+    "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_GCA", "GOOGLE_GENAI_USE_VERTEXAI", "GEMINI_CLI_USE_COMPUTE_ADC",
+)
+# Where Gemini CLI would send a prompt with a Google login or Vertex AI. `.invalid` never resolves
+# (RFC 2606), and the CLI shows the name in its error.
+GEMINI_CLOSED_ADDRESS = "https://not-used-this-run-needs-a-gemini-api-key.invalid"
+GEMINI_API_KEY_ONLY = {
+    # Wins over the sign-in saved in the person's settings. The CLI drops it when it restarts itself,
+    # and a trusted project's settings win over it. The two addresses below hold in those cases too.
+    "GEMINI_CLI_AUTH_OVERRIDE": "gemini-api-key",
+    "CODE_ASSIST_ENDPOINT": GEMINI_CLOSED_ADDRESS,
+    "GOOGLE_VERTEX_BASE_URL": GEMINI_CLOSED_ADDRESS,
+}
+
 # The key the proxy sends to each provider host, as PROVIDER_KEY_MAP in api/main.py has it.
 # Any other host takes UPSTREAM_API_KEY. A test checks the two tables agree.
 PROVIDER_KEY_FOR_HOST = {
     "api.anthropic.com": "ANTHROPIC_API_KEY",
     "api.openai.com": "OPENAI_API_KEY",
+    "generativelanguage.googleapis.com": "GEMINI_API_KEY",
 }
 
 
@@ -123,6 +141,9 @@ class AgentSpec:
 AGENTS: Dict[str, AgentSpec] = {
     "claude": AgentSpec(name="Claude Code", command="claude", default_upstream="https://api.anthropic.com"),
     "codex": AgentSpec(name="Codex CLI", command="codex", default_upstream="https://api.openai.com"),
+    "gemini": AgentSpec(
+        name="Gemini CLI", command="gemini", default_upstream="https://generativelanguage.googleapis.com"
+    ),
 }
 
 
@@ -228,6 +249,8 @@ def provider_key_problem(agent: str, upstream: str, environ: Mapping[str, str]) 
     hint = ""
     if agent == "claude":
         hint = " A claude.ai login is used with https://api.anthropic.com only, not in air-gapped mode."
+    elif agent == "gemini":
+        hint = " This command needs an API key. It does not use a Google login."
     return f"Set {key_name} to your provider key for {upstream}.{hint}"
 
 
@@ -363,6 +386,18 @@ def build_plan(
             claude_settings = {"env": settings_env}
             if own_login:
                 claude_settings["apiKeyHelper"] = ""  # it would go before the login
+        argv += list(agent_args)
+    elif agent == "gemini":
+        for name in GEMINI_PROVIDER_SWITCHES:
+            if agent_env.pop(name, None):
+                notes.append(f"{name} is cleared for this run, so Gemini CLI sends its requests to the proxy.")
+        agent_env.update(GEMINI_API_KEY_ONLY)
+        # A Docker or Podman sandbox gets only the variables the CLI lists, and these.
+        sandbox = [environ.get("SANDBOX_ENV", ""), *(f"{name}={value}" for name, value in GEMINI_API_KEY_ONLY.items())]
+        agent_env["SANDBOX_ENV"] = ",".join(filter(None, sandbox))
+        agent_env["GOOGLE_GEMINI_BASE_URL"] = proxy_url
+        agent_env["GEMINI_API_KEY"] = client_key
+        agent_env["GEMINI_CLI_CUSTOM_HEADERS"] = f"{SESSION_HEADER}: {session_id}"
         argv += list(agent_args)
     else:
         agent_env[CODEX_KEY_VARIABLE] = client_key
@@ -531,6 +566,10 @@ def describe(plan: LaunchPlan, settings_path: Optional[str] = None) -> str:
         masked = _mask(plan.client_key)
         env = {name: value.replace(plan.client_key, masked) for name, value in plan.claude_settings["env"].items()}
         lines.append("Claude Code settings: " + json.dumps({**plan.claude_settings, "env": env}))
+    if plan.agent == "gemini":
+        names = ("GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_CLI_CUSTOM_HEADERS", *GEMINI_API_KEY_ONLY)
+        env = {name: plan.agent_env[name].replace(plan.client_key, _mask(plan.client_key)) for name in names}
+        lines.append("Gemini CLI environment: " + json.dumps(env))
     lines += [f"Note:     {note}" for note in plan.notes]
     return "\n".join(lines)
 
@@ -616,10 +655,10 @@ def build_agent_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="llm-shield-proxy agent",
         description=(
-            "Start the proxy on 127.0.0.1 and run Claude Code or Codex CLI through it, in this "
+            "Start the proxy on 127.0.0.1 and run Claude Code, Codex CLI or Gemini CLI through it, in this "
             "terminal. The proxy stops when the agent exits. Put the provider key in "
-            "ANTHROPIC_API_KEY (claude) or OPENAI_API_KEY (codex). Without a key, Claude Code uses "
-            "its own claude.ai login. Arguments after the agent's "
+            "ANTHROPIC_API_KEY (claude), OPENAI_API_KEY (codex) or GEMINI_API_KEY (gemini). Without a key, "
+            "Claude Code uses its own claude.ai login. A Google login is not used. Arguments after the agent's "
             "name go to the agent."
         ),
         epilog=(
@@ -627,6 +666,7 @@ def build_agent_parser() -> argparse.ArgumentParser:
             "  llm-shield-proxy agent claude\n"
             "  llm-shield-proxy agent claude -p \"explain this repo\"\n"
             "  llm-shield-proxy agent codex exec \"fix the failing test\"\n"
+            "  llm-shield-proxy agent gemini -p \"explain this repo\"\n"
             "  llm-shield-proxy agent --dry-run codex"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -636,7 +676,8 @@ def build_agent_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--upstream",
         default=None,
-        help="Provider base URL (default: https://api.anthropic.com for claude, https://api.openai.com for codex). "
+        help="Provider base URL (default: https://api.anthropic.com for claude, https://api.openai.com for codex, "
+        "https://generativelanguage.googleapis.com for gemini). "
         "For another host, the proxy sends UPSTREAM_API_KEY.",
     )
     parser.add_argument("--port", type=int, default=0, help="Port for the proxy on 127.0.0.1 (default: a free port).")

@@ -30,7 +30,7 @@ rely on it.
 
 ## Try it in one command
 
-**With Claude Code or Codex CLI installed.** This starts the proxy on your machine for that run and
+**With Claude Code, Codex CLI or Gemini CLI installed.** This starts the proxy on your machine for that run and
 points the agent at it, with nothing else to configure:
 
 ```bash
@@ -39,12 +39,13 @@ export ANTHROPIC_API_KEY=your-anthropic-key
 llm-shield-proxy agent claude
 ```
 
-For Codex, set `OPENAI_API_KEY` and run `llm-shield-proxy agent codex`. Non-interactive runs work
+For Codex, set `OPENAI_API_KEY` and run `llm-shield-proxy agent codex`. For Gemini CLI, set
+`GEMINI_API_KEY` and run `llm-shield-proxy agent gemini`; a Google login does not work. Non-interactive runs work
 too: `llm-shield-proxy agent claude -p "explain this repo"` or
 `llm-shield-proxy agent codex exec "fix the failing test"`. You need an API key; for Claude Code,
 a claude.ai login works too. [What the command does](website/docs/coding-agents.md).
 
-Each run starts its own proxy and stops it at the end, so you can use both at the same time.
+Each run starts its own proxy and stops it at the end, so you can use them at the same time.
 
 **Let your coding agent set it up in your project.** A skill asks a few questions, shows a plan and
 waits for your yes:
@@ -184,6 +185,7 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set. After a 
 | [Open WebUI](website/docs/guides/open-webui.md), with one compose file | Tested with the real client in CI |
 | [Helm chart](website/docs/deployment.md) for Kubernetes | Tested with the real client in CI |
 | [Claude Code and Codex](website/docs/coding-agents.md), with `llm-shield-proxy agent claude` or `agent codex` | Tested with a stand-in for the other side |
+| [Gemini CLI](website/docs/coding-agents.md#gemini-cli), with `llm-shield-proxy agent gemini` | Tested with the real client in CI |
 | [MCP gateway](website/docs/guides/mcp-tool-governance.md), a subset of MCP | Tested with a stand-in for the other side |
 | [Terraform for AWS](deploy/terraform/aws-ecs/README.md) | Not yet run against the real thing |
 | [Envoy `ext_proc` listener](website/docs/features/secure-infrastructure-service-mesh/service-mesh-native-grpc-ext-proc-integration.md) | Tested with the real client in CI |

@@ -2,19 +2,19 @@
 slug: /coding-agents
 title: Coding agents behind the proxy
 sidebar_label: Coding agents
-description: How to point Claude Code, Codex CLI, Aider, Continue and Cline at LLM-Shield-Proxy, which routes each one calls, what works, and what does not work yet.
+description: How to point Claude Code, Codex CLI, Gemini CLI, Aider, Continue and Cline at LLM-Shield-Proxy, which routes each one calls, what works, and what does not work yet.
 ---
 
 # Coding agents behind the proxy
 
 This page says how to point a coding agent at LLM-Shield-Proxy, which routes each agent calls,
 and what works today. Every statement about the proxy on this page was checked against the
-proxy with a local stand-in provider. CI runs Claude Code, the Continue and Cline CLIs, Aider and
+proxy with a local stand-in provider. CI runs Claude Code, Gemini CLI, the Continue and Cline CLIs, Aider and
 the OpenAI and Anthropic SDKs through it: see [Tested recipes](#tested-recipes). Codex CLI 0.178.0
 was run once by hand, with the command below, and is not part of a CI job. The
 editor extensions were not run. Their settings come from their own public documentation, so check it for your version.
 
-## One command for Claude Code and Codex CLI
+## One command for Claude Code, Codex CLI and Gemini CLI {#one-command-for-claude-code-and-codex-cli}
 
 `llm-shield-proxy agent` starts the proxy, opens the agent through it in the same terminal, and
 stops the proxy when the agent exits. Put your provider key in the environment and name the agent:
@@ -27,18 +27,23 @@ llm-shield-proxy agent claude
 
 export OPENAI_API_KEY=your-openai-key
 llm-shield-proxy agent codex
+
+export GEMINI_API_KEY=your-gemini-key
+llm-shield-proxy agent gemini
 ```
 
 If you signed in to Claude Code with a claude.ai account and have no API key, leave
 `ANTHROPIC_API_KEY` out. See [with a claude.ai login](#with-a-claudeai-login).
+Gemini CLI needs an API key. A Google login does not work: see [Gemini CLI](#gemini-cli).
 
 Anything after the agent's name goes to the agent unchanged, so
-`llm-shield-proxy agent claude -p "explain this repo"` and
-`llm-shield-proxy agent codex exec "fix the failing test"` work as they do without the proxy.
+`llm-shield-proxy agent claude -p "explain this repo"`,
+`llm-shield-proxy agent codex exec "fix the failing test"` and
+`llm-shield-proxy agent gemini -p "explain this repo"` work as they do without the proxy.
 Options for the command itself go before the agent's name.
 
-Each run starts its own proxy on a free port and stops it at the end. So `agent claude` and
-`agent codex` can run at the same time, and there is nothing to manage.
+Each run starts its own proxy on a free port and stops it at the end. So `agent claude`,
+`agent codex` and `agent gemini` can run at the same time, and there is nothing to manage.
 
 What it does on each run:
 
@@ -53,6 +58,7 @@ What it does on each run:
   requests cannot go to a cloud provider past the proxy. Codex gets a model provider of its own,
   given with `-c` on its command line (base URL, key variable and `wire_api = "responses"`), so
   your `~/.codex/config.toml` is not changed and a ChatGPT login is not used.
+  Gemini CLI gets `GOOGLE_GEMINI_BASE_URL` and `GEMINI_API_KEY` in its environment.
 - **Keeps the proxy's settings out of the agent's environment.** The proxy gets your whole
   environment. The agent gets it without the proxy's own settings: the provider keys
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `UPSTREAM_API_KEY` and the others),
@@ -76,7 +82,8 @@ What it does on each run:
   prompt cache. `--key-file` names another file.
 - **Sets the defaults this page recommends.** `SYNTAX_HASHES=keep` and `SCAN_CACHE_ENABLED=true`,
   with an `X-Session-ID` for the run sent by the agent (Claude Code through
-  `ANTHROPIC_CUSTOM_HEADERS`, Codex through the provider's `http_headers`). A value you set in the
+  `ANTHROPIC_CUSTOM_HEADERS`, Codex through the provider's `http_headers`, Gemini CLI through
+  `GEMINI_CLI_CUSTOM_HEADERS`). A value you set in the
   environment wins.
 - **Reads no settings file from your project.** The proxy runs in a private temporary folder, so
   a `.env`, `config.yaml` or `policies.yaml` in the folder the agent works on is not read. Other
@@ -99,7 +106,7 @@ update checks, telemetry and MCP servers, go where they always did.
 The command was run once by hand with Claude Code 2.1.348 (`claude -p`) and Codex CLI 0.178.0
 (`codex exec`) against a local stand-in provider. Each request reached the stand-in with an e-mail
 address and an AWS key replaced, and the agent showed the reply. In CI a small script takes the
-agent's place.
+agent's place. The real Gemini CLI runs with this command every week.
 
 ### With a claude.ai login
 
@@ -134,6 +141,34 @@ What changes for a run with a claude.ai login:
 
 Tested with Claude Code 2.1.322 (`claude -p`) and an invented login, against a stand-in for
 `api.anthropic.com`. It was not run against Anthropic with a real login.
+
+### Gemini CLI
+
+```bash
+export GEMINI_API_KEY=your-gemini-key
+llm-shield-proxy agent gemini -p "Repeat this address: sarah@example.com"
+```
+
+**This needs a Gemini API key. It does not work with "Login with Google" or Vertex AI.** Google's
+[terms notice](https://github.com/google-gemini/gemini-cli/blob/main/docs/resources/tos-privacy.md) for
+Gemini CLI does not allow other software to use the service behind that login. With no
+`GEMINI_API_KEY` and no `UPSTREAM_API_KEY`, the command says so and starts nothing.
+
+- **A saved Google login is not used for the run.** The command sets `GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key`,
+  which wins over the sign-in in your `~/.gemini/settings.json`. That file is not changed.
+- **A Google login cannot take a prompt past the proxy.** If a project's own `.gemini/settings.json` picks a
+  Google login or Vertex AI, or you pick one with `/auth`, the CLI's requests fail. The address in the error ends in
+  `.invalid`. Start the command again, and pick **Use Gemini API key** if the CLI asks.
+- **Cleared for the run:** `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_GCA`, `GOOGLE_GENAI_USE_VERTEXAI` and
+  `GEMINI_CLI_USE_COMPUTE_ADC`. Your own `GEMINI_CLI_CUSTOM_HEADERS` is replaced.
+- **Not through the proxy:** the CLI's usage statistics (`play.googleapis.com`), its update check, MCP
+  servers and pages it fetches itself.
+- **The CLI's Docker or Podman sandbox does not work with this command.** The proxy listens on `127.0.0.1`,
+  which a container cannot reach, so the requests fail.
+
+Tested with Gemini CLI 0.74.1 (`gemini -p`) and invented keys against a local stand-in for the Gemini API, under
+the `balanced`, `strict` and `permissive` profiles, with and without a saved Google login. The interactive screen was not tested,
+and it was not run against Google with a real key.
 
 ## Before you start
 
@@ -290,6 +325,7 @@ Claude Code in Cursor's terminal sends its requests from your machine, so the re
 | --- | --- | --- |
 | Claude Code | `ANTHROPIC_BASE_URL=http://127.0.0.1:8000` and `ANTHROPIC_AUTH_TOKEN=sk-my-agent-key` (sent as `Authorization: Bearer`) or `ANTHROPIC_API_KEY=sk-my-agent-key` (sent as `x-api-key`) | `POST /v1/messages?beta=true` (streamed), `POST /v1/messages/count_tokens`, `HEAD /api/hello`, and `GET /v1/models` when `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1` |
 | Codex CLI | In `~/.codex/config.toml`: `openai_base_url = "http://127.0.0.1:8000/v1"` with an API key, or a `[model_providers.<id>]` entry with `base_url`, `env_key` and `wire_api = "responses"` | `POST /v1/responses` (streamed) |
+| Gemini CLI | `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8000` and `GEMINI_API_KEY=sk-my-agent-key` (sent as `x-goog-api-key`), with **Use Gemini API key** as the sign-in. A saved Google login goes past the proxy, so `llm-shield-proxy agent gemini` is safer | `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`, `POST /v1beta/models/<model>:generateContent` |
 | Aider | `OPENAI_API_BASE=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY=sk-my-agent-key`, and the model name with the `openai/` prefix | `POST /v1/chat/completions` |
 | Continue | On the model in `config.yaml`: `provider: openai`, `apiBase: http://127.0.0.1:8000/v1`, `apiKey: sk-my-agent-key` | `POST /v1/chat/completions`, or `POST /v1/responses` for o-series and gpt-5 models unless `useResponsesApi: false` |
 | Cline | API Provider "OpenAI Compatible", Base URL `http://127.0.0.1:8000/v1`, API Key `sk-my-agent-key`, and a Model ID | `POST /v1/chat/completions` |
