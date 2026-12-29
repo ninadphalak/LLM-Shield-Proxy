@@ -225,6 +225,13 @@ jobs:
         run: |
           pytest -v tests/test_real_clients_follow_up_turns.py
 
+      - name: Run the refusals of uploads and websockets with the real SDKs
+        env:
+          SHIELD_REQUIRE_SDKS: "1"
+        run: |
+          pip install websockets
+          pytest -v tests/test_real_clients_first_day_refusals.py
+
       - name: Run the real SDKs of several providers through one proxy
         env:
           SHIELD_REQUIRE_SDKS: "1"
