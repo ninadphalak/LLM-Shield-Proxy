@@ -32,6 +32,9 @@ SENT = {
     "slash-inside": '{"password": "Tr0ub4dor' + BS + '/and-3"}',
     "slash-after-a-label": '{"n": "see password: Tr0ub4dor-and-3' + BS + '/line two"}',
     "private-key": json.dumps({"private_key": "\n".join(KEY_LINES)}),
+    # A value in quotes in a file that is no JSON.
+    "url-in-quotes": json.dumps({"c": 'URL="postgresql://app:\u00fcberGeheim-77x@localhost:5432/shop"\nPORT=3000\n'}),
+    "setting-in-quotes": json.dumps({"c": 'A=1\nDB_PASS="\u00fcberGeheim-77x"\nPORT=3000\n'}),
 }
 _sessions = itertools.count()
 pytestmark = pytest.mark.httpx_mock(can_send_already_matched_responses=True)
@@ -255,8 +258,8 @@ def test_every_place_is_right_or_as_it_was(httpx_mock, monkeypatch, name, place)
 
     assert {cut: sent for cut, (sent, _) in now.items()} == {cut: sent for cut, (sent, _) in before.items()}
     received = {cut: got for cut, (_, got) in now.items()}
-    if place in ("env-file-plain", "shell-file") and name in ("umlaut", "cyrillic", "chinese", "signs"):
-        # Such a file has no \\uXXXX escapes: it gets the characters themselves.
+    if place in ("env-file", "env-file-plain", "shell-file") and name in ("umlaut", "cyrillic", "chinese", "signs"):
+        # No reader of a .env file and no shell knows \\uXXXX, with quotes or without: the file gets the characters.
         assert set(received.values()) == {put("<>").replace("<>", WRITTEN[name])}
     elif place in AS_BEFORE:
         assert received == {cut: got for cut, (_, got) in before.items()}
@@ -350,6 +353,7 @@ def test_replicas_that_share_redis_know_how_a_value_was_written():
         ('{"a": "x' + BS * 2 + '", "b": "', False),  # the outer one ends in a backslash
         ("{\"a\": \"V='", True),
         ('{"a": "V=', True),
+        ('{"a": "V=' + BS + '"', True),
         ('{"old_string": "', True),
         ('{"new_str" : "', True),
         ('{"old_string": "x ', True),

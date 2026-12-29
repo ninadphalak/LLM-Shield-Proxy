@@ -175,13 +175,14 @@ class JsonPlace:
     inside a quotation of its own, as in the text of a JSON file that a tool call writes:
     {"content": "{\\"password\\": \\"<here>\\"}"}."""
 
-    __slots__ = ("_quoted", "_run", "_end", "_file_text")
+    __slots__ = ("_quoted", "_run", "_end", "_file_text", "_json_quote")
 
     def __init__(self) -> None:
         self._quoted: Optional[bool] = False  # None: not known until the next string starts or ends
         self._run = 0  # the backslashes at the end of what was read
         self._end = ""
         self._file_text = False  # in a string under one of FILE_TEXT_KEYS
+        self._json_quote = True  # the quotation opened where JSON puts a string
 
     def forget(self) -> None:
         """Text that was not read here came in between."""
@@ -199,25 +200,33 @@ class JsonPlace:
             if self._run % 2 == 0:
                 self._quoted = False  # the quote of a JSON string itself
                 at = found.start()
-                before = ((self._end if at < _PLACE_END else "") + text[max(0, at - _PLACE_END) : at]).rstrip()
+                before = self._before(text, at).rstrip()
                 self._file_text = before.endswith(":") and before[:-1].rstrip().endswith(FILE_TEXT_KEYS)
             elif self._run % 4 == 1 and self._quoted is not None:
                 self._quoted = not self._quoted
+                before = self._before(text, found.start()).rstrip("\\").rstrip()
+                while before.endswith(("\\n", "\\r", "\\t")):  # JSON written over several lines
+                    before = before[:-1].rstrip("\\").rstrip()
+                self._json_quote = before.endswith((":", ",", "[", "{", '"'))
             self._run = 0
         if end < len(text):
             self._run = 0
         self._end = (self._end + text[-_PLACE_END:])[-_PLACE_END:]
 
+    def _before(self, text: str, at: int) -> str:
+        """The characters before `at` in the piece `text`, and those before the piece where it is short."""
+        return (self._end if at < _PLACE_END else "") + text[max(0, at - _PLACE_END) : at]
+
     @property
     def is_quoted(self) -> bool:
         """Also after a sign that files of other kinds put before a value: KEY='<here>', KEY=<here>.
         And in a string that is the text of a file (FILE_TEXT_KEYS)."""
-        return self.is_in_a_quotation or self._end.endswith(("'", "`", "="))
+        return self._quoted is not False or self._file_text or self._end.endswith(("'", "`", "="))
 
     @property
     def is_in_a_quotation(self) -> bool:
-        """`is_quoted`, without those signs."""
-        return self._quoted is not False or self._file_text
+        """Whether that quotation is JSON inside the string, or not known: KEY="<here>" is not."""
+        return self._quoted is None or (self._quoted and self._json_quote) or self._file_text
 
     @property
     def is_file_text(self) -> bool:
