@@ -148,7 +148,7 @@ def test_the_json_text_a_model_repeats(httpx_mock, monkeypatch, mode, name, rout
 
 
 @both_routes
-@pytest.mark.parametrize("key", ["old_string", "old_str", "new_string", "new_str"])
+@pytest.mark.parametrize("key", ["old_string", "old_str", "old_text", "oldText", "new_string", "new_str", "new_text", "newText"])
 @pytest.mark.parametrize("name", ["umlaut", "slash-inside", "private-key"])
 def test_an_edit_of_a_json_file_names_the_text_of_the_file(httpx_mock, monkeypatch, name, key, route):
     """The tool looks for the string in the file, or writes it there: it needs the escapes of the file."""
@@ -195,6 +195,12 @@ AS_BEFORE = {
     "env-file-plain": (lambda one: _file(f"A=1\nV={one}\n"), True),
     "edit-from": (lambda one: '{"old_string": "' + one + '", "new_string": "x"}', True),
     "edit-to": (lambda one: '{"edits": [{"old_str": "x", "new_str" : "' + one + '"}]}', True),
+    "edit-text-from": (lambda one: '{"old_text": "' + one + '", "new_text": "x"}', True),
+    "edit-text-to": (lambda one: '{"old_text": "x", "new_text": "' + one + '"}', True),
+    "edits-from": (lambda one: '{"edits": [{"oldText": "' + one + '", "newText": "x"}]}', True),
+    "edits-to": (lambda one: '{"edits": [{"oldText": "x", "newText": "' + one + '"}]}', True),
+    "edit-from-the-middle": (lambda one: '{"old_string": "Bearer ' + one + ' now", "new_string": "x"}', True),
+    "edits-to-the-middle": (lambda one: '{"edits": [{"oldText": "x", "newText": "a, ' + one + ', b"}]}', True),
     "shell-file": (lambda one: _file(f"export V='{one}'\n"), True),
 }
 
@@ -343,7 +349,9 @@ def test_replicas_that_share_redis_know_how_a_value_was_written():
         ('{"a": "V=', True),
         ('{"old_string": "', True),
         ('{"new_str" : "', True),
-        ('{"old_string": "x ', False),
+        ('{"old_string": "x ', True),
+        ('{"oldText": "a ' + BS + '"b' + BS + '" ', True),
+        ('{"search": "', False),
         ('{"the_old_string": "', False),
         ('{"old_string": "x", "b": "', False),
     ],
