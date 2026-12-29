@@ -1,0 +1,133 @@
+provider: llm_shield_proxy
+label:
+  en_US: LLM-Shield-Proxy
+description:
+  en_US: Chat models behind your own LLM-Shield-Proxy, which replaces the personal data and secrets it detects and restores them in the reply.
+icon_small:
+  en_US: icon.svg
+icon_large:
+  en_US: icon.svg
+background: "#E8F7F3"
+help:
+  title:
+    en_US: Start an LLM-Shield-Proxy
+  url:
+    en_US: https://llmshieldproxy.com/docs/proxy
+supported_model_types:
+  - llm
+configurate_methods:
+  - customizable-model
+model_credential_schema:
+  model:
+    label:
+      en_US: Model Name
+    placeholder:
+      en_US: The provider's name for the model, for example gpt-4o-mini
+  credential_form_schemas:
+    - variable: proxy_url
+      label:
+        en_US: Proxy URL
+      type: text-input
+      required: true
+      placeholder:
+        en_US: http://<proxy-host>:8000
+      help:
+        en_US: Address of your LLM-Shield-Proxy, without /v1. When Dify runs in Docker, localhost is the container itself.
+    - variable: api_key
+      label:
+        en_US: Proxy Key
+      type: secret-input
+      required: false
+      placeholder:
+        en_US: A key from VALID_VIRTUAL_KEYS on the proxy
+      help:
+        en_US: Not the provider's key. The proxy holds that one. Leave empty only if your proxy accepts callers without a key.
+    - variable: provider_name
+      label:
+        en_US: Provider Name on the Proxy
+      type: text-input
+      required: false
+      placeholder:
+        en_US: Empty for the default, or a name such as ollama
+      help:
+        en_US: Only for a provider you named in EXTRA_PROVIDERS on the proxy.
+    - variable: masking_mode
+      label:
+        en_US: Stand-in Style
+      type: select
+      required: false
+      default: proxy_default
+      options:
+        - value: proxy_default
+          label:
+            en_US: As set on the proxy
+        - value: SYNTHETIC
+          label:
+            en_US: Made-up values that look real, restored in the reply
+        - value: STRUCTURAL_TAG
+          label:
+            en_US: Tags such as [EMAIL_1], restored in the reply
+        - value: SCRUB
+          label:
+            en_US: "[REDACTED], not restored"
+    - variable: context_size
+      label:
+        en_US: Model Context Size
+      type: text-input
+      required: true
+      default: "128000"
+    - variable: max_tokens_to_sample
+      label:
+        en_US: Upper Bound for Max Tokens
+      type: text-input
+      required: false
+      default: "4096"
+    - variable: function_calling_type
+      label:
+        en_US: Tool Calls
+      type: select
+      required: false
+      default: tool_call
+      options:
+        - value: tool_call
+          label:
+            en_US: Supported
+        - value: no_call
+          label:
+            en_US: Not Supported
+    - variable: vision_support
+      label:
+        en_US: Image Input
+      type: select
+      required: false
+      default: no_support
+      options:
+        - value: support
+          label:
+            en_US: Supported
+        - value: no_support
+          label:
+            en_US: Not Supported
+      help:
+        en_US: The proxy does not read text inside images.
+    - variable: token_param_name
+      label:
+        en_US: Token Limit Field
+      type: select
+      required: false
+      default: auto
+      options:
+        - value: auto
+          label:
+            en_US: Choose by model name
+        - value: max_tokens
+          label:
+            en_US: max_tokens
+        - value: max_completion_tokens
+          label:
+            en_US: max_completion_tokens
+extra:
+  python:
+    provider_source: provider/llm_shield_proxy.py
+    model_sources:
+      - models/llm/llm.py

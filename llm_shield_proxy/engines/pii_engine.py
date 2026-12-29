@@ -41,7 +41,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
-from llm_shield_proxy.engines.json_text import keep_json
+from llm_shield_proxy.engines.json_text import keep_escapes, keep_json
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
@@ -157,9 +157,11 @@ _ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 # Decoded text can hold the same characters without being JSON: "C:\temp\nancy@example.com",
 # "CORP\u1234@corp.example.com". So each pattern is also scanned in a form that matches only
 # where the pattern as it was would start on such an escape letter, and the match includes the
-# backslash (_on_an_escape). The value is then replaced whole, with the escape before it; in
-# JSON text the escape goes into the placeholder, which holds no backslash, so the JSON stays
-# valid and restoring the value puts the escape back.
+# backslash (_on_an_escape). The value is then replaced whole, with the escape before it. In a
+# request text that is a JSON object or array, an escape that spells white space or a control
+# character is not part of the value, and keep_escapes leaves it in place. Any other goes into the
+# placeholder, which holds no backslash, so the JSON stays valid and restoring the value puts the
+# escape back.
 # What follows the backslash of an escape. _WORD_CHAR_NOT_ENDING_AN_ESCAPE spells it out again,
 # one lookbehind per width (a lookbehind has a fixed width): change the two together.
 _ESCAPE_BODY = r"(?:[bfnrt]|u[0-9A-Fa-f]{4})"
@@ -4581,11 +4583,12 @@ class PIIEngine:
             spans = self._request_text_spans(working_text, active_profile, left)
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
+        spans = keep_escapes(working_text, spans)
         known = _known_values(vault) if metered else None
         if known is not None:
             for _start, _end, entity_type, matched_text in spans:
                 known.add(matched_text, entity_type)
-            spans = with_known(working_text, spans, known.find(working_text))
+            spans = keep_escapes(working_text, with_known(working_text, spans, known.find(working_text)))
         if sent_as_written is not None and left:
             sent_as_written.add(left, spans)
         spans = _spans_for_vault(spans, working_text, vault)
@@ -4627,7 +4630,7 @@ class PIIEngine:
             sent_as_written.discard(later.values)
         rebuilt: Dict[int, str] = {}
         for text in texts if later.values else ():
-            spans = with_known(text.working, text.spans, later.find(text.working))
+            spans = keep_escapes(text.working, with_known(text.working, text.spans, later.find(text.working)))
             if spans == text.spans:
                 continue
             minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}

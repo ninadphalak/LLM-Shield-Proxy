@@ -21,7 +21,7 @@ from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
-from llm_shield_proxy.engines.vault import Vault, open_json_escape_length, text_before_next
+from llm_shield_proxy.engines.vault import Vault, hold_with_whole_escape, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.observability.usage_meter import UsageMeter, usage_format
 from llm_shield_proxy.security.canary import (
@@ -977,7 +977,8 @@ class SSERehydrationBuffer:
                 if prefix.startswith(suffix) or half:
                     max_k = max(max_k, len(suffix))
 
-        return max_k
+        # The next step gets the held text only, so it must see the whole escape.
+        return hold_with_whole_escape(text, max_k) if self._one_step and max_k else max_k
 
     def process_delta_text(self, delta_text: str, is_final: bool = False) -> str:
         """Processes incoming delta text chunk and emits safe, rehydrated content."""
