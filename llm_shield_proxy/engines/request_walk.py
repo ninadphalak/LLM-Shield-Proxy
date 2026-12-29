@@ -38,6 +38,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Pattern, Tuple,
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.engines import document_scan
+from llm_shield_proxy.engines.header_scan import is_credential_header
 from llm_shield_proxy.engines.pii_engine import (
     _SCHEMA_NUMBER_KEYWORDS,
     _THOUGHT_SIGNATURE_KEYS,
@@ -149,14 +150,25 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
 # item_place). A step the table does not have leads to None, and nothing leads back from None:
 # a field of the same name in a message, a tool's input or metadata has no place.
 #
-# In a path `a.b` is the field `b` of the object `a`, `a[]` an item of the list `a`, and
-# `a[x]` an item whose own `type` is `x`. Kinds of place:
+# In a path `a.b` is the field `b` of the object `a`, `a[]` an item of the list `a`, `a[x]` an item whose
+# own `type` is `x` (it has the places of `a[]` too), `a(x)` the object `a` itself when its `type` is `x`, and
+# `a.*` any field of `a`. Kinds of place:
 # - NUMBER: a number directly here is left as sent (a setting, a token id).
 # - SCHEMA: a JSON schema. Numbers below a schema keyword (bounds, `default`, `enum`) are.
 # - TOOLS: a list of tool definitions. Every number is.
 # - ID: an id the provider issued and the client sends back. A string directly here is left as sent
 #   when only the detector for long random strings finds something in it (_is_provider_id).
+# - SEALED: a value the provider wrote, and checks byte for byte when it comes back: a signature, encrypted
+#   content, the key of a citation. Left as sent when it is encoded binary, as a `signature` is everywhere
+#   (is_binary), or when it passes as an ID. Any other string is text.
+# - CREDENTIAL: the token the client gives the provider for a remote MCP server. Never read, sent as written:
+#   the provider has to show that token to that server.
+# - HEADERS: the headers the provider sends to such a server. One whose name is that of a credential
+#   (header_scan.is_credential_header) is a CREDENTIAL. The others are text.
+# tests/test_every_sdk_id_field_has_a_place.py reads the fields of the installed SDKs and fails when
+# one that holds an id, a sealed value or such a token has no row here.
 NUMBER, SCHEMA, TOOLS, ID = "number", "schema", "tools", "id"
+SEALED, CREDENTIAL, HEADERS = "sealed", "credential", "headers"
 # A longer string at an ID place is no id. A gateway packs the model and the provider's id into one of a few hundred.
 _MAX_ID = 1024
 
@@ -164,18 +176,21 @@ _MAX_ID = 1024
 class Place:
     """One place of the table: its kind (None: on the way to one) and the places below it."""
 
-    __slots__ = ("kind", "fields", "items", "typed_items")
+    __slots__ = ("kind", "fields", "items", "typed_items", "typed")
 
     def __init__(self) -> None:
         self.kind: Optional[str] = None
         self.fields: Dict[str, Place] = {}
         self.items: Optional[Place] = None
         self.typed_items: Dict[str, Place] = {}
+        self.typed: Dict[str, Place] = {}
 
     def add(self, path: str, kind: str) -> None:
         place = self
-        for segment in re.findall(r"\[[^\]]*\]|[^.\[\]]+", path):
-            if segment == "[]":
+        for segment in re.findall(r"\[[^\]]*\]|\([^)]*\)|[^.\[\]()]+", path):
+            if segment.startswith("("):
+                place = place.typed.setdefault(segment[1:-1], Place())
+            elif segment == "[]":
                 place.items = place.items or Place()
                 place = place.items
             elif segment.startswith("["):
@@ -184,6 +199,23 @@ class Place:
                 place = place.fields.setdefault(segment, Place())
         place.kind = kind
 
+    def complete(self) -> None:
+        """Gives each item of a named type the places of any item of its list."""
+        for below in (*self.fields.values(), *self.typed_items.values(), *self.typed.values(), *filter(None, [self.items])):
+            below.complete()
+        for typed in self.typed_items.values():
+            if self.items is not None:
+                typed.take(self.items)
+
+    def take(self, other: "Place") -> None:
+        self.kind = self.kind or other.kind
+        for mine, others in ((self.fields, other.fields), (self.typed_items, other.typed_items), (self.typed, other.typed)):
+            for key, below in others.items():
+                mine.setdefault(key, Place()).take(below)
+        if other.items is not None:
+            self.items = self.items or Place()
+            self.items.take(other.items)
+
 
 Rows = Tuple[Tuple[str, Tuple[str, ...]], ...]
 
@@ -191,6 +223,11 @@ Rows = Tuple[Tuple[str, Tuple[str, ...]], ...]
 def _below(body: str, rows: Rows) -> Rows:
     """The rows of a body that is itself at the path `body`."""
     return tuple((kind, tuple(f"{body}.{path}" for path in paths)) for kind, paths in rows)
+
+
+def _each(bodies: Tuple[str, ...], rows: Rows) -> Rows:
+    """The rows of the same object at each of the paths `bodies`."""
+    return tuple(row for body in bodies for row in _below(body, rows))
 
 
 _TOKEN_IDS = tuple(f"{field}{items}" for field in ("prompt", "input") for items in ("", "[]", "[][]"))
@@ -204,8 +241,36 @@ _ANTHROPIC: Rows = (
     (NUMBER, ("max_tokens", "top_k", "thinking.budget_tokens")),
     (SCHEMA, ("output_config.format.schema", "output_format.schema")),
 )
+# A content block, and the blocks and results inside one.
+_ANTHROPIC_BLOCK: Rows = (
+    (ID, (
+        "id", "tool_use_id", "caller.tool_id", "file_id", "source.file_id", "citations[].file_id",
+        "tabs[].tab_id", "state_changes[].tab_id", "state_changes[].download_id",
+    )),
+    (SEALED, (
+        "signature", "encrypted_content", "encrypted_stdout", "citations[].encrypted_index",
+    )),
+)
+_ANTHROPIC_BLOCKS: Rows = _each(
+    (
+        "content[]", "content[].source.content[]", "content[].content", "content[].content[]",
+        "content[].content[].content[]", "content[].content[].source.content[]", "content[].content.content",
+        "content[].content.content[]", "content[].content.content.source.content[]",
+    ),
+    _ANTHROPIC_BLOCK,
+)
 # Of the Messages API itself: a request, and each one in a batch.
-_ANTHROPIC_IDS = (ID, ("container", "container.id"))
+_ANTHROPIC_IDS: Rows = (
+    (ID, (
+        "container", "container.id", "container.skills[].skill_id", "thread.previous_message_id",
+        "diagnostics.previous_message_id", "user_profile_id", "workspace_id",
+    )),
+    (SEALED, ("fallback_credit_token", "fallback_credit_token.token", "resumption.token")),
+    (CREDENTIAL, ("mcp_servers[].authorization_token",)),
+    (SEALED, ("messages[].content[redacted_thinking].data",)),
+    *_below("messages[]", _ANTHROPIC_BLOCKS),
+    *_below("system[]", _ANTHROPIC_BLOCK),
+)
 _GEMINI: Rows = tuple(
     (kind, tuple(f"{config}.{path}" for config in ("generationConfig", "generation_config") for path in paths))
     for kind, paths in (
@@ -225,10 +290,128 @@ _GEMINI_NESTED: Rows = (*_GEMINI, (SCHEMA, tuple(
         "response_json_schema",
     )
 )))
+_GEMINI_PART: Rows = (
+    (ID, tuple(
+        f"{part}.id"
+        for part in ("functionCall", "functionResponse", "toolCall", "toolResponse", "executableCode", "codeExecutionResult")
+    )),
+    (SEALED, ("thoughtSignature",)),
+)
+_VOICE = "voiceConfig.replicatedVoiceConfig.voiceConsentSignature.signature"
+_GEMINI_IDS: Rows = (
+    *_each(("contents[].parts[]", "systemInstruction.parts[]"), _GEMINI_PART),
+    (ID, ("cachedContent", "tools[].fileSearch.fileSearchStoreNames[]")),
+    (HEADERS, ("tools[].mcpServers[].streamableHttpTransport.headers",)),
+    (SEALED, tuple(
+        f"generationConfig.speechConfig.{voice}"
+        for voice in (_VOICE, f"multiSpeakerVoiceConfig.speakerVoiceConfigs[].{_VOICE}")
+    )),
+)
+
+
+def _in_snake_case_too(rows: Rows) -> Rows:
+    """Gemini takes both spellings of a name."""
+    snake = ((kind, tuple(re.sub("[A-Z]", lambda m: f"_{m[0].lower()}", path) for path in paths)) for kind, paths in rows)
+    return (*rows, *snake)
+
+
+# A tool of the Responses API, by its type: in the request's own list, or in a list or a change of the input.
+_RESPONSES_TOOLS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    (ID, "file_search", ("vector_store_ids[]",)),
+    (ID, "code_interpreter", ("container", "container.file_ids[]")),
+    (ID, "image_generation", ("input_image_mask.file_id",)),
+    (ID, "shell", ("environment.container_id", "environment.file_ids[]", "environment.skills[].skill_id")),
+    (ID, "mcp", ("tunnel_id",)),
+    (CREDENTIAL, "mcp", ("authorization",)),
+    (HEADERS, "mcp", ("headers",)),
+)
+
+
+def _tools_at(*lists: str) -> Rows:
+    return tuple(
+        (kind, tuple(f"{tools}[{name}].{path}" for path in paths))
+        for tools in lists for kind, name, paths in _RESPONSES_TOOLS
+    )
+
+
+# One item of a conversation: `input` of a request, `items` of a stored conversation.
+_CITED = ("annotations[].file_id", "annotations[].container_id")
+_RESPONSES_ITEM: Rows = (
+    (ID, (
+        "id", "call_id", "caller.caller_id", "container_id", "approval_request_id", "video_id", "fingerprint",
+        "environment.container_id", "pending_safety_checks[].id", "acknowledged_safety_checks[].id", "output.file_id",
+        "results[].file_id",
+        *(f"{parts}[].{path}" for parts in ("content", "output") for path in ("file_id", "video_id", *_CITED)),
+    )),
+    (SEALED, ("encrypted_content", "content[].encrypted_content", "output[].encrypted_content")),
+)
+
+
+def _items_at(items: str) -> Rows:
+    changed = tuple(f"{items}[configuration_update].tools.{change}[].definition" for change in ("add", "replace"))
+    return (  # a changed tool is one object, `definition`, which says its type itself
+        *_below(f"{items}[]", _RESPONSES_ITEM),
+        *_tools_at(f"{items}[additional_tools].tools", f"{items}[tool_search_output].tools"),
+        *((kind, tuple(f"{tool}({name}).{path}" for path in paths)) for tool in changed for kind, name, paths in _RESPONSES_TOOLS),
+    )
+
+
+# The stored files of an assistant or a thread, and a message of a thread.
+_TOOL_RESOURCES = tuple(
+    f"tool_resources.{path}"
+    for path in ("code_interpreter.file_ids[]", "file_search.vector_store_ids[]", "file_search.vector_stores[].file_ids[]")
+)
+_THREAD_MESSAGE = ("attachments[].file_id", "content[].image_file.file_id")
+_THREAD = (*_TOOL_RESOURCES, *(f"messages[].{path}" for path in _THREAD_MESSAGE))
+_REALTIME: Rows = (
+    (ID, ("audio.output.voice.id", "tracing.group_id", "prompt.id", "prompt.variables.*.file_id")),
+    *_tools_at("tools"),
+)
+# Google's Interactions API.
+_SOURCES = ("annotations[].media_id", "annotations[].place_id", "annotations[].review_snippets[].review_id")
+_INTERACTION_TOOLS: Rows = (
+    (ID, ("file_search_store_names[]", "rag_store_config.rag_resources[].rag_file_ids[]")), (HEADERS, ("headers",)),
+)
+_INTERACTION: Rows = (
+    (ID, (
+        "previous_interaction_id", "cached_content", "environment", "environment.environment_id",
+        "agent_config.session_id", "agent_config.find_request.finding_id", "agent_config.fix_request.finding_id",
+        "input[google_maps_result].result[].places[].place_id",
+        "input[google_maps_result].result[].places[].review_snippets[].review_id",
+        *(f"input{part}.{path}" for part in ("", "[]", "[].content[]", "[].summary[]", "[].result[]") for path in _SOURCES),
+        "input[].id", "input[].call_id",
+    )),
+    (SEALED, ("continuation_token", "input[google_maps_result].result[].widget_context_token")),
+    *_each(("tools[]", "input[].added_tools[]", "input[].removed_tools[]"), _INTERACTION_TOOLS),
+)
+# Requests about stored objects: the route (a pattern) and the ids in its body. The rest of such a body has no
+# place of its own.
+_ID_ROUTES: Dict[str, Tuple[str, ...]] = {
+    "vector_stores": ("file_ids[]",),
+    "vector_stores/[^/]+/files": ("file_id",),
+    "vector_stores/[^/]+/file_batches": ("file_ids[]", "files[].file_id"),
+    "batches": ("input_file_id",),
+    "fine_tuning/jobs": ("training_file", "validation_file"),
+    "fine_tuning/checkpoints/[^/]+/permissions": ("project_ids[]",),
+    "uploads/[^/]+/complete": ("part_ids[]",),
+    "containers": ("file_ids[]", "skills[].skill_id"),
+    "audio/speech": ("voice.id",),
+    "chatkit/sessions": ("workflow.id",),
+    "assistants(?:/[^/]+)?": _TOOL_RESOURCES,
+    "threads(?:/(?!runs$)[^/]+)?": _THREAD,
+    "threads/[^/]+/messages": _THREAD_MESSAGE,
+    "threads/runs": ("assistant_id", *_TOOL_RESOURCES, *(f"thread.{path}" for path in _THREAD)),
+    "threads/[^/]+/runs": ("assistant_id", *(f"additional_messages[].{path}" for path in _THREAD_MESSAGE)),
+    "threads/[^/]+/runs/[^/]+/submit_tool_outputs": ("tool_outputs[].tool_call_id",),
+    "[^/]+:importFile": ("fileName", "file_name"),
+    "tunedModels": ("preTunedModel.checkpointId",),
+}
 _CONVERSE_TOOLS = "toolConfig.tools[].toolSpec.inputSchema.json"
 
 FORMAT_PLACES: Dict[str, Rows] = {
-    "openai chat": ((NUMBER, _CHAT_SETTINGS), (TOOLS, ("tools", "functions")), (SCHEMA, _OPENAI_SCHEMAS)),
+    "openai chat": (
+        (NUMBER, _CHAT_SETTINGS), (TOOLS, ("tools", "functions")), (SCHEMA, _OPENAI_SCHEMAS), (ID, ("audio.voice.id",)),
+    ),
     "openai completions": ((NUMBER, (*_CHAT_SETTINGS, *_TOKEN_IDS[:3])), (SCHEMA, _OPENAI_SCHEMAS)),
     # Input items that list tools: functions, MCP tools, and functions in a namespace.
     "openai responses": (
@@ -240,24 +423,52 @@ FORMAT_PLACES: Dict[str, Rows] = {
             "input[additional_tools].tools[].parameters", "input[additional_tools].tools[].tools[].parameters",
         )),
         (ID, (
-            "previous_response_id", "conversation", "conversation.id", "tools[file_search].vector_store_ids[]",
-            "tools[code_interpreter].container", "tools[code_interpreter].container.file_ids[]",
+            "previous_response_id", "conversation", "conversation.id", "background_options.continuation_id",
+            "prompt_cache_options.comparison_response_id",
         )),
+        *_tools_at("tools"),
+        *_items_at("input"),
     ),
+    "openai conversations": _items_at("items"),
+    "openai realtime": (*_REALTIME, *_below("session", _REALTIME)),
     "openai embeddings": ((NUMBER, ("dimensions", *_TOKEN_IDS[3:])),),
     "llama.cpp completion": ((NUMBER, ("seed", "top_k", *_TOKEN_IDS[:3])), (SCHEMA, ("json_schema",))),
-    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",)), _ANTHROPIC_IDS),
-    "anthropic batch": _below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)), _ANTHROPIC_IDS)),
-    "gemini": (*_GEMINI, (TOOLS, ("tools",)), *_below("generateContentRequest", _GEMINI_NESTED)),
+    "anthropic": (*_ANTHROPIC, (TOOLS, ("tools",)), *_ANTHROPIC_IDS),
+    "anthropic batch": (
+        *_below("requests[].params", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)), *_ANTHROPIC_IDS)),
+        (ID, ("requests[].custom_id",)),
+    ),
+    "gemini": (
+        *_GEMINI, (TOOLS, ("tools",)), *_below("generateContentRequest", _GEMINI_NESTED),
+        *_in_snake_case_too((*_GEMINI_IDS, *_below("generateContentRequest", _GEMINI_IDS))),
+    ),
     "gemini batch": (
         *_below("batch.input_config.requests.requests[].request", _GEMINI_NESTED),
         *_below("batch.inputConfig.requests.requests[].request", _GEMINI_NESTED),
+        # google-genai writes some fields of the request beside it.
+        *_in_snake_case_too((
+            (ID, ("batch.inputConfig.fileName",)),
+            *_each(("batch.inputConfig.requests.requests[].request", "batch.inputConfig.requests.requests[]"), _GEMINI_IDS),
+        )),
     ),
+    "gemini cached content": _in_snake_case_too(_GEMINI_IDS),
+    "gemini embeddings": _in_snake_case_too((
+        *_each(
+            tuple(f"{body}content.parts[]" for body in ("", "requests[].", "batch.inputConfig.requests.requests[].request.")),
+            _GEMINI_PART,
+        ),
+        (ID, ("batch.inputConfig.fileName",)),
+    )),
+    "gemini interactions": _INTERACTION,
     # The fields of the model's own API go in `additionalModelRequestFields`.
     "bedrock converse": (
         *_below("additionalModelRequestFields", (*_ANTHROPIC, (SCHEMA, ("tools[].input_schema",)))),
         (NUMBER, ("additionalModelRequestFields.seed", "additionalModelRequestFields.reasoning_config.budget_tokens")),
         (SCHEMA, (_CONVERSE_TOOLS,)),
+        (ID, ("messages[].content[].toolUse.toolUseId", "messages[].content[].toolResult.toolUseId")),
+        (SEALED, tuple(
+            f"messages[].content[].reasoningContent.{path}" for path in ("reasoningText.signature", "redactedContent")
+        )),
     ),
     "amazon": ((NUMBER, ("imageGenerationConfig.seed",)), (SCHEMA, (_CONVERSE_TOOLS,))),
     "cohere": (
@@ -267,6 +478,7 @@ FORMAT_PLACES: Dict[str, Rows] = {
     ),
     "ollama": ((NUMBER, ("options.seed", "options.top_k")), (TOOLS, ("tools",)), (SCHEMA, ("format",))),
     "tgi, vertex predict": ((NUMBER, ("parameters.seed", "parameters.top_k")), (SCHEMA, ("parameters.grammar.value",))),
+    **{f"ids of {route}": ((ID, paths),) for route, paths in _ID_ROUTES.items()},
 }
 
 # The route of each format, by the end of the path the client called: a base URL may put a prefix before
@@ -290,6 +502,12 @@ _ROUTES: Tuple[Tuple[Pattern[str], str], ...] = tuple(
         (r"model/(?:[^/]+/)?(?:[^/]*\.)?amazon\.[^/]*/invoke(?:-with-response-stream)?", "amazon"),
         ("v[12]/chat", "cohere"),
         ("generate|generate_stream|[^/]+:predict", "tgi, vertex predict"),
+        ("conversations(?:/[^/]+/items)?", "openai conversations"),
+        ("realtime/(?:sessions|client_secrets|calls/[^/]+/accept)", "openai realtime"),
+        ("cachedContents", "gemini cached content"),
+        ("[^/]+:(?:embedContent|batchEmbedContents|asyncBatchEmbedContent)", "gemini embeddings"),
+        ("interactions", "gemini interactions"),
+        *((route, f"ids of {route}") for route in _ID_ROUTES),
     )
 )
 
@@ -307,6 +525,7 @@ def _places(*rows: Tuple[str, str]) -> Place:
     root = Place()
     for kind, path in rows:
         root.add(path, kind)
+    root.complete()
     return root
 
 
@@ -332,7 +551,7 @@ def field_place(place: Optional[Place], key: Any) -> Optional[Place]:
     """The place of the field `key` of an object at `place`. A schema is one down to its leaves."""
     if place is None or place.kind == SCHEMA:
         return place
-    return place.fields.get(key)
+    return place.fields.get(key) or place.fields.get("*")
 
 
 def item_place(place: Optional[Place], item: Any) -> Optional[Place]:
@@ -341,6 +560,15 @@ def item_place(place: Optional[Place], item: Any) -> Optional[Place]:
         return place
     kind = item.get("type") if place.typed_items and isinstance(item, dict) else None
     return (place.typed_items.get(kind) if isinstance(kind, str) else None) or place.items
+
+
+def _list_of(place: Optional[Place]) -> Optional[Place]:
+    """The place of a list whose one item is at `place`."""
+    if place is None:
+        return None
+    holder = Place()
+    holder.items = place
+    return holder
 
 
 def leaves_numbers(place: Optional[Place], key: Any, value: Any) -> bool:
@@ -1452,7 +1680,7 @@ class RequestWalk:
                 for name, element in value.items()
             }
         if isinstance(step, NestedBlocks):
-            return self._nested_blocks(step, value, vault, profile, restorable)
+            return self._nested_blocks(step, value, vault, profile, restorable, place)
         if isinstance(step, Media):
             return self.engine._redact_media(step.key, value, vault, profile, restorable)
         raise TypeError(f"not a step: {type(step).__name__}")
@@ -1522,6 +1750,7 @@ class RequestWalk:
         vault: Vault,
         profile: Optional[CompiledProfile],
         restorable: bool,
+        place: Optional[Place] = None,
     ) -> Any:
         """A tool_result's own content: a string, or blocks walked breadth first.
 
@@ -1532,15 +1761,15 @@ class RequestWalk:
             return self._text(TEXT, content, vault, profile, restorable, "")
         if isinstance(content, dict):
             # One block where a list was expected: walked as a one-block list.
-            return self._nested_blocks(step, [content], vault, profile, restorable)[0]
+            return self._nested_blocks(step, [content], vault, profile, restorable, _list_of(place))[0]
         start, path = step.restart, step.path
         if not isinstance(content, list):
             return self._value(content, vault, profile, start, 20, path, restorable)
         root: List[Any] = [block.copy() if isinstance(block, dict) else block for block in content]
-        pending: List[Tuple[List[Any], int]] = [(root, 0)]
+        pending: List[Tuple[List[Any], int, Optional[Place]]] = [(root, 0, place)]
         cursor = 0
         while cursor < len(pending):
-            blocks, level = pending[cursor]
+            blocks, level, blocks_place = pending[cursor]
             cursor += 1
             for position, block in enumerate(blocks):
                 if not isinstance(block, dict):
@@ -1556,7 +1785,9 @@ class RequestWalk:
                 # Read first: a number there is replaced by the walk of the block's fields, and a
                 # stand-in must not be scanned again.
                 nested = block.get(step.nested)
-                self._fill(block, shape, vault, profile, start, 20, path, restorable, "")
+                block_place = item_place(blocks_place, block)
+                below = field_place(block_place, step.nested)
+                self._fill(block, shape, vault, profile, start, 20, path, restorable, "", block_place)
                 if isinstance(nested, dict):
                     # One block where a list was expected. Walked through a one-element holder
                     # so the object keeps its shape; the walk edits it in place.
@@ -1564,7 +1795,7 @@ class RequestWalk:
                         raise ValueError(NESTING_ERROR)
                     single = nested.copy()
                     block[step.nested] = single
-                    pending.append(([single], level + 1))
+                    pending.append(([single], level + 1, _list_of(below)))
                 elif isinstance(nested, str):
                     block[step.nested] = self._text(TEXT, nested, vault, profile, restorable, "")
                 elif isinstance(nested, list) and nested:
@@ -1572,7 +1803,7 @@ class RequestWalk:
                         raise ValueError(NESTING_ERROR)
                     copied = [item.copy() if isinstance(item, dict) else item for item in nested]
                     block[step.nested] = copied
-                    pending.append((copied, level + 1))
+                    pending.append((copied, level + 1, below))
         return root
 
     # -- the generic rules ----------------------------------------------------------------
@@ -1741,7 +1972,11 @@ class RequestWalk:
         engine = self.engine
 
         if isinstance(node, str):
-            if place is not None and place.kind == ID and self._is_provider_id(node, vault, profile):
+            if place is not None and (
+                place.kind == CREDENTIAL
+                or (place.kind == SEALED and is_binary(node))
+                or (place.kind in (ID, SEALED) and self._is_provider_id(node, vault, profile))
+            ):
                 return node
             if _is_base64_data_uri(node):
                 return engine._redact_data_uri(
@@ -1759,11 +1994,15 @@ class RequestWalk:
         if isinstance(node, dict):
             if conversations and _holds_conversation(node):
                 return self._request(node, vault, profile, depth, max_depth, place)
+            if place is not None and place.typed and isinstance(node.get("type"), str):
+                place = place.typed.get(node["type"], place)
             redacted: Dict[str, Any] = {}
             file_key = None if file_text is None else "data" if label in INLINE_MEDIA_KEYS else "file_data"
             for key, value in node.items():
                 structural = not keys_are_names and _skips_whole_value(key, value, protected)
-                if not keys_are_names and key in NAMED_NUMBER_KEYS and _is_number(value):
+                if place is not None and place.kind == HEADERS and isinstance(value, str) and is_credential_header(key):
+                    new_value = value
+                elif not keys_are_names and key in NAMED_NUMBER_KEYS and _is_number(value):
                     listed = key in protected and key in _explicit_keys()
                     new_value = (
                         value if listed or not scan_numbers or leaves_numbers(place, key, value)
