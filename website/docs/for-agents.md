@@ -94,7 +94,8 @@ their use.
 ## Check that it works
 
 Before pointing an application at the proxy, run the self-check. It plays the model provider
-itself, so it needs no API key and calls no real model:
+itself, so it needs no API key and calls no real model.
+Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
 
 ```bash
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \

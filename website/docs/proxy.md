@@ -316,6 +316,8 @@ pii-leak-benchmark 0.8.0 or newer.
 
 ### With pip
 
+Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
+
 ```bash
 pip install llm-shield-proxy
 

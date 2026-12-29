@@ -39,7 +39,7 @@ docker exec shield-trial pii-leak-benchmark selfcheck --wait 60 \
 docker rm -f shield-trial
 ```
 
-With pip:
+With pip. Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
 
 ```bash
 UPSTREAM_BASE_URL=http://127.0.0.1:8765 UPSTREAM_API_KEY=unused VALID_VIRTUAL_KEYS=sk-demo \

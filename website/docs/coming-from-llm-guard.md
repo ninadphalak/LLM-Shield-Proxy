@@ -64,7 +64,7 @@ because they look like another type. Add a custom pattern for the ones you need.
 ## Try it without a provider key
 
 This starts the proxy and sends it test values. `CLEAN` means that none of them reached the
-stand-in provider.
+stand-in provider. Run it in a new empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
 
 ```bash
 pip install llm-shield-proxy

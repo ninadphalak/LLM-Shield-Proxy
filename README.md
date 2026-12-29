@@ -149,7 +149,8 @@ docker exec shield pii-leak-benchmark selfcheck --wait 60 \
 ```
 
 It should print `CLEAN`. Remove the container with `docker rm -f shield`. The same check with pip
-(Python 3.11 or later):
+(Python 3.11 or later). Run it in a new
+empty folder outside your project: the trial proxy reads a `.env` in its folder or above it.
 
 ```bash
 pip install llm-shield-proxy
