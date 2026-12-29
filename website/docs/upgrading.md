@@ -120,10 +120,12 @@ Full notes: [1.15.0](releases/1.15.0.md#upgrade).
 
 ## 1.16.0
 
-1.16.0 is not released yet. Before you upgrade to it:
-
 - **Check your provider keys.** If `UPSTREAM_BASE_URL` is not set and the proxy has `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, the path of each request now decides its provider. Set `UPSTREAM_BASE_URL` to send every request to one address.
 - **Check the TLS settings.** Give `TLS_CERT_FILE` and `TLS_KEY_FILE` together, or unset both and `CLIENT_CA_FILE` to serve plain HTTP. With only part of them, the proxy will not start. This holds for a Helm release and for the `--tls-cert-file`, `--tls-key-file` and `--client-ca-file` options too.
 - **Check your `.env` file before you use `SHIELD_PROFILE=strict`.** Remove an `UNMAPPED_BLOB_POLICY=warn` line copied from an older `.env.example`. It switches off half of `strict`.
+- **Follow-up turns in the Responses API keep their values.** For a request without `X-Session-ID`, they are kept for 8 hours after their last use. With more than one process, set `REDIS_URL`. A follow-up turn whose earlier values are gone is refused with HTTP 400; `EXPIRED_TURN_POLICY=answer` answers it. `KEEP_VALUES_FOR_NEXT_TURN=false` turns all of this off.
+- **Check your monitoring.** `GET /readyz` shows `"redis": "disabled"` when `REDIS_URL` is not set, where it showed `"ok"`. A missing provider key is HTTP 400, not 500. Token totals can rise, because more replies are counted.
+- **If you scan replies** (`ENABLE_RESPONSE_PII_REDACTION=true`), a reply whose scan fails is stopped under `SHIELD_FAILURE_MODE=FAIL_CLOSED`, the default.
+- The release page lists the smaller changes. From 1.15.x nothing else is needed.
 
 Full notes: [1.16.0](releases/1.16.0.md#upgrade).

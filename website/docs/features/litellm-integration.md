@@ -61,7 +61,8 @@ is acceptable while the Shield listens on `127.0.0.1` only, as it does above. Re
 before anything else can reach the port. The Shield needs no provider key on this route:
 LiteLLM makes the model call. A Shield that serves only this route prints `Forwarding to:
 https://api.openai.com` and `Provider key set: no` in its start-up summary. Both are expected
-here. Since 1.11.0 the second line reads `Provider key set: no (/v1/guard/* needs none)`, and
+here. If the Shield's environment also holds `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, the summary
+names the providers by route instead, and the guard calls work the same. Since 1.11.0 the second line reads `Provider key set: no (/v1/guard/* needs none)`, and
 a missing `ext_proc` library is no warning, unless the folder `/var/run/llm-shield` exists. Older
 versions always print a warning. That is expected too.
 
@@ -181,7 +182,7 @@ shows `rehydrate/stream` lines in place of `rehydrate`. Anything else:
 Only the first row means data is reaching the provider. In the others the request is
 redacted or blocked, or the reply is not fully restored.
 
-Tested with LiteLLM 1.115.0 on 2026-12-23: a running LiteLLM proxy with this configuration,
+Tested with LiteLLM 1.115.1 on 2026-12-29: a running LiteLLM proxy with this configuration,
 streamed and not streamed. The `litellm-contract` workflow repeats it every week.
 
 Did this work first time? If not,

@@ -81,7 +81,7 @@ The log has a start-up summary. Check these lines:
 
 - `Forwarding to:` is the provider the person chose.
 - `Client keys accepted:` is 1 or more.
-- `Provider key set:` is `yes`. With the LiteLLM guardrail it is `no`, and that is right.
+- `Provider key set:` is `yes`. With the LiteLLM guardrail and no provider key on the proxy it is `no`, and that is right.
 - `Profile:` names the profile the person chose. If the line is not there, the version is older than
   1.16.0 and no profile is active. If replies are to be scanned, the line also holds
   `ENABLE_RESPONSE_PII_REDACTION=true`. An older version prints nothing about it. There, check that the setting
