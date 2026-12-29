@@ -1,0 +1,14 @@
+.section {
+  margin-top: 2.5rem;
+}
+
+.note {
+  max-width: 36rem;
+  margin: 0.75rem 0 0;
+  color: var(--ifm-color-emphasis-800);
+  font-size: 0.9rem;
+}
+
+.frame {
+  margin-top: 1rem;
+}
