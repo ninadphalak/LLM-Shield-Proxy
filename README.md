@@ -252,9 +252,9 @@ internal model gateway instead of a public provider. More detail:
 
 ## Benchmarks
 
-**Added time.** This repository does not publish a timing figure yet.
-[LIMITATIONS.md](LIMITATIONS.md#performance-and-availability-are-environment-specific) says what a
-published figure needs. To measure on your own hardware, run
+**Added time.**
+[LIMITATIONS.md](LIMITATIONS.md#performance-and-availability-are-environment-specific) lists the
+published timing figures and what each one measures. To measure on your own hardware, run
 [`benchmarks/added_latency_quick.py`](benchmarks/added_latency_quick.py). It needs no model account.
 It sends non-streaming chat requests straight to a local stub provider, then the same requests
 through the proxy (one worker, name detection off), and prints p50, p95 and p99 for both and the

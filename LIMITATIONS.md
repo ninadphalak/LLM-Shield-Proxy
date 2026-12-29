@@ -783,8 +783,19 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 - Published microbenchmarks exclude components stated in their report, commonly ASGI, HTTP/TLS,
   networks, provider/model time, concurrency, and durable audit I/O.
-- **No timing figure, speed multiplier, or latency comparison against another gateway is
-  published anywhere in this repository.** An earlier internal diagnostic produced some; its
+- **The published timing figures are local measurements, each on one machine.** They are:
+  - the [median time per text](website/docs/features/detection-scorecard.md#totals) of the detector,
+    next to Presidio and LLM Guard: 0.128 ms with default settings, 6.141 ms with the name model on
+  - the [time added per turn](website/docs/coding-agents.md#added-time) in a long coding-agent
+    session: 113 ms for a 208 KiB request, 23 ms with the scan cache on
+  - the [request rate and median time](website/docs/features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md#several-workers)
+    with the name model on and a stub provider
+  - the [in-process stream operations](website/docs/conformance/results.md) of the conformance run,
+    in microseconds
+
+  None of them includes a real network or the provider's own time.
+- **No speed multiplier or latency comparison against another gateway is published anywhere in
+  this repository.** An earlier internal diagnostic produced some; its
   runner and raw samples were not retained and an independent re-measurement of one component
   found a materially different magnitude, so the numbers were withdrawn rather than caveated. A
   performance claim here requires a versioned runner committed to the repository, run end to end
