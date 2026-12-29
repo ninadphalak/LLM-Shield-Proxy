@@ -46,6 +46,13 @@ REPLY_SCAN_FAILED = (
     "The reply was stopped by LLM-Shield-Proxy because it could not be scanned.",
     "reply_scan_failed",
 )
+# The same for a reply labelled JSON whose bytes are not text, with reply scanning on.
+REPLY_JSON_NOT_TEXT = (
+    "shield_reply_stopped",
+    "The provider's reply was labelled JSON and was not valid text, so LLM-Shield-Proxy could not scan it. "
+    "Nothing of it was passed on.",
+    "reply_json_not_text",
+)
 STREAM_DEADLINE = (
     "The stream was stopped after STREAM_MAX_DURATION_SECONDS ({limit:g} s). Raise "
     "STREAM_MAX_DURATION_SECONDS for longer streams."

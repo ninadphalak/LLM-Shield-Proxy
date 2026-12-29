@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 import json
 import re
 from typing import Any, Callable, Dict, Iterator, Tuple
@@ -24,6 +25,7 @@ from llm_shield_proxy.engines import request_scan, request_walk
 from llm_shield_proxy.engines.pii_engine import NO_NUMBER_SCAN_KEYS, pii_engine
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
 from llm_shield_proxy.engines.vault import Vault
+from tests.test_every_sdk_id_field_has_a_place import ID_NAME
 
 OPENAI = "https://api.openai.com"
 CARD = 4111111111111111
@@ -391,6 +393,8 @@ def _trusted(place: Any, path: str = "") -> Iterator[Tuple[str, str]]:
         yield from _trusted(place.items, f"{path}[]")
     for kind, below in place.typed_items.items():
         yield from _trusted(below, f"{path}[{kind}]")
+    for kind, below in place.typed.items():
+        yield from _trusted(below, f"{path}({kind})")
 
 
 def _at(path: str, value: Any) -> Any:
@@ -424,10 +428,62 @@ def _walked(body: Any, request_format: Any) -> Any:
     )
 
 
+# Every place of these kinds has the name of an id (_names_an_id). The places of every format: test_ids_the_client_sends_back.py, test_every_sdk_id_field_has_a_place.py.
+IDS = {"id", "sealed"}
+_MCP = [("credential", "[mcp].authorization"), ("headers", "[mcp].headers")]
+_LISTS = [f"[{item}].tools" for item in ("additional_tools", "tool_search_output")]
+_CHANGES = [f"[configuration_update].tools.{change}[].definition(mcp)" for change in ("add", "replace")]
+_IN_ITEMS = [
+    *((kind, f"{tools}{path}") for tools in _LISTS for kind, path in _MCP),
+    *((kind, f"{tool}{path[5:]}") for tool in _CHANGES for kind, path in _MCP),
+]
+_SERVER_HEADERS = [
+    f"tools[].{path}.headers" for path in ("mcpServers[].streamableHttpTransport", "mcp_servers[].streamable_http_transport")
+]
+# What goes to the provider without any scan: the token and the headers of a remote MCP server.
+UNREAD_PLACES = {
+    "openai responses": [*((kind, f"tools{path}") for kind, path in _MCP), *((kind, f"input{path}") for kind, path in _IN_ITEMS)],
+    "openai conversations": [(kind, f"items{path}") for kind, path in _IN_ITEMS],
+    "openai realtime": [(kind, f"{at}tools{path}") for at in ("", "session.") for kind, path in _MCP],
+    "anthropic": [("credential", "mcp_servers[].authorization_token")],
+    "anthropic batch": [("credential", "requests[].params.mcp_servers[].authorization_token")],
+    "gemini": [
+        ("headers", f"{at}{path}")
+        for request, path in zip(("generateContentRequest.", "generate_content_request."), _SERVER_HEADERS) for at in ("", request)
+    ],
+    "gemini cached content": [("headers", path) for path in _SERVER_HEADERS],
+    "gemini batch": [
+        ("headers", f"batch.{config}.requests.requests[].{at}{path}")
+        for config, path in zip(("inputConfig", "input_config"), _SERVER_HEADERS) for at in ("", "request.")
+    ],
+    "gemini interactions": [("headers", f"{tools}[].headers") for tools in ("tools", "input[].added_tools", "input[].removed_tools")],
+}
+for _name in [name for name in UNREAD_PLACES if name.startswith("openai")]:
+    UNREAD_PLACES[_name] = [*UNREAD_PLACES[_name], *_in("extra_body", UNREAD_PLACES[_name])]
+
+
+def _for_any_item(path: str) -> Iterator[str]:
+    """`path`, and `path` with `[]` in the place of each `[type]`: an item of a named type has the places of any item."""
+    *parts, last = re.split(r"(?<=\])", path)
+    for steps in itertools.product(*(dict.fromkeys((part, re.sub(r"\[\w+\]$", "[]", part))) for part in parts)):
+        yield "".join(steps) + last
+
+
+def _names_an_id(path: str) -> bool:
+    """The last name of `path` is one that an id or a sealed value of a provider has."""
+    name = re.sub(r"\[\w*\]$", "", path).split(".")[-1]
+    return bool(
+        ID_NAME.search(re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower())
+        or name in ("fileName", "file_name", "redactedContent") or path.endswith("[redacted_thinking].data")
+    )
+
+
 def test_the_walk_trusts_the_places_written_here_and_no_other():
-    assert {name: sorted(_trusted(body)) for name, body in request_walk.BODIES.items()} == {
-        name: sorted(rows) for name, rows in TRUSTED_PLACES.items()
-    }
+    for name, body in request_walk.BODIES.items():
+        found, rows = set(_trusted(body)), {*TRUSTED_PLACES.get(name, []), *UNREAD_PLACES.get(name, [])}
+        assert rows <= found, name
+        others = {(kind, path) for kind, path in found - rows if kind not in IDS or not _names_an_id(path)}
+        assert [row for row in others if rows.isdisjoint((row[0], path) for path in _for_any_item(row[1]))] == [], name
     assert {
         (method, *found) for method, place in request_walk.RPC_PLACES.items() for found in _trusted(place)
     } == TRUSTED_RPC_PLACES
@@ -452,7 +508,7 @@ def test_a_place_of_another_format_is_data(vk, request_format):
 def test_a_route_of_no_known_format_has_no_trusted_place(httpx_mock, vk, monkeypatch):
     for _, kind, path in PLACES:
         assert _paths(_walked(_at(path, LEFT_AS_SENT[kind]), None)) == [], path
-    for route in ("/v1/some/resource", "/v1/threads/t/messages", "/model/meta.llama3-v1:0/invoke"):
+    for route in ("/v1/some/resource", "/v1/moderations", "/model/meta.llama3-v1:0/invoke"):
         monkeypatch.setitem(ROUTES, "unknown", route)
         for _, body in ORDINARY.values():
             assert _paths(json.loads(_sent(httpx_mock, vk, body, "unknown"))) == []
@@ -498,7 +554,7 @@ def test_the_settings_gateways_accept_on_the_chat_route_are_forwarded_as_sent(ht
     ("v1/projects/p/locations/l/publishers/anthropic/models/claude:streamRawPredict", "anthropic"),
     ("v1/projects/p/locations/l/publishers/mistralai/models/m:rawPredict", None),
     ("v1/projects/p/locations/l/publishers/google/models/i:predict", "tgi, vertex predict"),
-    ("v1/tunedModels/t:countTokens", "gemini"), ("v1beta/models/g:embedContent", None),
+    ("v1/tunedModels/t:countTokens", "gemini"), ("v1beta/models/g:embedContent", "gemini embeddings"),
     ("model/arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-v1:0/converse-stream", "bedrock converse"),
     ("model/arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-v1/invoke", "anthropic"),
     ("model/x/notanthropic.y/invoke", None), ("a/" * 600 + "v1/chat/completions", None),
@@ -506,7 +562,7 @@ def test_the_settings_gateways_accept_on_the_chat_route_are_forwarded_as_sent(ht
     ("model/amazon.titan-image-v1/invoke", "amazon"), ("model/meta.llama3/invoke", None),
     ("v2/chat", "cohere"), ("v1/embed", None), ("api/generate", "ollama"), ("api/embeddings", "ollama"),
     ("generate_stream", "tgi, vertex predict"),
-    ("v1/threads/t/messages", None), ("v1/moderations", None), ("v1/responses/resp_1", None),
+    ("v1/threads/t/messages", "ids of threads/[^/]+/messages"), ("v1/moderations", None), ("v1/responses/resp_1", None),
     ("v1/chat/completions/x", None), ("v1/xchat/completions2", None), ("", None), (None, None),
 ])
 def test_the_format_of_a_route(path, request_format):

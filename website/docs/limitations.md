@@ -43,6 +43,12 @@ Canadian phone number.
 Personal data that the model writes on its own is not redacted, unless you set
 `ENABLE_RESPONSE_PII_REDACTION=true`.
 
+Speech, pictures and other binary replies arrive as the provider sent them. They are never scanned.
+The same goes for text that is not UTF-8, such as a Latin-1 CSV download: stand-ins in it are not
+replaced with the real values. With reply scanning on, such a reply labelled JSON is refused with
+HTTP 502. With `SHIELD_FAILURE_MODE=FAIL_OPEN`, and
+always on the Envoy `ext_proc` listener, it is passed on not scanned instead.
+
 ## Requests it does not handle
 
 "Directly" below means that the client calls the provider itself. Nothing in such a request is
@@ -59,6 +65,8 @@ scanned or replaced.
   results do not: the SDK fetches them from Anthropic's own address, and the stand-ins in them are not
   replaced with the real values. Send the requests one by one through the proxy when you need the real
   values back.
+- **Binary replies to a request with `stream: true`**, such as speech from a server that takes that
+  field, can arrive damaged. Leave `stream` out: the file then arrives whole, as sent.
 - **The Realtime API** (websocket). A websocket request is refused with HTTP 426 and the code
   `websocket_not_supported`, and nothing reaches the provider. Connect that client directly. This
   holds for the HTTP proxy and the Envoy listener; with the sample configuration Envoy refuses it

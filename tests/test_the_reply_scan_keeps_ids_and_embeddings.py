@@ -22,6 +22,7 @@ from llm_shield_proxy.api.grpc_service import _restore_whole_reply
 from llm_shield_proxy.api.main import _redact_v3_model_originated_tree, app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.provider_values import _RESOURCES
 from llm_shield_proxy.streaming.streaming import (
     SSERehydrationBuffer,
     _redact_sibling_strings,
@@ -401,7 +402,56 @@ def _assert_scanned(got: Any) -> None:
     assert text.count("_REDACTED]") == 9
 
 
-@pytest.mark.parametrize("path", ["/v1/containers/cntr_1/files/cfile_1/content", "/v1/files/file-1/content"])
+# Every route under a word of `_RESOURCES` whose reply is what a file holds, not an object of the provider.
+FILES = (
+    "/v1/files/file-1/content", "/v1/containers/cntr_1/files/cfile_1/content", "/v1/vector_stores/vs_1/files/file-1/content",
+    "/v1/skills/skill_1/content", "/v1/skills/skill_1/versions/1/content", "/v1/videos/video_1/content",
+    "/v1beta/files/abc:download", "/download/v1beta/files/abc:download", "/v1beta/fileSearchStores/s/media/blob",
+    "/v1beta/environments/e/files/out/report.json", "/v1beta/environments/e/files/files",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("path", FILES)
+def test_a_file_with_the_names_of_ids_is_scanned(httpx_mock, vk, path):
+    flat = {key: CALL for fields in _RESOURCES.values() for ids in fields.values() for key in ids.split()}
+    file = {**flat, "id": "x", "data": [flat], "files": [flat], "file": flat, "content": [flat], "response": flat}
+    httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=file)
+    assert CALL not in client.get(path, headers=vk).text
+    assert CALL.encode() not in (_restore_whole_reply(json.dumps(file).encode(), Vault(), path) or b"")
+
+
+@pytest.mark.parametrize(
+    ("path", "reply"),
+    [
+        ("/v1/messages/batches/b/results", {"custom_id": CALL, "result": {"type": "succeeded", "message": {"content": [
+            {"type": "tool_use", "name": "f", "input": {"file_id": CALL, "name": CALL}}, {"type": "text", "text": f"it is {CALL}"},
+        ]}}}),
+        ("/v1/evals/e/runs/r/output_items", {"object": "list", "data": [
+            {"datasource_item": {"file_id": CALL, "run_id": CALL}, "sample": {"output": [{"content": CALL}]}}
+        ]}),
+        ("/v1/evals/e/runs/r", {"data_source": {"source": {"content": [{"item": {"file_id": CALL, "eval_id": CALL}}]}}}),
+        ("/v1/vector_stores/vs/search", {"data": [{"content": [{"text": CALL}], "attributes": {"file_id": CALL}}]}),
+        ("/v1/threads/t/messages", {"data": [{"content": [{"text": {"value": CALL}}], "metadata": {"file_id": CALL}}]}),
+        ("/v1/conversations/c/items", {"data": [{"content": [{"text": CALL}], "output": {"file_id": CALL}}]}),
+        ("/v1/chat/completions/c/messages", {"data": [{"content": CALL, "message_batch_id": CALL}]}),
+        # An object that only the table knows gets the ids of the table, not those of its kind.
+        ("/v1/realtime/client_secrets", {"session": {"tools": [
+            {"type": "batch", "input_file_id": CALL}, {"type": "message", "content": [{"type": "file_citation", "file_id": CALL}]},
+        ]}}),
+        ("/v1/realtime/calls", {"value": CALL, "client_secret": CALL}),
+        ("/v1beta/models/m:generateContent", {"name": CALL, "nextPageToken": CALL, "models": [{"name": CALL}]}),
+    ],
+)
+def test_stored_content_in_a_reply_of_the_provider_is_scanned(httpx_mock, vk, path, reply):
+    assert CALL not in json.dumps(_ask(httpx_mock, vk, path, reply))
+
+
+def test_the_table_names_no_place_that_a_model_or_a_caller_fills():
+    steps = {step for fields in _RESOURCES.values() for path in fields for step in path.replace("metadata.output", "").split(".")}
+    assert not steps & {"metadata", "attributes", "arguments", "input", "args", "parameters", "variables", "functionCall"}
+
+
+@pytest.mark.parametrize("path", ["/v1/containers/cntr_1/files/cfile_1/content", "/v1/files/file-1/content", "/v1beta/files/abc:download"])
 def test_a_json_file_the_model_made_is_scanned(httpx_mock, vk, path):
     httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=MADE_BY_THE_MODEL)
     _assert_scanned(client.get(path, headers=vk).json())
@@ -735,3 +785,108 @@ def test_a_link_where_the_model_writes_is_scanned(httpx_mock, vk):
     parts = [{"functionCall": {"name": "f", "args": _links(REDIRECT)}}, {"web": {"uri": REDIRECT}}, _links(REDIRECT)]
     reply = {"candidates": [{"content": {"role": "model", "parts": parts}, "web": {"uri": REDIRECT}}], "web": {"uri": REDIRECT}}
     assert INDEX[:20].replace("+", "-").replace("/", "_") not in json.dumps(_ask_gemini(httpx_mock, vk, "whole", reply))
+
+
+# The ids of stored objects: by the resource that the path names and every step to the field.
+
+STORE = "/v1/vector_stores/vs_1/search"
+# (the path, the reply around the id; a list is a stream). tests/test_every_id_of_the_sdks_is_kept.py has every field.
+STORED: Dict[str, Any] = {
+    "gemini cache": ("/v1beta/cachedContents", lambda v: {"name": v, "model": "models/m"}),
+    "gemini caches": ("/v1beta/cachedContents", lambda v: {"cachedContents": [{"name": v}], "nextPageToken": v}),
+    "gemini file": ("/v1beta/files", lambda v: {"files": [{"name": v, "uri": v, "displayName": "ok"}]}),
+    "gemini video": ("/v1beta/models/m/operations/o", lambda v: {
+        "name": v, "done": True, "response": {"generateVideoResponse": {"generatedSamples": [{"video": {"uri": v}}]}}
+    }),
+    "gemini batch": ("/v1beta/batches/b", lambda v: {"name": v, "metadata": {"output": {"inlinedResponses": {
+        "inlinedResponses": [{"response": _gemini(v), "metadata": {"key": "ok"}}]
+    }}}, "response": {"responsesFile": v}}),
+    "vector store search": (STORE, lambda v: {"object": "vector_store.search_results.page", "data": [{"file_id": v}], "next_page": v}),
+    "fine-tuning job": ("/v1/fine_tuning/jobs/ftjob-1", lambda v: {
+        "object": "fine_tuning.job", "organization_id": v, "training_file": v, "result_files": [v]
+    }),
+    "assistant": ("/openai/assistants/asst_1", lambda v: {"tool_resources": {"file_search": {"vector_store_ids": [v]}}}),
+    "response": (RESPONSES, lambda v: {
+        **_response({"type": "code_interpreter_call", "container_id": v}), "previous_response_id": v,
+        "tools": [{"type": "file_search", "vector_store_ids": [v]}],
+    }),
+    "response stream": (RESPONSES, lambda v: [{"type": "response.completed", "response": {**_response(), "previous_response_id": v}}]),
+    "claude citation": ("/v1/messages", lambda v: {"type": "message", "content": [_text("text", citations=[{"type": "char_location", "file_id": v}])]}),
+    "claude citation stream": ("/v1/messages", lambda v: [
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "citations_delta", "citation": {"type": "char_location", "file_id": v}}}
+    ]),
+    "claude text block stream": ("/v1/messages", lambda v: [{"type": "content_block_start", "index": 0, "content_block": {
+        "type": "text", "text": "", "citations": [{"type": "char_location", "file_id": v}]
+    }}]),
+    "claude batch": ("/v1/messages/batches/b", lambda v: {"type": "message_batch", "results_url": v}),
+    "claude resumption": ("/v1/messages", lambda v: {"type": "message", "content": [], "stop_details": {"resumption": {"token": v}}}),
+    "realtime secret": ("/v1/realtime/client_secrets", lambda v: {"value": v, "expires_at": 1}),
+    "translation secret": ("/v1/realtime/translations/client_secrets", lambda v: {"value": v}),
+    "realtime session": ("/v1/realtime/sessions", lambda v: {"client_secret": {"value": v, "expires_at": 1}}),
+    "transcription session": ("/v1/realtime/transcription_sessions", lambda v: {"client_secret": {"value": v}}),
+    "chatkit session": ("/v1/chatkit/sessions", lambda v: {"object": "chatkit.session", "client_secret": v}),
+    "run stream": ("/v1/threads/t/runs", lambda v: [{"object": "thread.run.step.delta", "delta": {"step_details": {
+        "type": "tool_calls", "tool_calls": [{"index": 0, "code_interpreter": {"outputs": [{"type": "image", "image": {"file_id": v}}]}}]
+    }}}]),
+    "picture link": ("/v1/images/generations", lambda v: {"created": 1, "data": [{"url": v}]}),
+}  # fmt: skip
+stored = pytest.mark.parametrize(("path", "reply_with"), STORED.values(), ids=STORED)
+
+
+@stored
+def test_the_id_of_a_stored_object_comes_back_as_sent(httpx_mock, vk, path, reply_with):
+    for sample in SAMPLES:
+        reply = reply_with(sample)
+        assert _ask(httpx_mock, vk, path, reply) == reply
+        if not isinstance(reply, list):
+            assert json.loads(_restore_whole_reply(json.dumps(reply).encode(), Vault(), path) or b"") == reply  # Envoy
+            httpx_mock.add_response(method="GET", url=f"{GATEWAY}{path}", json=reply)
+            assert client.get(path, headers=vk).json() == reply
+
+
+@stored
+@pytest.mark.parametrize("on", [True, False], ids=["scanning", "no scanning"])
+def test_another_value_in_the_id_of_a_stored_object_is_replaced(httpx_mock, vk, monkeypatch, path, reply_with, on):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", on)
+    for kind in ("e-mail", "phone", "ssn", "card", "sentence", "key", "password", "api key"):
+        value, private = VALUES[kind]
+        assert (private in json.dumps(_ask(httpx_mock, vk, path, reply_with(value)))) is not on, kind
+
+
+@stored
+def test_the_same_reply_where_the_model_a_tool_or_the_caller_writes_is_scanned(httpx_mock, vk, path, reply_with):
+    made = reply_with(CALL)
+    made = made[0] if isinstance(made, list) else made
+    flat = {key: CALL for key in ("name", "uri", "file_id", "organization_id", "vector_store_ids", "nextPageToken", "previous_response_id")}
+    for one in (made, flat):
+        call = {"type": "tool_use", "name": "f", "input": one}
+        for reply in (
+            {"metadata": flat, "attributes": one, "result": one, "error": {"details": one}},
+            {"data": [{"metadata": flat, "attributes": one, "arguments": one}]},
+            _response({"type": "function_call", "arguments": one}, {"type": "mcp_call", "output": one}, {"type": "x", "action": {"env": one}}),
+            {"type": "message", "content": [call, {"type": "mcp_tool_result", "content": [one]}]},
+            {"candidates": [{"content": {"parts": [{"functionCall": {"name": "f", "args": one}}, {"functionResponse": {"response": one}}]}}]},
+            {"output": {"answer": one}, "response": {"answer": one}, "content": json.dumps(one)},
+        ):
+            assert CALL not in json.dumps(_ask(httpx_mock, vk, path, reply))
+
+
+@stored
+def test_the_same_reply_of_a_file_or_of_a_chat_is_scanned(httpx_mock, vk, path, reply_with):
+    made = reply_with(CALL)
+    made = made[0] if isinstance(made, list) else made
+    for other in (CHAT, GEMINI, "/v1/completions", "/v1/a2a"):
+        sent = {"choices": [{"index": 0, "message": {"role": "assistant", "content": made}}], "reply": made}
+        assert CALL not in json.dumps(_ask(httpx_mock, vk, other, sent)), other
+    written = {"answer": made}
+    httpx_mock.add_response(method="GET", url=f"{GATEWAY}/v1/files/file-1/content", json=written)
+    assert CALL not in client.get("/v1/files/file-1/content", headers=vk).text
+
+
+def test_a_name_that_is_no_gemini_resource_is_scanned(httpx_mock, vk):
+    for path, reply in (
+        ("/v1/assistants/asst_1", {"object": "assistant", "name": CALL}), (CHAT, {"name": CALL, "choices": []}),
+        (GEMINI, {"candidates": [{"content": {"parts": [{"functionCall": {"name": CALL, "args": {"name": CALL}}}]}}]}),
+        ("/v1/messages", {"type": "message", "content": [{"type": "tool_use", "name": CALL, "input": {}}]}),
+    ):
+        assert CALL not in json.dumps(_ask(httpx_mock, vk, path, reply)), path
