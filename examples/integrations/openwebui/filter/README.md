@@ -53,6 +53,8 @@ Tested on Open WebUI 0.14.3.
 
 **What the model provider can still see**
 
+- Calls from programs to Open WebUI's `/openai/chat/completions` and `/api/v1/messages`. The filter runs on Open WebUI's
+  chat route and does not cover these two addresses. With the proxy set as the connection's URL, they are covered.
 - Values the proxy does not detect. Its settings decide what is replaced. Names of people are not detected by default.
   Text inside images and audio is not read.
 - Text that Open WebUI adds after the filters or sends without them: the system prompt of a workspace model, the text

@@ -54,6 +54,9 @@ Use the filter only if you cannot make the Shield your OpenAI connection. The co
 stays the complete one, because titles, tags, follow-up questions and memories go through the proxy
 there.
 
+The filter runs on Open WebUI's chat route. It does not cover programs that call Open WebUI's `/openai/chat/completions`
+or `/api/v1/messages`. With the proxy set as the connection's URL, those calls are covered.
+
 The source is in
 [`examples/integrations/openwebui/filter/`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/examples/integrations/openwebui/filter).
 It was run on Open WebUI 0.14.3 with proxy 1.16.0 and a stand-in provider. Its
