@@ -127,7 +127,12 @@ def extra_providers_refusal(settings: Any, vault_was_read: bool = False) -> str:
     return ""
 
 
-_THIS_COMPUTER = re.compile(r"(.+\.)?localhost|127\.[0-9.]+|::1|host\.docker\.internal")
+def _is_this_computer(host: str) -> bool:
+    """Whether `host`, from an address the operator set, names this computer. String work, no pattern."""
+    if host == "localhost" or host.endswith(".localhost") or host in ("::1", "host.docker.internal"):
+        return True
+    rest = host[4:]
+    return host.startswith("127.") and bool(rest) and all(char in "0123456789." for char in rest)
 
 
 def _named_provider_lines(settings: Any) -> List[str]:
@@ -149,7 +154,7 @@ def keys_over_plain_http(settings: Any) -> str:
         for entry in extra_providers.configured(settings).values()
         if entry.key_name
         and entry.address.startswith("http://")
-        and not _THIS_COMPUTER.fullmatch(urlparse(entry.address).hostname or "")
+        and not _is_this_computer(urlparse(entry.address).hostname or "")
     ]
     if not names:
         return ""
