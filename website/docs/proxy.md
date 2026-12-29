@@ -27,29 +27,40 @@ the proxy and how each one is tested.
 
 ## Put it in front of your provider
 
-The proxy needs two keys:
+The proxy needs two kinds of key:
 
 - `VALID_VIRTUAL_KEYS`: the keys your clients send to the proxy. Any other key gets a 401.
-- A provider key, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`: what the proxy sends upstream. Your
-  clients never hold it. `-e OPENAI_API_KEY` hands the container the key that is already in your
+- Your provider keys, such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`: what the proxy sends upstream.
+  Your clients never hold them. `-e OPENAI_API_KEY` hands the container the key that is already in your
   shell.
 
 `sk-my-client-key` is a made-up client key. It is acceptable while the proxy listens on
 `127.0.0.1` only, as it does here. Replace it before anything else can reach the port.
 
-The two examples use the same container name and port. Remove one with `docker rm -f shield` before you
-start the other.
-
 On Windows PowerShell, write each `docker` command on one line without the `\`.
 
-### OpenAI
+One container serves OpenAI and Anthropic. The path your client calls decides where the request goes.
+This needs version 1.16.0 or later.
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e OPENAI_API_KEY \
+  -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
+
+One provider key is enough, because `-e NAME` passes nothing when the variable is not set:
+
+- With only an Anthropic key, a request for OpenAI gets HTTP 400 `provider_key_missing`, and the message
+  says which key to set.
+- With only an OpenAI key, every request goes to OpenAI, so a Claude request fails there.
+
+Gemini works the same way: add `-e GEMINI_API_KEY` and use Google's own SDK. Azure OpenAI, OpenRouter,
+Groq and company gateways are not chosen by path. They need
+[a name or an address](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones).
+
+### OpenAI
 
 ```python
 from openai import OpenAI
@@ -64,13 +75,7 @@ print(reply.choices[0].message.content)
 
 ### Anthropic
 
-```bash
-docker run -d --name shield -p 127.0.0.1:8000:8000 \
-  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
-  -e UPSTREAM_BASE_URL=https://api.anthropic.com \
-  -e ANTHROPIC_API_KEY \
-  ghcr.io/ninadphalak/llm-shield-proxy:latest
-```
+The same container:
 
 ```python
 from anthropic import Anthropic
@@ -87,7 +92,8 @@ print("".join(block.text for block in reply.content if block.type == "text"))
 ### Without Docker
 
 With Python 3.11 or later, after `pip install llm-shield-proxy`. For Anthropic, set
-`ANTHROPIC_API_KEY` and `UPSTREAM_BASE_URL=https://api.anthropic.com` in place of `OPENAI_API_KEY`:
+`ANTHROPIC_API_KEY` too, or in place of `OPENAI_API_KEY`. Do not set `UPSTREAM_BASE_URL`: it sends every
+request to one address.
 
 <Tabs groupId="shell">
 <TabItem value="bash" label="bash">
@@ -144,10 +150,12 @@ message says which key is wrong:
 |---|---|
 | `Invalid Proxy API Key` | The key your client sent is not in `VALID_VIRTUAL_KEYS`. |
 | `Upstream provider API Key is missing` | HTTP 400, or 500 up to 1.15.0. The provider key was not set in the shell that started the proxy. |
+| `/v1/messages is a path of Anthropic` (or another path and provider) | HTTP 400. The proxy has no key for that provider. Set the one the message names and start the proxy again. |
 | `Upstream provider answered HTTP 401` | The provider rejected the provider key. |
 
-For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`:
-[Deployment](deployment.md).
+For another provider with an OpenAI-compatible API, give it
+[a name in `EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones), or set
+`UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY` to send every request to it.
 
 ### A model server of your own (Ollama, vLLM, LM Studio)
 
