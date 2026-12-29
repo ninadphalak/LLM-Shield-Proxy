@@ -222,6 +222,8 @@ class _JsonStringVaultView:
         self.json_text = json_text
         self._escaped: Dict[str, str] = {}
         self._escaped_from = -1
+        # Where a stream stands before the next text it restores. None: at the start of a text.
+        self.begins_at: Optional[JsonPlace] = None
         # Where the text being restored stands, read up to `_read_to`.
         self._place = JsonPlace()
         self._read_to = 0
@@ -234,10 +236,9 @@ class _JsonStringVaultView:
         preceding: str = "",
         more: bool = False,
         in_urls: bool = False,
-        place: Optional[JsonPlace] = None,
     ) -> Tuple[str, int]:
-        """As `Vault.restore_prefix`. `place`: where a stream stands before `text`."""
-        self._place, self._read_to = copy.copy(place) if place is not None else JsonPlace(), len(preceding)
+        self._place, self._read_to = copy.copy(self.begins_at) or JsonPlace(), len(preceding)
+        self.begins_at = None
         return Vault.restore_prefix(self, text, retention_length, max_output_bytes, preceding, more, in_urls)  # type: ignore[arg-type]
 
     def _value_at(self, text: str, pos: int, token: str, tokens: Dict[str, str]) -> str:
@@ -936,13 +937,14 @@ class SSERehydrationBuffer:
 
     def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
         """Restores the buffer up to the hold and keeps the rest, as it came."""
+        if isinstance(self.vault, _JsonStringVaultView):
+            self.vault.begins_at = self._place
         restored, consumed = self.vault.restore_prefix(
             self.content_buffer,
             retention_length=retention_length,
             max_output_bytes=self.max_output_bytes,
             preceding=self._sent_end,
             more=not is_final,
-            **({"place": self._place} if self._place is not None else {}),
         )
         if self._place is not None:
             self._place.read(self.content_buffer[:consumed])
