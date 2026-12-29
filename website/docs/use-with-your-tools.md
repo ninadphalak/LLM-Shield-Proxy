@@ -18,6 +18,7 @@ except Aider, which stays at a fixed version.
 | [LiteLLM](features/litellm-integration.md) | Built-in guardrail, LiteLLM 1.106.0 or later | Tested with the real client in CI |
 | [Open WebUI](guides/open-webui.md) | One compose file, or the connection's URL | Tested with the real client in CI |
 | [n8n](guides/n8n.md) | The Base URL of its OpenAI credential | Tested with the real client in CI |
+| [Dify](guides/dify.md) | A model plug-in, or the OpenAI-API-compatible provider's URL | Not yet run against the real thing in CI. The plug-in was run once by hand with Dify 1.21.1 |
 | [Claude Code](coding-agents.md#claude-code) | `ANTHROPIC_BASE_URL` | Tested with the real client in CI |
 | [Continue](coding-agents.md#continue) | `apiBase` in `config.yaml` | CLI: Tested with the real client in CI. Editor extension: Not yet run against the real thing |
 | [Cline](coding-agents.md#cline) | `cline auth` with a base URL | CLI: Tested with the real client in CI. Editor extension: Not yet run against the real thing |
@@ -30,6 +31,9 @@ except Aider, which stays at a fixed version.
 | [Codex CLI](coding-agents.md#one-command-for-claude-code-and-codex-cli) | `llm-shield-proxy agent codex` | Tested with a stand-in for the other side. The real CLI, 0.178.0, was run once by hand |
 | [Gemini CLI](coding-agents.md#gemini-cli) | `llm-shield-proxy agent gemini`, with an API key (1.16.0 or later) | Tested with the real client in CI |
 | [Cursor](coding-agents.md#cursor) | Its own servers send the requests, and see the real values | Not yet run against the real thing |
+
+Using a router or aggregator? [Routers and aggregators](guides/routers-and-aggregators.md) has the base
+URL to give the proxy for each.
 
 Is your tool missing? If it lets you change the base URL of an OpenAI or Anthropic client, use the
 [SDK recipe](coding-agents.md#openai-and-anthropic-sdks) as the pattern: the proxy's address and one

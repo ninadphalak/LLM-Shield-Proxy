@@ -632,6 +632,34 @@ def test_a_tool_call_and_its_result(shield, provider, made, app, stream):
     _repeat(provider, one_round)
 
 
+def _strings(node: Any) -> Iterator[str]:
+    if isinstance(node, str):
+        yield node
+    for child in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+        yield from _strings(child)
+
+
+@every_app
+@whole_and_streamed
+def test_a_tool_result_of_json_with_a_line_break_before_a_value(shield, provider, made, app, stream):
+    """The provider gets the line break, and then the same stand-in as everywhere else."""
+    profile, url = shield
+
+    def one_round(number: int):
+        asked, found, talk = _person(made), _person(made), app(url, stream, number)
+        talk.say(_about(asked))
+        _, [(call_id, _)] = talk.send(tools=True)
+        talk.answer(call_id, json.dumps({"note": f"Found one\n{found[0]}\tis new", "about": _about(found)}))
+        text, _ = talk.send(tools=True)
+        _check_text(text, found, profile, made.own_address)
+        [result] = [one for one in _strings(json.loads(provider.requests[-1][1])) if one.startswith('{"note"')]
+        got = json.loads(result)
+        assert got["note"] == f"Found one\n{_CONTACT.findall(got['about'])[0][0]}\tis new"
+        return asked, found
+
+    _repeat(provider, one_round)
+
+
 @pytest.mark.parametrize("session", [True, False], ids=["session-id", "no-session-id"])
 @whole_and_streamed
 def test_a_value_of_an_earlier_turn_that_the_provider_kept(shield, provider, made, stream, session):

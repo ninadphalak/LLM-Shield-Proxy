@@ -61,6 +61,9 @@ The second word is the name of the variable that holds the key, never the key. T
 the proxy's own settings, such as `DEEPSEEK_API_KEY`. Or, if the project uses LiteLLM, use its guardrail
 ([wire-clients.md](wire-clients.md#litellm)).
 
+For a router or aggregator that the table does not name, its address and how it was checked are in
+[routers and aggregators](https://llmshieldproxy.com/docs/guides/routers-and-aggregators).
+
 For Amazon Bedrock with an AWS role, read
 [Bedrock with an AWS role](https://llmshieldproxy.com/docs/deployment#bedrock-with-an-aws-role).
 
