@@ -13,7 +13,16 @@ If `REDIS_URL` is set and the Redis server becomes unreachable, the proxy cannot
 * **Fix:** Verify `REDIS_URL` and network connectivity. For local testing without Redis, leave `REDIS_URL` unset: the proxy then keeps the mappings in its own memory.
 
 ### 2. Missing Upstream API Key
-The proxy does not route traffic if it has no key for the upstream provider. It answers HTTP 400 (500 up to 1.15.0) with `Upstream provider API Key is missing in proxy configuration` followed by the setting to set. Set the provider's own key (`OPENAI_API_KEY` for `api.openai.com`) or `UPSTREAM_API_KEY`. From 1.16.0 on, a [model server of your own](proxy.md#a-model-server-of-your-own-ollama-vllm-lm-studio) at a local address needs no key. The start-up summary line `Provider key set:` says `yes` or `no`.
+The proxy does not send a request on when it has no key for the provider. It answers HTTP 400 with the code `provider_key_missing` (HTTP 500 up to 1.15.0), and the message names the setting to set.
+
+| Message | What it means | What to do |
+|---|---|---|
+| `Upstream provider API Key is missing in proxy configuration` | All requests go to one address, and there is no key for it. | Set the provider's own key (`OPENAI_API_KEY` for `api.openai.com`) or `UPSTREAM_API_KEY`. |
+| `... is a path of Anthropic, and the proxy has no Anthropic key` (or OpenAI, or Gemini) | The path picks the provider, and the proxy has no key for that one. | Set the key the message names, or set `UPSTREAM_BASE_URL` to send every request to one address. |
+
+From 1.16.0 on, the path of a request picks the provider when `UPSTREAM_BASE_URL` is not set and the proxy has an Anthropic or Gemini key, or `EXTRA_PROVIDERS` (see [Several providers on one proxy](deployment.md#several-providers-on-one-proxy)). A path that the proxy cannot place gets HTTP 400 with the code `no_provider_for_path`. Check the client's base URL: it ends in `/v1` for the OpenAI SDK and has no path for the Anthropic and Gemini SDKs.
+
+A [model server of your own](proxy.md#a-model-server-of-your-own-ollama-vllm-lm-studio) at a local address needs no key from 1.16.0 on. The start-up summary line `Provider key set:` says `yes` or `no`.
 
 ### 3. Audit Logging Failures
 If `AUDIT_DURABILITY` is set to `required` (mandatory for strict compliance) and the local disk is full or the file path is unwritable, the proxy will fail the request.
