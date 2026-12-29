@@ -47,6 +47,7 @@ To resume a session, run `llm-shield-proxy agent claude --resume <id>`,
 the agent printed. Do not use the agent's own resume line: after a launcher run, Claude Code and Codex
 cannot follow it, and Gemini CLI would start without the proxy. When you run the command in a terminal,
 its last line shows the form to use. This line needs version 1.16.0 or later.
+Resuming with an id was checked with Gemini CLI 0.74.1.
 
 Each run starts its own proxy on a free port and stops it at the end. So `agent claude`,
 `agent codex` and `agent gemini` can run at the same time, and there is nothing to manage.
