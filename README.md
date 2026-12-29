@@ -204,7 +204,7 @@ Stop it with `docker compose down` while `OPENAI_API_KEY` is still set. After a 
 
 [What is tested, and how](website/docs/what-is-tested.md) explains the three labels and names the CI
 job behind each one. [Use it with the tools you have](website/docs/use-with-your-tools.md) has short
-recipes for LiteLLM, Open WebUI, n8n, OpenRouter, the Vercel AI SDK, LangChain and coding agents.
+recipes for LiteLLM, Open WebUI, n8n, OpenRouter, the Vercel AI SDK, LangChain, Haystack and coding agents.
 
 **LiteLLM:** add `guardrail: llm_shield_proxy` with `mode: [pre_call, post_call]`. A LiteLLM older
 than 1.106.0 does not stop on that config. It logs one error line, `Skipping guardrail 'llm-shield':
