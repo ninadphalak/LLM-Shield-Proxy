@@ -123,6 +123,9 @@ If your code is not in Python, or needs these settings for plain texts, call the
 
 Some limits of `Shield` itself:
 
+- The returned text can differ from yours in more than the replaced values. A text in which a value is found comes back
+  normalised (Unicode NFKC): in Chinese text, for example, a full-width comma or exclamation mark becomes `,` or `!`.
+  Invisible characters such as zero-width spaces are removed. `restore` does not undo these changes.
 - One call takes at most 10,485,760 characters. A longer text raises `ValueError`. After any error, do not send
   the original text instead.
 - A stand-in that the model changed, for example by translating it, is not restored.
