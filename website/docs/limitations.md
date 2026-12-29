@@ -60,7 +60,9 @@ scanned or replaced.
   replaced with the real values. Send the requests one by one through the proxy when you need the real
   values back.
 - **The Realtime API** (websocket). A websocket request is refused with HTTP 426 and the code
-  `websocket_not_supported`, and nothing reaches the provider. Connect that client directly.
+  `websocket_not_supported`, and nothing reaches the provider. Connect that client directly. This
+  holds for the HTTP proxy and the Envoy listener; with the sample configuration Envoy refuses it
+  itself, with its own answer.
 
 ## Can I exclude a request?
 

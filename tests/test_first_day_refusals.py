@@ -130,9 +130,47 @@ def test_a_websocket_handshake_over_plain_http_is_refused(path, provider):
 def test_the_upgrade_header_is_read_as_a_list_in_any_case(value, provider):
     _refused(client.get("/v1/realtime", headers={**AUTH, "Upgrade": value}), 426, "websocket_not_supported", REALTIME)
     assert not provider.get_requests()
-    # Only a GET opens a websocket, and another protocol is not one.
-    assert client.post("/v1/responses", json={"input": "hi"}, headers={**AUTH, "Upgrade": value}).status_code == 200
+    assert client.post("/v1/responses", json={"input": "hi"}, headers={**AUTH, "Upgrade": value}).status_code == 426
+    assert client.get("/v1/realtime", headers=[*AUTH.items(), ("Upgrade", "h2c"), ("Upgrade", value)]).status_code == 426
+    assert not provider.get_requests()
+    # Another protocol is no websocket.
     assert client.get("/v1/models", headers={**AUTH, "Upgrade": "h2c"}).status_code == 200
+
+
+def _envoy_answer(*pairs):
+    pytest.importorskip("betterproto")
+    from llm_shield_proxy.api import ext_proc_pb as pb
+    from llm_shield_proxy.api.grpc_service import _request_headers_response
+
+    # Envoy may send a value as text or as bytes.
+    for entries in ([pb.HeaderValue(key=k, value=v) for k, v in pairs], [pb.HeaderValue(key=k, raw_value=v.encode()) for k, v in pairs]):
+        yield _request_headers_response(pb.HttpHeaders(headers=pb.HeaderMap(headers=entries)))
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [(":method", "GET"), ("upgrade", "websocket"), ("connection", "Upgrade")],
+        [(":method", "GET"), ("Upgrade", "WebSocket"), ("Connection", "keep-alive, UPGRADE")],
+        [(":method", "GET"), ("upgrade", "h2c, websocket"), ("connection", "Upgrade")],
+        [(":method", "GET"), ("upgrade", "h2c"), ("upgrade", "websocket"), ("connection", "Upgrade")],
+        [(":method", "POST"), ("upgrade", "websocket"), ("connection", "Upgrade")],
+        [(":method", "CONNECT"), (":protocol", "websocket")],
+    ],
+    ids=["usual", "another case", "a list", "two headers", "POST", "HTTP/2 CONNECT"],
+)
+def test_the_envoy_listener_refuses_a_websocket_the_same_way(pairs):
+    for answer in _envoy_answer((":path", "/v1/realtime?model=gpt-realtime"), *pairs):
+        error = json.loads(answer.immediate_response.body)["error"]
+        assert (int(answer.immediate_response.status.code), error["code"]) == (426, "websocket_not_supported")
+        assert "so nothing was sent" in error["message"] and REALTIME in error["message"]
+
+
+@pytest.mark.parametrize("extra", [[], [("upgrade", "h2c"), ("connection", "Upgrade")], [("x-note", "websocket")]])
+def test_the_envoy_listener_lets_an_ordinary_get_continue(extra):
+    betterproto = pytest.importorskip("betterproto")
+    for answer in _envoy_answer((":path", "/v1/models"), (":method", "GET"), *extra):
+        assert betterproto.which_one_of(answer, "response")[0] == "request_headers"
 
 
 @pytest.mark.parametrize("key, status", [(CLIENT, 426), ("wrong", 401)])

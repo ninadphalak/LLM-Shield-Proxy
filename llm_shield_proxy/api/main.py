@@ -46,6 +46,7 @@ from llm_shield_proxy.api import (
     provider_routes,
     session_vaults,
     upstream_io,
+    websocket_refusal,
 )
 from llm_shield_proxy.api.cors import apply_cors_headers, preflight_response
 from llm_shield_proxy.api.guard_router import guard_router, key_header_for_log, note_refused_key
@@ -1940,13 +1941,6 @@ async def proxy_catch_all(
             raise exc
 
 
-_WEBSOCKET_REFUSED_CODE = "websocket_not_supported"
-_WEBSOCKET_REFUSED_MESSAGE = (
-    "The proxy has no websocket support (the Realtime API), so nothing was sent. Connect this client to the "
-    "provider directly, or use the provider's HTTP API through the proxy."
-)
-
-
 @app.websocket("/{path:path}")
 async def refuse_websocket(websocket: WebSocket, path: str) -> None:
     """Answers a websocket handshake as the catch-all answers the same request over plain HTTP.
@@ -2150,9 +2144,10 @@ async def _proxy_catch_all_internal(
     if isinstance(route, provider_routes.RouteRefused):
         error_type = "security_error" if route.status == 403 else "invalid_request_error"
         return _route_refused(route.status, route.message, error_type, route.code)
-    if request.method == "GET" and "websocket" in request.headers.get("upgrade", "").lower():
-        # 426 and no other status: on it Codex CLI goes on over HTTP at once, on others it tries again.
-        refused = _route_refused(426, _WEBSOCKET_REFUSED_MESSAGE, "invalid_request_error", _WEBSOCKET_REFUSED_CODE)
+    if websocket_refusal.opens_websocket(",".join(request.headers.getlist("upgrade"))):
+        refused = _route_refused(
+            websocket_refusal.STATUS, websocket_refusal.MESSAGE, "invalid_request_error", websocket_refusal.CODE
+        )
         refused.headers["Upgrade"] = "HTTP/1.1"
         return refused
     # Also for a caller that brings its own key: it is not one of OpenAI, where the request would go.

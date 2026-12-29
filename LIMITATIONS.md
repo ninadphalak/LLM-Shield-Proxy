@@ -655,7 +655,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   its own thinking reaches the client unchanged, and is replaced when the client sends that
   block back, so the provider receives text that differs from what it wrote.
 - `multipart/form-data` requests, such as file uploads, are refused with HTTP 400.
-- Websocket requests, such as the Realtime API, are refused with HTTP 426.
+- Websocket requests, such as the Realtime API, are refused with HTTP 426, on the HTTP listener and on the Envoy
+  `ext_proc` listener. Envoy itself refuses them, with its own answer, unless `upgrade_configs` allows them.
+  That listener does not refuse another kind of upgrade, or a `CONNECT` tunnel, that you allow in Envoy.
 - Gemini file uploads are refused with HTTP 400, as multipart uploads are: google-genai
   `files.upload`, any request to an upload path such as `/upload/v1beta/files`, and any
   request with an `x-goog-upload-*` header. Nothing of the request is read or sent to the
