@@ -58,4 +58,5 @@ The source is in
 [`examples/integrations/openwebui/filter/`](https://github.com/ninadphalak/LLM-Shield-Proxy/tree/main/examples/integrations/openwebui/filter).
 It was run on Open WebUI 0.14.3 with proxy 1.16.0 and a stand-in provider. Its
 [README](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/examples/integrations/openwebui/filter/README.md)
-has the set-up steps and the limits.
+has the set-up steps and the limits. You can add the filter from its page in
+[Open WebUI's community catalogue](https://openwebui.com/posts/c04f987a-d0d7-4a84-a678-b175f4306962) with **Get function**, or paste the file.

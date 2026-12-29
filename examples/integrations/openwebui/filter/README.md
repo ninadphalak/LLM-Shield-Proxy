@@ -25,8 +25,9 @@ provider receives `Write to mmoody@example.net`. You read a reply about `jane.do
    ```
 
    `open-webui` is the name of your Open WebUI container.
-2. Add this function to Open WebUI and turn it on. Then turn on **Global**. Without it, the filter runs only on
-   models that select it.
+2. Add this function to Open WebUI and turn it on. You can add it from its page in
+   [Open WebUI's community catalogue](https://openwebui.com/posts/c04f987a-d0d7-4a84-a678-b175f4306962) with **Get function**, or paste
+   the file, whichever you prefer. Then turn on **Global**. Without it, the filter runs only on models that select it.
 3. Open the function's Valves. Set `proxy_url` to `http://shield:8000`, without `/v1`. Set `api_key` to the key from
    step 1.
 4. Open **Settings > System Model** and turn off **Title Generation**, **Follow Up Generation** and
