@@ -13,17 +13,17 @@ model, and "I think not" will not do as an answer.
 
 I maintain an open-source proxy that replaces personal data before it reaches a model provider.
 People who use it ask me about this, so I read the policy pages. By the end you will know what
-OpenAI, Anthropic and Google say they do with the data you send to their APIs, which settings change
-it, and what you can truthfully tell a client.
+OpenAI, Anthropic and Google say they do with your API data, which settings change it, and what you
+can truthfully tell a client.
 
 {/* truncate */}
 
 The one question hides three: training, the logs kept to catch abuse, and the storage that comes
 with a feature you use. Each has its own setting.
 
-Most of this is about the developer APIs. If you have a personal plan such as ChatGPT Plus or Claude
-Max, other rules apply, and the second section is yours. Models bought through a cloud provider come
-with that provider's terms, which are not covered here.
+Most of this covers the developer APIs. If you have a personal plan such as ChatGPT Plus or Claude
+Max, the second section is yours. Models bought through a cloud provider come with that provider's
+terms, which are not covered here.
 
 *Checked on 29 December 2026 against the providers' own pages, linked in each section.*
 
@@ -32,7 +32,7 @@ with that provider's terms, which are not covered here.
 | API | What the provider says |
 | --- | --- |
 | OpenAI | API data is [not used to train or improve its models](https://developers.openai.com/api/docs/guides/your-data) unless you opt in. |
-| Anthropic | It [may not train models on customer content](https://www.anthropic.com/legal/commercial-terms) from its commercial services, and the API is one of them. Feedback and bug reports that you choose to send [may be used](https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training). |
+| Anthropic | API content [may not be used](https://www.anthropic.com/legal/commercial-terms) to train models. Feedback and bug reports that you send [may be](https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training). |
 | Gemini, paid | Google [does not use prompts or responses](https://ai.google.dev/gemini-api/terms) to improve its products. |
 | Gemini, unpaid | Google [does use them](https://ai.google.dev/gemini-api/terms), and human reviewers may read them. |
 
@@ -40,8 +40,8 @@ with that provider's terms, which are not covered here.
 detect abuse. For "a limited subset of API customers" it [may use API content for those safety
 classifiers](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance),
 and no opt-in is needed. The subset is customers who do not have modified retention and are not
-managed by its sales team. If you signed up online and have never spoken to a salesperson, assume
-that you may be in it.
+managed by its sales team. If you signed up online and never spoke to a salesperson, assume that you
+may be in it.
 
 **The Gemini exception.** Google tells you not to send sensitive, confidential or personal
 information to the unpaid service. The trouble is that an unpaid call looks exactly like a paid one
@@ -58,11 +58,11 @@ You can pay every month for Claude Max or ChatGPT Pro and still be a consumer in
 terms. "Commercial" means the API and the plans sold to organizations. Paying more does not move you
 across.
 
-| | Commercial: no training by default | Personal: may train unless you opt out | Where to opt out |
+| Provider | Commercial: no training by default | Personal: may train unless you opt out | Where to opt out |
 | --- | --- | --- | --- |
-| OpenAI | API, ChatGPT [Business, Enterprise and Edu](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance) | ChatGPT Free, [Go](https://help.openai.com/en/articles/11989085-what-is-chatgpt-go), Plus and Pro | Settings > Data controls > [Improve the model for everyone](https://help.openai.com/en/articles/7730893-data-controls-in-chatgpt) |
-| Anthropic | API, Claude [Team and Enterprise](https://claude.com/pricing) | Claude [Free, Pro, Max and Ultra](https://claude.com/pricing) | Settings > Privacy > [Help Improve our AI models](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings) |
-| Google | Paid Gemini API, Gemini app in [qualifying Workspace editions](https://knowledge.workspace.google.com/admin/generative-ai/generative-ai-in-google-workspace-privacy-hub) | Gemini app with a personal account | Settings > Gemini History > [Chat content](https://support.google.com/gemini/answer/13278892) |
+| OpenAI | API, ChatGPT [Business, Enterprise and Edu](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance) | ChatGPT Free, [Go](https://help.openai.com/en/articles/11989085-what-is-chatgpt-go), Plus and Pro | Data controls: [Improve the model for everyone](https://help.openai.com/en/articles/7730893-data-controls-in-chatgpt) |
+| Anthropic | API, Claude [Team and Enterprise](https://claude.com/pricing) | Claude [Free, Pro, Max and Ultra](https://claude.com/pricing) | Privacy settings: [Help Improve our AI models](https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings) |
+| Google | Paid Gemini API, Gemini app in [qualifying Workspace editions](https://knowledge.workspace.google.com/admin/generative-ai/generative-ai-in-google-workspace-privacy-hub) | Gemini app with a personal account | Gemini History: [Chat content](https://support.google.com/gemini/answer/13278892) |
 
 The switch has gaps. Click thumbs up or thumbs down on an answer, and
 [OpenAI](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance)
@@ -90,13 +90,11 @@ a personal account.
 
 ## Abuse logs: 30 or 55 days by default
 
-Even when nobody trains on your prompts, somebody keeps them for a while.
-
 | API | Default | Can be longer when |
 | --- | --- | --- |
-| OpenAI | [Up to 30 days](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring) | the law requires it, or it is needed to protect OpenAI's services or others from harm |
+| OpenAI | [Up to 30 days](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring) | the law requires it, or to protect OpenAI's services or others from harm |
 | Anthropic | [Deleted within 30 days](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data) | content is flagged as a policy violation (up to two years), or the law requires it |
-| Gemini, paid | [55 days](https://ai.google.dev/gemini-api/docs/usage-policies#how-we-handle-data) | the page names legal and regulatory disclosures as a purpose, and gives no longer period |
+| Gemini, paid | [55 days](https://ai.google.dev/gemini-api/docs/usage-policies#how-we-handle-data) | the page gives no longer period |
 
 No request parameter switches these logs off. You can ask for less, and somebody at the provider
 decides:
@@ -117,9 +115,8 @@ decides:
 Anthropic keeps a list of [Covered
 Models](https://support.claude.com/en/articles/15425695-covered-models). For those, prompts and
 outputs are kept for at least 30 days by default, also when you reach the model through a cloud
-provider. The first ones were listed on 9 June 2026. Claude Opus 5.6 joined them on 21 December
-2026. Eligible organizations can keep zero retention with that model for their own internal use, and
-for products whose users cannot prompt it.
+provider. Eligible organizations can keep zero retention with one of them, Claude Opus 5.6, for
+their own internal use, and for products whose users cannot prompt it.
 
 OpenAI [reserves the
 right](https://developers.openai.com/api/docs/guides/your-data#private-retention-with-private-safety-processing)
@@ -167,13 +164,13 @@ that](https://ai.google.dev/gemini-api/docs/zdr).
 
 **Anthropic.** The [feature
 table](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#feature-eligibility)
-says which features are covered by a zero retention arrangement. Look up each one you use.
+says which features are covered by a zero retention arrangement.
 
 Setting `store: false` does not remove the abuse logs.
 
 ## Write it down once
 
-Clients will keep asking. Keep one short record for each provider account:
+Keep one short record for each provider account:
 
 ```text
 Provider and product:     OpenAI API (platform account, not ChatGPT)
@@ -198,11 +195,12 @@ Three lines need more than a search:
 2. **Data sharing opt-in.** Look at the setting in the provider's console. An organization owner may
    have turned it on.
 3. **Stored state.** Write a test that captures one outgoing request and fails if `store` is
-   missing. It will also catch the call that somebody adds next year.
+   missing.
 
-## A true sentence for a questionnaire
+## An answer to paste into a client's questionnaire
 
-"Do you or your sub-processors train on our data?" For the example above, a fair answer is:
+The client from the opening may put it in a security questionnaire: "Do you or your sub-processors
+train on our data?" Paste this and adapt it. It matches the example record above:
 
 > We send support ticket text to the OpenAI API. OpenAI states that API data is not used to train or
 > improve its models unless we opt in, and we have not opted in. OpenAI also states that it may use
@@ -210,29 +208,39 @@ Three lines need more than a search:
 > logs for up to 30 days, or longer in the cases it lists. We do not use features that store the
 > content for longer.
 
-Avoid "your data is never stored". By default, it is not true for any of the three.
-
-Whether a retention period is acceptable under your contracts, or under a law such as the GDPR or
-HIPAA, is a question for your lawyer or data protection officer. OpenAI, for example, requires a
-signed [business associate
+Avoid "your data is never stored". By default, it is not true for any of the three. If you handle
+health data, OpenAI requires a signed [business associate
 agreement](https://help.openai.com/en/articles/8660679-getting-a-business-associate-agreement-for-the-openai-api)
-before you send protected health information through its API.
+before you send protected health information through its API. This article is not legal advice.
 
-## What changes often
+## What changed, and in which direction
 
-During 2026 the list of models that require 30-day retention changed, and so did the rules on who
-can get zero retention and the default for Gemini logs. Read the pages again before you repeat
-anything from here, and date your answer.
+The arrows are my judgement: ↓ means more of your data is kept or used than before, ↑ means less.
+
+- **Anthropic, personal plans ↓** [28 August
+  2025](https://www.anthropic.com/news/updates-to-our-consumer-terms): announced that it would train
+  on chats when the setting is on, and keep them for up to five years, up from 30 days.
+- **Anthropic, API ↓ then ↑** [9 June
+  2026](https://privacy.claude.com/en/articles/15425996-data-retention-practices-for-covered-models):
+  Covered Models began to require 30-day retention, a change only for organizations that had zero
+  retention. Opus 5.6 joined on 21 December. Since [23
+  November](https://platform.claude.com/docs/en/release-notes/overview), a beta lets eligible
+  organizations use such models with zero retention.
+- **OpenAI, API ↓** [29 May 2026](https://developers.openai.com/api/docs/changelog): cached prompts
+  are kept for up to 24 hours by default, no longer only in memory, unless you have zero retention.
+- **Google, API ↓** [26 October 2026](https://ai.google.dev/gemini-api/docs/changelog): new paid
+  projects store "Generate Content" requests by default.
+
+Read the pages again before you repeat anything from here, and date your answer.
 
 ## Send less
 
 Everything above is about data that has already left. Take one real prompt from your application and
-ask which fields the model needs. Drop the others. Replace the identifiers that the model only has
-to repeat back, and put the real values into the reply yourself.
+drop the fields that the model does not need. Replace the identifiers that the model only has to
+repeat back, and put the real values into the reply yourself.
 
-You can do that in your own code. [LLM-Shield-Proxy](/docs/proxy), the open-source project that I
-maintain, does it in front of an existing application. It does not find everything, and its
-[limits](/docs/limitations) are listed.
+[LLM-Shield-Proxy](/docs/proxy), the open-source project that I maintain, does this in front of an
+existing application. It does not find everything, and its [limits](/docs/limitations) are listed.
 
 **Next step.** Take one made-up prompt that looks like yours and see what a provider would get:
 
