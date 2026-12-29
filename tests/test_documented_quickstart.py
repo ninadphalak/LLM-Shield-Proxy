@@ -332,9 +332,10 @@ def test_compose_demo_key_is_accepted_by_the_compose_proxy():
     assert demo_default, "examples/demo.py no longer reads its proxy key from SHIELD_VIRTUAL_KEY"
     assert demo_default.group(1) in compose_keys
 
-    # The upstream is OpenAI, so the proxy swaps in OPENAI_API_KEY; it must be passed through.
-    assert env.get("UPSTREAM_BASE_URL") == "https://api.openai.com"
-    assert "OPENAI_API_KEY" in env
+    # No address, so that the path picks the provider. The demo calls an OpenAI path, which needs
+    # OPENAI_API_KEY; the other two keys are passed on when they are set.
+    assert "UPSTREAM_BASE_URL" not in env
+    assert {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"} <= set(env)
 
     ports = compose["services"]["llm-shield-proxy"]["ports"]
     assert all(str(p).startswith("127.0.0.1:") for p in ports), (

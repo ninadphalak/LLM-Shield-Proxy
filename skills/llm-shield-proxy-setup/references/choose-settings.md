@@ -25,9 +25,9 @@ folder [are read again without a restart](https://llmshieldproxy.com/docs/deploy
 
 | Provider | `UPSTREAM_BASE_URL` | Key setting |
 | :--- | :--- | :--- |
-| OpenAI | leave unset (`https://api.openai.com`) | `OPENAI_API_KEY` |
-| Anthropic | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
-| Gemini API, called with Google's own SDK | `https://generativelanguage.googleapis.com` | `GEMINI_API_KEY` |
+| OpenAI | leave unset | `OPENAI_API_KEY` |
+| Anthropic | leave unset | `ANTHROPIC_API_KEY` |
+| Gemini API, called with Google's own SDK | leave unset | `GEMINI_API_KEY` |
 | Gemini API, called with an OpenAI SDK | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | Azure OpenAI | `https://<resource>.openai.azure.com` | `UPSTREAM_API_KEY` |
 | Amazon Bedrock with a Bedrock API key | `https://bedrock-runtime.<region>.amazonaws.com` | `UPSTREAM_API_KEY` |
@@ -37,16 +37,28 @@ folder [are read again without a restart](https://llmshieldproxy.com/docs/deploy
 | Together | `https://api.together.xyz/v1` | `UPSTREAM_API_KEY` |
 | Another OpenAI-compatible API, such as a company gateway | its base URL | `UPSTREAM_API_KEY` |
 | Another API in Anthropic's format, such as a company gateway | its base URL, without `/v1` | `UPSTREAM_API_KEY` |
-| A model server of your own, such as Ollama, vLLM or LM Studio | its base URL, without `/v1` | `UPSTREAM_API_KEY`, any value if the server asks for none |
+| A model server of your own, such as Ollama, vLLM or LM Studio | its base URL, without `/v1` | none for a local address that asks for no key, otherwise `UPSTREAM_API_KEY` |
+| Any of these next to another provider, with a name: clients use `/<name>/v1` | leave unset. Add the address to `EXTRA_PROVIDERS` as `name=address KEY_VARIABLE` | a variable of its own, or none |
+
+One proxy serves OpenAI, Anthropic and Gemini with no address: give it each provider's key, and the path a
+client calls decides the provider (1.16.0 or later). With only an OpenAI key, a request for
+Claude or Gemini gets HTTP 400 that names the key to set.
+An `UPSTREAM_BASE_URL`, even the default one, turns the choice by path off: remove it from the set-up. Up to
+1.15.0, set it for Anthropic (`https://api.anthropic.com`) and for Gemini
+(`https://generativelanguage.googleapis.com`), one proxy for each provider. A local model server that asks for
+no key also needs `UPSTREAM_API_KEY=unused` there.
 
 With a model server on the person's machine and the proxy in Docker, `localhost` does not reach it: see
 [a model server of your own](https://llmshieldproxy.com/docs/proxy#a-model-server-of-your-own-ollama-vllm-lm-studio).
 If the machine reaches the provider only through a company HTTP proxy, see
 [the proxy settings for that](https://llmshieldproxy.com/docs/deployment#core-proxy-settings).
 
-One proxy has one `UPSTREAM_BASE_URL`. For two providers, the simplest way is one copy of the proxy
-for each, on different ports
-([other ways](https://llmshieldproxy.com/docs/coding-agents#one-proxy-for-two-providers)). Or, if the project uses LiteLLM, use its guardrail
+A provider other than OpenAI, Anthropic and Gemini is not chosen by path. Next to another provider it needs a
+name in `EXTRA_PROVIDERS`, 1.16.0 or later
+([how](https://llmshieldproxy.com/docs/deployment#a-local-model-or-another-provider-next-to-the-cloud-ones)):
+`EXTRA_PROVIDERS="ollama=http://localhost:11434,openrouter=https://openrouter.ai/api/v1 OPENROUTER_API_KEY"`.
+The second word is the name of the variable that holds the key, never the key. That variable cannot be one of
+the proxy's own settings, such as `DEEPSEEK_API_KEY`. Or, if the project uses LiteLLM, use its guardrail
 ([wire-clients.md](wire-clients.md#litellm)).
 
 For Amazon Bedrock with an AWS role, read

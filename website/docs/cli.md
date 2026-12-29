@@ -83,7 +83,8 @@ proxy when the agent exits. Everything after the agent name goes to the agent un
 needs your provider key (`ANTHROPIC_API_KEY` for Claude Code, `OPENAI_API_KEY` for Codex CLI,
 `GEMINI_API_KEY` for Gemini CLI). With no
 key set, Claude Code uses [its own claude.ai login](coding-agents.md#with-a-claudeai-login).
-Gemini CLI does not work with a Google login.
+Gemini CLI does not work with a Google login. `agent gemini` and the claude.ai login need version 1.16.0 or
+later.
 `--dry-run` prints what it would run without starting anything. See
 [Coding agents](coding-agents.md#one-command-for-claude-code-and-codex-cli).
 

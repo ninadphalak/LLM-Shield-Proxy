@@ -45,8 +45,9 @@ kubectl create secret generic llm-shield-keys \
 You can generate a client key with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
-The name of the provider key depends on where requests go: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`GEMINI_API_KEY` or `DEEPSEEK_API_KEY`. For any other host use `UPSTREAM_API_KEY`.
+One proxy serves OpenAI, Anthropic and Gemini: add `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` to the same Secret,
+and the path a client calls decides the provider (1.16.0 or later). With only an OpenAI key, a request for Claude or Gemini gets
+HTTP 400 that names the key to set. For DeepSeek use `DEEPSEEK_API_KEY`, and for any other address `UPSTREAM_API_KEY`.
 
 An encryption key, `SHIELD_ENCRYPTION_KEY`, is not needed for a first install. Add it to the same
 Secret if you use the `STATELESS_CRYPTO` masking mode, if you want stream digest receipts, or if
@@ -63,13 +64,30 @@ envFrom:
       name: llm-shield-keys
 ```
 
-Requests go to `https://api.openai.com` by default. For another upstream add:
+Nothing else is needed for OpenAI, Anthropic and Gemini. To send every request to one other address, such as a
+company gateway, add:
 
 ```yaml
 extraEnv:
   - name: UPSTREAM_BASE_URL
     value: https://llm.example.com
 ```
+
+To serve another provider next to them under `/<name>/v1` (1.16.0 or later), take its key from a Secret:
+
+```yaml
+extraEnv:
+  - name: EXTRA_PROVIDERS
+    value: "openrouter=https://openrouter.ai/api/v1 OPENROUTER_API_KEY"
+  - name: OPENROUTER_API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: openrouter
+        key: api-key
+```
+
+A provider on a port other than 443, such as a model server in the cluster, also needs a rule in
+`networkPolicy.extraEgress`.
 
 ### 3. Install the chart
 

@@ -86,7 +86,8 @@ message, with the options and your recommendation. Skip each question the projec
    [kubernetes-production.md](references/kubernetes-production.md). If all model calls go through their own Envoy, read
    [envoy.md](references/envoy.md), which is experimental.
 3. **Which provider?** OpenAI, Anthropic, or another one with its base URL. *Recommended: the one the
-   project uses now.* If its certificate comes from the company's own authority, read
+   project uses now.* If the project calls more than one, or a local model
+   too, one proxy serves them all: see [choose-settings.md](references/choose-settings.md#provider). If its certificate comes from the company's own authority, read
    [https.md](references/https.md#a-provider-or-gateway-with-a-private-certificate). If they want a second provider
    for when the first is down, or answers take minutes, read [failover.md](references/failover.md).
 4. **Who calls the proxy?** Only this machine, or other machines too. *Recommended: only this

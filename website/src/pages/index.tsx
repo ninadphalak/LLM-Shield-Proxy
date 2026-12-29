@@ -26,6 +26,7 @@ llm-shield-proxy demo`;
 const START_PROXY = String.raw`docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e OPENAI_API_KEY \
+  -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest`;
 
 const CHANGE_CLIENT = `from openai import OpenAI
@@ -227,7 +228,7 @@ function YourApp(): ReactNode {
       <div className="container">
         <Heading as="h2">Then put it in front of your app</Heading>
         <p className={styles.lead}>
-          Start the proxy. It reads your provider key from the shell, so your app no longer needs it:
+          Start the proxy. It reads your provider keys from the shell, so your app no longer needs them. One key is enough:
         </p>
         <CodeBlock language="bash">{START_PROXY}</CodeBlock>
         <p className={styles.lead}>Then change the base URL and the key in your app. The rest of your code stays the same:</p>

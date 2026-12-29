@@ -19,8 +19,9 @@ services:
     restart: unless-stopped
 ```
 
-- For another provider, add `UPSTREAM_BASE_URL` and change the name of the key:
-  see [choose-settings.md](choose-settings.md#provider).
+- For Anthropic or Gemini, use `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, also next to the OpenAI key, and set no
+  address (1.16.0 or later). For another provider see
+  [choose-settings.md](choose-settings.md#provider).
 - Add one line under `environment` for each other setting of the plan.
 - There is no `ports` entry. The other services reach the proxy by its service name, and nothing
   outside the Compose network can. If a program on the host must reach it, add

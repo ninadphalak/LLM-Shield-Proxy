@@ -53,12 +53,15 @@ envFrom:
 extProc:
   enabled: false
 
-# Only for a provider other than OpenAI, and for the other settings of the plan.
+# Only for the other settings of the plan. This one adds a named provider (1.16.0 or later).
+# Anthropic and Gemini need only their key in the Secret, and no address.
 extraEnv:
-  - name: UPSTREAM_BASE_URL
-    value: https://api.anthropic.com
+  - name: EXTRA_PROVIDERS
+    value: "openrouter=https://openrouter.ai/api/v1 OPENROUTER_API_KEY"
 ```
 
+- The key of a named provider, here `OPENROUTER_API_KEY`, goes in the same Secret. A provider on another port
+  than 443, such as a model server, also needs a rule in `networkPolicy.extraEgress`.
 - Leave `extraEnv` out if nothing needs it. Do not set `PORT` there: the proxy listens on 8000 in the
   pod. The Service's port is `service.httpPort`.
 - Put a value that `extraEnv` holds in quotes if it is `true`, `false` or a number.

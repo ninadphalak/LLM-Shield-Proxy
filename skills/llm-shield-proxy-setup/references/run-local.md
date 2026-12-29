@@ -6,8 +6,8 @@ Pin a version. The newest one is on the
 [releases page](https://github.com/ninadphalak/LLM-Shield-Proxy/releases); proxy releases have tags
 like `vX.Y.Z`. Replace `X.Y.Z` below.
 
-The examples are for OpenAI. For another provider, add `UPSTREAM_BASE_URL` and change the name of the
-key: see [choose-settings.md](choose-settings.md#provider).
+The examples are for OpenAI. For Anthropic or Gemini, use `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, also
+next to the OpenAI key, and set no address (1.16.0 or later). For another provider see [choose-settings.md](choose-settings.md#provider).
 
 ## Keys
 

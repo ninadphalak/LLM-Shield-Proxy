@@ -215,8 +215,19 @@ envFrom: []
 
 # Any other setting from the deployment guide, as plain env entries.
 extraEnv: []
+#  Anthropic and Gemini next to OpenAI need their key only, and no address (1.16.0 or later). Put
+#  ANTHROPIC_API_KEY in the Secret of envFrom, or take it from another Secret:
+#  - name: ANTHROPIC_API_KEY
+#    valueFrom: {secretKeyRef: {name: anthropic, key: api-key}}
+#  A local model or another provider, served under /<name>/v1. The word after the address is the
+#  variable that holds its key. A port other than 443 also needs a rule in networkPolicy.extraEgress.
+#  - name: EXTRA_PROVIDERS
+#    value: "openrouter=https://openrouter.ai/api/v1 OPENROUTER_API_KEY"
+#  - name: OPENROUTER_API_KEY
+#    valueFrom: {secretKeyRef: {name: openrouter, key: api-key}}
+#  UPSTREAM_BASE_URL sends every request to one address:
 #  - name: UPSTREAM_BASE_URL
-#    value: https://api.openai.com
+#    value: https://llm.example.com
 
 # Files and folders for the container, whose own file system is read-only: a policies file, a
 # private CA, client certificates, an audit signing key, a disk for the audit log. Written as in a

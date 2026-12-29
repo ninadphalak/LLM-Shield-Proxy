@@ -61,21 +61,28 @@ The `skills` command is a separate project and needs Node.js.
 
 ## Quick start
 
-Start the proxy with your provider's key, then point the SDK at it. With these commands, names of
+Start the proxy with your provider keys, then point the SDK at it. One container serves OpenAI and
+Anthropic: the path your client calls decides where the request goes. With these commands, names of
 people reach the provider as written; to replace them,
 [set up name detection](website/docs/features/data-protection-pii-redaction/bring-your-own-name-model.md).
 On Windows PowerShell, write each `docker` command on one line without the `\`; the
 [docs quick start](website/docs/proxy.md#without-docker) has PowerShell commands for running without Docker.
 Already on LiteLLM, Open WebUI or n8n? [Use it with the tools you have](website/docs/use-with-your-tools.md).
 
-**OpenAI**
-
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e OPENAI_API_KEY \
+  -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
+
+One provider key is enough, because `-e NAME` passes nothing when the variable is not set. With only an
+Anthropic key, a request for OpenAI gets HTTP 400 `provider_key_missing`, and the message says which key
+to set. With only an OpenAI key, a Claude request gets HTTP 400 that says to set `ANTHROPIC_API_KEY`, and
+nothing is sent. Gemini works the same way: add `-e GEMINI_API_KEY` and use Google's own SDK.
+
+**OpenAI**
 
 ```python
 from openai import OpenAI
@@ -88,15 +95,7 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-**Anthropic** (remove the first container with `docker rm -f shield` before you start this one)
-
-```bash
-docker run -d --name shield -p 127.0.0.1:8000:8000 \
-  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
-  -e UPSTREAM_BASE_URL=https://api.anthropic.com \
-  -e ANTHROPIC_API_KEY \
-  ghcr.io/ninadphalak/llm-shield-proxy:latest
-```
+**Anthropic**, with the same container
 
 ```python
 from anthropic import Anthropic
@@ -115,9 +114,10 @@ image built from that commit. A stand-in plays the provider, so CI can check wha
 [What is tested, and how](website/docs/what-is-tested.md) lists every other path.
 
 - `VALID_VIRTUAL_KEYS` lists the keys your clients send to the proxy. Any other key gets a 401.
-- The provider key stays on the proxy, so clients never hold it.
-- For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and
-  `UPSTREAM_API_KEY`. The settings most set-ups need are in [`.env.example`](.env.example) and the
+- The provider keys stay on the proxy, so clients never hold them.
+- Another provider, such as Azure OpenAI, OpenRouter, Groq, a company gateway or a local Ollama, needs
+  [a name in `EXTRA_PROVIDERS`](website/docs/deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones),
+  or `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`, which send every request to that one address. The settings most set-ups need are in [`.env.example`](.env.example) and the
   [deployment guide](website/docs/deployment.md). The full list is in
   [`config.py`](llm_shield_proxy/core/config.py).
 - **A value in your system prompt does not come back.** If the prompt says "write to help@acme.com",

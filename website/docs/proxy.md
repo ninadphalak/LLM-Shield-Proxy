@@ -27,29 +27,41 @@ the proxy and how each one is tested.
 
 ## Put it in front of your provider
 
-The proxy needs two keys:
+The proxy needs two kinds of key:
 
 - `VALID_VIRTUAL_KEYS`: the keys your clients send to the proxy. Any other key gets a 401.
-- A provider key, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`: what the proxy sends upstream. Your
-  clients never hold it. `-e OPENAI_API_KEY` hands the container the key that is already in your
+- Your provider keys, such as `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`: what the proxy sends upstream.
+  Your clients never hold them. `-e OPENAI_API_KEY` hands the container the key that is already in your
   shell.
 
 `sk-my-client-key` is a made-up client key. It is acceptable while the proxy listens on
 `127.0.0.1` only, as it does here. Replace it before anything else can reach the port.
 
-The two examples use the same container name and port. Remove one with `docker rm -f shield` before you
-start the other.
-
 On Windows PowerShell, write each `docker` command on one line without the `\`.
 
-### OpenAI
+One container serves OpenAI and Anthropic. The path your client calls decides where the request goes.
+This needs version 1.16.0 or later.
 
 ```bash
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e OPENAI_API_KEY \
+  -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
+
+One provider key is enough, because `-e NAME` passes nothing when the variable is not set:
+
+- With only an Anthropic key, a request for OpenAI gets HTTP 400 `provider_key_missing`, and the message
+  says which key to set.
+- With only an OpenAI key, a Claude request gets HTTP 400 with a message that says to set
+  `ANTHROPIC_API_KEY`, and nothing is sent.
+
+Gemini works the same way: add `-e GEMINI_API_KEY` and use Google's own SDK. Azure OpenAI, OpenRouter,
+Groq and company gateways are not chosen by path. They need
+[a name or an address](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones).
+
+### OpenAI
 
 ```python
 from openai import OpenAI
@@ -64,13 +76,7 @@ print(reply.choices[0].message.content)
 
 ### Anthropic
 
-```bash
-docker run -d --name shield -p 127.0.0.1:8000:8000 \
-  -e VALID_VIRTUAL_KEYS=sk-my-client-key \
-  -e UPSTREAM_BASE_URL=https://api.anthropic.com \
-  -e ANTHROPIC_API_KEY \
-  ghcr.io/ninadphalak/llm-shield-proxy:latest
-```
+The same container:
 
 ```python
 from anthropic import Anthropic
@@ -87,7 +93,8 @@ print("".join(block.text for block in reply.content if block.type == "text"))
 ### Without Docker
 
 With Python 3.11 or later, after `pip install llm-shield-proxy`. For Anthropic, set
-`ANTHROPIC_API_KEY` and `UPSTREAM_BASE_URL=https://api.anthropic.com` in place of `OPENAI_API_KEY`:
+`ANTHROPIC_API_KEY` too, or in place of `OPENAI_API_KEY`. Do not set `UPSTREAM_BASE_URL`: it sends every
+request to one address.
 
 <Tabs groupId="shell">
 <TabItem value="bash" label="bash">
@@ -144,33 +151,50 @@ message says which key is wrong:
 |---|---|
 | `Invalid Proxy API Key` | The key your client sent is not in `VALID_VIRTUAL_KEYS`. |
 | `Upstream provider API Key is missing` | HTTP 400, or 500 up to 1.15.0. The provider key was not set in the shell that started the proxy. |
+| `/v1/messages is a path of Anthropic` (or another path and provider) | HTTP 400. The proxy has no key for that provider. Set the one the message names and start the proxy again. |
 | `Upstream provider answered HTTP 401` | The provider rejected the provider key. |
 
-For another provider with an OpenAI-compatible API, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`:
-[Deployment](deployment.md).
+For another provider with an OpenAI-compatible API, give it
+[a name in `EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones), or set
+`UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY` to send every request to it.
 
 ### A model server of your own (Ollama, vLLM, LM Studio)
 
 Your client sends a key from `VALID_VIRTUAL_KEYS`, as with any provider. The proxy does not pass it on.
+A model server that asks for no key needs none here either. There are two ways. Both need version 1.16.0 or
+later.
 
-From version 1.16.0 on, a local model server that asks for no key needs no `UPSTREAM_API_KEY`. The proxy
-then sends it no key at all. A local address is `localhost`, `host.docker.internal`, a loopback or private
-IP address, or a name without a dot, such as the Compose service `ollama`. Any other address needs
-`UPSTREAM_API_KEY`, or a name in [`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones).
-Up to 1.15.0 every address needs a value there, so these examples set `UPSTREAM_API_KEY=unused`. That
-still works: the server gets the value as a bearer token. We ran this once by hand with Ollama 0.40.26 and
-the model `qwen2.5:0.5b`, on Windows, with the proxy on the same computer and in Docker Desktop.
+**Next to your cloud providers.** Give the server a name in
+[`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones), and point the
+client at `http://127.0.0.1:8000/ollama/v1`:
 
-For Ollama on the same machine, with the proxy installed by pip:
+```bash
+export VALID_VIRTUAL_KEYS=sk-my-client-key
+export EXTRA_PROVIDERS="ollama=http://localhost:11434"
+llm-shield-proxy --host 127.0.0.1 --port 8000
+```
+
+With `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` set as well, the same proxy serves them too.
+
+**As the only provider.** Set `UPSTREAM_BASE_URL` to a local address, and point the client at
+`http://127.0.0.1:8000/v1`:
 
 ```bash
 export VALID_VIRTUAL_KEYS=sk-my-client-key
 export UPSTREAM_BASE_URL=http://localhost:11434
-export UPSTREAM_API_KEY=unused
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
 
-In Windows PowerShell, write `$env:UPSTREAM_API_KEY = "unused"`, and the same for the other two.
+A local address is `localhost`, `host.docker.internal`, a loopback or private IP address, or a name without
+a dot, such as the Compose service `ollama`. Any other address needs `UPSTREAM_API_KEY`, or a name in
+`EXTRA_PROVIDERS`.
+
+In Windows PowerShell, write `$env:UPSTREAM_BASE_URL = "http://localhost:11434"`, and the same for the others.
+Up to 1.15.0 only the second way exists, and it needs `UPSTREAM_API_KEY=unused` as well.
+
+We ran Ollama 0.40.26 with the model `qwen2.5:0.5b` once by hand, on Windows, with the proxy on the same
+computer and in Docker Desktop. Other OpenAI-compatible servers, such as vLLM and LM Studio, were tested with
+a stand-in only.
 
 With the proxy in Docker, `localhost` is the container itself, and the request gets HTTP 503,
 `Could not connect to the upstream provider`. Use `host.docker.internal` for your machine:
@@ -180,11 +204,11 @@ docker run -d --name shield -p 127.0.0.1:8000:8000 \
   --add-host=host.docker.internal:host-gateway \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e UPSTREAM_BASE_URL=http://host.docker.internal:11434 \
-  -e UPSTREAM_API_KEY=unused \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
 
-No other setting is needed to reach a private address set in `UPSTREAM_BASE_URL`.
+With a named provider, write `-e EXTRA_PROVIDERS=ollama=http://host.docker.internal:11434` in place of the
+`UPSTREAM_BASE_URL` line. No other setting is needed to reach a private address set in either.
 
 On Linux, `--add-host` is what makes the name work, and a model server that listens on `127.0.0.1`
 only still cannot be reached through it. Either make the model server listen on an address the
@@ -195,7 +219,6 @@ docker run -d --name shield --network host \
   -e HOST=127.0.0.1 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
   -e UPSTREAM_BASE_URL=http://127.0.0.1:11434 \
-  -e UPSTREAM_API_KEY=unused \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
 
