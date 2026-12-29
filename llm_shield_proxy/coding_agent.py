@@ -136,13 +136,19 @@ class AgentSpec:
     name: str
     command: str
     default_upstream: str
+    resume_args: str  # what goes after the agent's name to resume a session
 
 
 AGENTS: Dict[str, AgentSpec] = {
-    "claude": AgentSpec(name="Claude Code", command="claude", default_upstream="https://api.anthropic.com"),
-    "codex": AgentSpec(name="Codex CLI", command="codex", default_upstream="https://api.openai.com"),
+    "claude": AgentSpec(
+        name="Claude Code", command="claude", default_upstream="https://api.anthropic.com", resume_args="--resume <id>"
+    ),
+    "codex": AgentSpec(name="Codex CLI", command="codex", default_upstream="https://api.openai.com", resume_args="resume <id>"),
     "gemini": AgentSpec(
-        name="Gemini CLI", command="gemini", default_upstream="https://generativelanguage.googleapis.com"
+        name="Gemini CLI",
+        command="gemini",
+        default_upstream="https://generativelanguage.googleapis.com",
+        resume_args="--resume <id>",
     ),
 }
 
@@ -574,6 +580,17 @@ def describe(plan: LaunchPlan, settings_path: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
+def resume_hint(plan: LaunchPlan) -> str:
+    """How to resume through the proxy. The agent's own resume line leaves the launcher out."""
+    spec = AGENTS[plan.agent]
+    # Another provider must be named again, or the resumed session goes to the default one.
+    upstream = "" if plan.upstream == spec.default_upstream else f"--upstream {plan.upstream} "
+    return (
+        f"llm-shield-proxy: to resume through the proxy, run: llm-shield-proxy agent {upstream}{plan.agent} "
+        f"{spec.resume_args} (<id> is the one {spec.name} printed)"
+    )
+
+
 def run(plan: LaunchPlan, *, proxy_log: Optional[str] = None, quiet: bool = False) -> int:
     """Start the proxy, run the agent in this terminal, stop the proxy. Returns the agent's code."""
     spec = AGENTS[plan.agent]
@@ -615,9 +632,13 @@ def run(plan: LaunchPlan, *, proxy_log: Optional[str] = None, quiet: bool = Fals
                 )
                 for note in plan.notes:
                     print(f"llm-shield-proxy: {note}", file=sys.stderr)
-            return _run_agent(argv, plan, proxy, log_path)
+            code = _run_agent(argv, plan, proxy, log_path)
         finally:
             stop(proxy)
+    # Last, after the agent's own lines. Not for a run from a script, which has no terminal as input.
+    if not quiet and sys.stdin is not None and sys.stdin.isatty():
+        print(resume_hint(plan), file=sys.stderr)
+    return code
 
 
 def _run_agent(argv: List[str], plan: LaunchPlan, proxy: "subprocess.Popen[bytes]", log_path: Path) -> int:
