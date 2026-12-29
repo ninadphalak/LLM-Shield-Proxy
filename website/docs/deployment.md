@@ -241,7 +241,8 @@ local = OpenAI(base_url="http://localhost:8000/ollama/v1", api_key="<proxy key>"
 
 Ollama's own API works too, for example `http://localhost:8000/ollama/api/chat`. Give Ollama's address without `/v1` for that.
 Other servers with an OpenAI-compatible API, such as vLLM, LM Studio or llama.cpp, are set up the same way; we tested with a
-stand-in, not with each server.
+stand-in, not with each server. We ran Ollama 0.40.26 with the model `qwen2.5:0.5b` once by hand, on Windows, with the proxy on
+the same computer and in Docker Desktop: `/ollama/v1/chat/completions`, whole and streamed, and `/ollama/api/chat`.
 
 A provider that needs a key gets the name of the environment variable that holds it, after a space:
 
