@@ -73,6 +73,8 @@ EXTRA_PROVIDERS="ollama=http://host.docker.internal:11434,openrouter=https://ope
 - **Values in your system prompt** come back as stand-ins, not as the real ones. If the model has to tell the user your
   own address, list it in `REDACTION_ALLOW_VALUES` on the proxy.
 - Chat models only. No text completion mode and no Responses API.
+- The plug-in cannot be used with DeepInfra, or with Cloudflare AI Gateway at its `/compat` address. It always adds `/v1`
+  to the proxy's address, and these two addresses need a path without it.
 
 ## Support
 
