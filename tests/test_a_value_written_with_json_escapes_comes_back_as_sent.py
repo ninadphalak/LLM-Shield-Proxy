@@ -43,12 +43,14 @@ def _limits(monkeypatch):
     monkeypatch.setattr(settings, "RATE_LIMIT_BURST", 10**6)
 
 
-def _request(route: str, text: str, cut: int | None) -> dict:
+def _request(route: str, text: str, cut: int | None, arguments: str | None = None) -> dict:
+    """`text` as a tool result, and as the arguments of the call unless those are given."""
+    arguments = text if arguments is None else arguments
     body = {"model": "gpt-4o", "stream": cut is not None}
     if route == "responses":
-        call = {"type": "function_call", "call_id": "c1", "name": "f", "arguments": text}
+        call = {"type": "function_call", "call_id": "c1", "name": "f", "arguments": arguments}
         return {**body, "input": [call, {"type": "function_call_output", "call_id": "c1", "output": text}]}
-    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": text}}
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": arguments}}
     asked = {"role": "assistant", "content": None, "tool_calls": [call]}
     return {**body, "messages": [{"role": "user", "content": "hi"}, asked, {"role": "tool", "tool_call_id": "c1", "content": text}]}
 
@@ -109,12 +111,8 @@ def _received(route: str, response: httpx.Response, streamed: bool) -> set[tuple
     return {(arguments, "".join(delta.get("content") or "" for delta in deltas))}
 
 
-@pytest.mark.parametrize("route", ["chat/completions", "responses"])
-@pytest.mark.parametrize("name", list(SENT))
-@pytest.mark.parametrize("mode", ["STRUCTURAL_TAG", "SYNTHETIC"])
-def test_the_json_text_a_model_repeats(httpx_mock, monkeypatch, mode, name, route):
-    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", mode)
-    text = SENT[name]
+def _check_every_cut(httpx_mock, route: str, text: str, arguments: str, expected: str) -> None:
+    """The model repeats the arguments and the tool result, whole and cut at every place."""
     cut: int | None = None
     httpx_mock.add_callback(lambda request: _provider(cut)(request), method="POST")
     wrong: dict[object, set[tuple[str, str]]] = {}
@@ -122,16 +120,44 @@ def test_the_json_text_a_model_repeats(httpx_mock, monkeypatch, mode, name, rout
     while cut is None or cut < length:
         # A new session each time: the same request again and again in one session is refused as a loop.
         headers = {"Authorization": "Bearer " + "sk-" + "proj-escape-test", "X-Session-ID": f"as-sent-{next(_sessions)}"}
-        response = client.post(f"/v1/{route}", headers=headers, json=_request(route, text, cut))
+        response = client.post(f"/v1/{route}", headers=headers, json=_request(route, text, cut, arguments))
         assert response.status_code == 200, response.text
         sent = json.loads(httpx_mock.get_requests()[-1].content)
-        length = len(sent["input"][1]["output"] if route == "responses" else sent["messages"][2]["content"])
+        held = [sent["input"][0]["arguments"], sent["input"][1]["output"]] if route == "responses" else [
+            sent["messages"][1]["tool_calls"][0]["function"]["arguments"], sent["messages"][2]["content"]
+        ]
+        assert not [one for one in held if BS + "u00" in one or "Tr0ub4dor" in one or "MIIEv" in one]
+        length = max(map(len, held))
         received = _received(route, response, cut is not None)
-        if received != {(text, text)}:
+        if received != {(expected, text)}:
             wrong["whole" if cut is None else cut] = received
         cut = 1 if cut is None else cut + 1
 
     assert not wrong, (len(wrong), next(iter(wrong.items())))
+
+
+both_routes = pytest.mark.parametrize("route", ["chat/completions", "responses"])
+
+
+@both_routes
+@pytest.mark.parametrize("name", list(SENT))
+@pytest.mark.parametrize("mode", ["STRUCTURAL_TAG", "SYNTHETIC"])
+def test_the_json_text_a_model_repeats(httpx_mock, monkeypatch, mode, name, route):
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", mode)
+    _check_every_cut(httpx_mock, route, SENT[name], SENT[name], SENT[name])
+
+
+@both_routes
+@pytest.mark.parametrize("key", ["old_string", "old_str", "new_string", "new_str"])
+@pytest.mark.parametrize("name", ["umlaut", "slash-inside", "private-key"])
+def test_an_edit_of_a_json_file_names_the_text_of_the_file(httpx_mock, monkeypatch, name, key, route):
+    """The tool looks for the string in the file, or writes it there: it needs the escapes of the file."""
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
+    [written] = [one for one in WRITTEN.values() if f': "{one}"}}' in SENT[name]]
+    arguments, expected = ('{"path": "a.json", "' + key + '": "' + one + '"}' for one in (written, written.replace(BS, BS * 2)))
+    assert json.loads(expected)[key] in SENT[name]
+
+    _check_every_cut(httpx_mock, route, SENT[name], arguments, expected)
 
 
 # The text between the quotes of a JSON string, for one value each.
@@ -167,6 +193,8 @@ AS_BEFORE = {
     "json-file-in-a-json-file": (lambda one: _file(_file('{"v": "x ' + one + '"}')), True),
     "env-file": (lambda one: _file(f'A=1\nV="{one}"\n'), True),
     "env-file-plain": (lambda one: _file(f"A=1\nV={one}\n"), True),
+    "edit-from": (lambda one: '{"old_string": "' + one + '", "new_string": "x"}', True),
+    "edit-to": (lambda one: '{"edits": [{"old_str": "x", "new_str" : "' + one + '"}]}', True),
     "shell-file": (lambda one: _file(f"export V='{one}'\n"), True),
 }
 
@@ -210,7 +238,7 @@ def _ask(httpx_mock, name: str, place: str, cut: int | None) -> tuple[str, str]:
 def test_every_place_is_right_or_as_it_was(httpx_mock, monkeypatch, name, place):
     """Without the note that a value is held as JSON writes it, every value is restored as in 1.16.0."""
     monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", "STRUCTURAL_TAG")
-    put, _ = {**FIXED, **AS_BEFORE}[place]
+    put, in_arguments = {**FIXED, **AS_BEFORE}[place]
     at = put("\x00").replace(BS + "u0000", "\x00").index("\x00")
     cuts = [None, 0, *range(max(1, at - 6), at + 4)]
     with monkeypatch.context() as patch:
@@ -223,6 +251,9 @@ def test_every_place_is_right_or_as_it_was(httpx_mock, monkeypatch, name, place)
     received = {cut: got for cut, (_, got) in now.items()}
     if place in AS_BEFORE:
         assert received == {cut: got for cut, (_, got) in before.items()}
+        # And as 1.16.0 wrote it: escaped once more in arguments, as it was found in a text.
+        written = json.dumps(WRITTEN[name])[1:-1] if in_arguments else WRITTEN[name]
+        assert set(received.values()) == {put("<>").replace("<>", written)}
     else:
         assert set(received.values()) == {put("<>").replace("<>", WRITTEN[name])}
 
@@ -274,6 +305,11 @@ def test_replicas_that_share_redis_know_how_a_value_was_written():
         ('{"a": "x' + BS * 2 + '", "b": "', False),  # the outer one ends in a backslash
         ("{\"a\": \"V='", True),
         ('{"a": "V=', True),
+        ('{"old_string": "', True),
+        ('{"new_str" : "', True),
+        ('{"old_string": "x ', False),
+        ('{"the_old_string": "', False),
+        ('{"old_string": "x", "b": "', False),
     ],
 )
 def test_the_place_is_the_same_however_the_text_is_cut(text, quoted):
