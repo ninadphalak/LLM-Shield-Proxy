@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="lsp-grad" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00ff9d"/>
+      <stop offset="1" stop-color="#00a8ff"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 3 L57 12 V29 C57 45 47 56 32 61 C17 56 7 45 7 29 V12 Z"
+        fill="none" stroke="url(#lsp-grad)" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M32 3 L57 12 V29 C57 45 47 56 32 61 Z" fill="url(#lsp-grad)" fill-opacity="0.12"/>
+  <circle cx="32" cy="27" r="7.5" fill="none" stroke="url(#lsp-grad)" stroke-width="3"/>
+  <path d="M32 33 V44" stroke="url(#lsp-grad)" stroke-width="3" stroke-linecap="round"/>
+  <path d="M25 40 H39" stroke="url(#lsp-grad)" stroke-width="3" stroke-linecap="round"/>
+</svg>

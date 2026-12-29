@@ -12,6 +12,7 @@ Below are starting-point configuration recipes for common frameworks.
 |---|---|
 | **LiteLLM** | Built-in guardrail `llm_shield_proxy` (LiteLLM 1.106.0 or later): LiteLLM keeps its model path and calls the Shield to redact and restore. See [Running behind LiteLLM](./features/litellm-integration.md). The other option puts the Shield in front: set the clients' base URL to the proxy (`base_url` in the code, or `OPENAI_BASE_URL` for the OpenAI SDKs), and the proxy calls LiteLLM. That second option is not run in this project's CI. The OpenAI SDKs do not read `OPENAI_API_BASE`: with that name the calls go past the proxy. |
 | **Open WebUI** | Set `OPENAI_API_BASE_URL` in Open WebUI to point to the proxy. See [Open WebUI through the proxy](guides/open-webui.md). |
+| **Dify** | Install the LLM-Shield-Proxy model plug-in, or set the URL of its OpenAI-API-compatible provider to the proxy. See [Dify through the proxy](guides/dify.md). |
 | **LangChain** | Use standard `ChatOpenAI` instantiation with `openai_api_base` set to the proxy. See [the recipe](openwebui-langchain-recipe.md). |
 | **LlamaIndex** | Use the OpenAI LLM adapter with overridden `api_base`. See [the recipe](openwebui-langchain-recipe.md). |
 | **Envoy (`ext_proc`)** | Sample `envoy.yaml` configuring the `ext_proc` gRPC filter to stream HTTP bodies to the proxy over a Unix Domain Socket. |

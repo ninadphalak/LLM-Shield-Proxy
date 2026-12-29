@@ -47,6 +47,7 @@ const sidebars: SidebarsConfig = {
         'openwebui-langchain-recipe',
         'guides/open-webui',
         'guides/n8n',
+        'guides/dify',
         'guides/openrouter',
         'guides/vercel-ai-sdk',
         'pluggable-rbac-engine',
