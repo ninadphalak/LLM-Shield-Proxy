@@ -200,14 +200,55 @@ def _same_shape(sent: object, returned: object) -> bool:
     return isinstance(returned, str)
 
 
+def _parse_same_shape(sent: object, redacted: str) -> object:
+    """The redacted JSON text as an object, or None if it is no JSON of the shape of `sent`."""
+    try:
+        parsed: Final = json.loads(redacted)
+        return parsed if _same_shape(sent, parsed) else None
+    except (ValueError, RecursionError):
+        return None
+
+
+class _ToolInputMisfit(ValueError):
+    """The redacted text of `part["input"]` cannot be put back as an object."""
+
+    def __init__(self, part: MutableRequest) -> None:
+        super().__init__("the redacted tool input has another shape")
+        self.part: Final = part
+
+
 def _write_tool_input(part: MutableRequest, sent: str, redacted: str) -> None:
-    """Puts a redacted `input` back as an object. Raises ValueError if it no longer fits."""
+    """Puts a redacted `input` back as an object, or raises `_ToolInputMisfit`."""
     if redacted == sent:
         return
-    parsed: Final = json.loads(redacted)
-    if not _same_shape(part["input"], parsed):
-        raise ValueError("the redacted tool input has another shape")
+    parsed: Final = _parse_same_shape(part["input"], redacted)
+    if parsed is None:
+        raise _ToolInputMisfit(part)
     part["input"] = parsed
+
+
+def _walk_tool_input(tool_input: object) -> tuple[Sequence[str], Sequence[tuple]]:
+    """Every key name, and every text and number as (container, key, nearest field name, value).
+
+    Unlike `_collect_json_leaves` it has no depth bound: what a bound skips would go out as
+    written. The input was already written as JSON once, so its depth is limited.
+    """
+    names: Final[list] = []  # mutable-ok: accumulator, frozen on return.
+    leaves: Final[list] = []  # mutable-ok: accumulator, frozen on return.
+    pending: Final[list] = [(tool_input, "value")]  # mutable-ok: local walk stack.
+    while pending:
+        node, field = pending.pop()
+        if isinstance(node, dict):
+            names.extend(node)
+            entries = tuple((key, key, value) for key, value in node.items())
+        else:
+            entries = tuple((index, field, value) for index, value in enumerate(node))
+        for key, name, value in entries:
+            if isinstance(value, (dict, list)):
+                pending.append((value, name))
+            elif value is not None and not isinstance(value, bool):
+                leaves.append((node, key, name, value))
+    return tuple(names), tuple(leaves)
 
 
 def _collect_tool_input(part: MutableRequest, slots: _SlotSink) -> None:
@@ -969,14 +1010,49 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
     async def _redact_into(self, slots: Sequence[_Slot], session_id: str) -> None:
         """Redacts every span in `slots` under one vault and writes the result back."""
         redacted: Final = await self._redact(tuple(text for text, _ in slots), session_id)
-        try:
-            for (_, write), replacement in zip(slots, redacted):
+        misfits: Final[list] = []  # mutable-ok: local accumulator.
+        for (_, write), replacement in zip(slots, redacted):
+            try:
                 write(replacement)
-        except (TypeError, ValueError, RecursionError):
-            raise self._unreadable_tool_input() from None
+            except _ToolInputMisfit as misfit:
+                misfits.append(misfit.part)
+        if misfits:
+            await self._redact_value_by_value(misfits, session_id)
+
+    async def _redact_value_by_value(self, parts: Sequence[MutableRequest], session_id: str) -> None:
+        """The fallback for tool inputs whose redacted JSON text could not be read back.
+
+        It costs the request a second redact call, one for all such inputs together. Each
+        value goes in twice: alone, and as `{"field": value}`, so that a value that only its
+        field name gives away is still found. Blocks if the Shield finds something in a value
+        or a key name that cannot be put back.
+        """
+        inputs: Final = tuple(json.loads(json.dumps(part["input"])) for part in parts)
+        walked: Final = tuple(_walk_tool_input(tool_input) for tool_input in inputs)
+        names: Final = tuple(dict.fromkeys(name for found, _ in walked for name in found))
+        leaves: Final = tuple(leaf for _, found in walked for leaf in found)
+        alone: Final = tuple(value if isinstance(value, str) else json.dumps(value) for *_, value in leaves)
+        fields: Final = tuple(json.dumps({name: value}, ensure_ascii=False) for *_, name, value in leaves)
+        redacted: Final = await self._redact((*names, *alone, *fields), session_id)
+        if tuple(redacted[: len(names)]) != names:
+            raise self._unreadable_tool_input()
+        by_value: Final = redacted[len(names) : len(names) + len(leaves)]
+        by_field: Final = redacted[len(names) + len(leaves) :]
+        for index, (node, key, name, value) in enumerate(leaves):
+            if by_field[index] != fields[index]:
+                parsed = _parse_same_shape({name: value}, by_field[index])
+                if isinstance(parsed, dict):
+                    node[key] = next(iter(parsed.values()))
+                    continue
+                if by_value[index] == alone[index]:
+                    raise self._unreadable_tool_input()
+            if by_value[index] != alone[index]:
+                node[key] = by_value[index]
+        for part, tool_input in zip(parts, inputs):
+            part["input"] = tool_input
 
     def _unreadable_tool_input(self) -> GuardrailRaisedException:
-        """Blocks a request whose tool input cannot be sent as JSON text, or read back from it."""
+        """Blocks a request whose tool input cannot be sent as JSON text, or put back after it."""
         return GuardrailRaisedException(
             guardrail_name=self.guardrail_name,
             message="LLM Shield Proxy could not redact the input of an earlier tool call; blocking the request.",

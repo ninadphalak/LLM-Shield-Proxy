@@ -411,7 +411,8 @@ mapping and that the naive single-call version really does reproduce that defect
 - **Input of an earlier tool call, Anthropic format.** A conversation sent to `/v1/messages`
   holds the model's earlier tool calls as `tool_use` blocks. The in-process guardrail checks
   their `input` with its field names, so a value in a field called `password` is replaced too.
-  If the redacted input cannot be read back as JSON of the same shape, it blocks the request with
+  If the redacted input cannot be read back as JSON of the same shape, it checks each value of
+  that input on its own, in a second call. If that cannot be put back either, it blocks the request with
   `LLM Shield Proxy could not redact the input of an earlier tool call; blocking the request.`
   The built-in guardrail checks each value without its field name: an email address, a key in a
   known format or a `NAME=value` line is replaced, and a value that only its field name gives

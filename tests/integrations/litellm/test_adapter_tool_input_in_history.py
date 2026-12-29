@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import secrets
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.crypto_vault import zeroize_crypto_material
 
 _spec = importlib.util.spec_from_file_location(
     "litellm_adapter_harness", Path(__file__).with_name("test_adapter_tool_arguments.py")
@@ -149,12 +151,12 @@ async def test_an_input_with_nothing_to_replace_goes_on_as_it_is(shielded):
     [
         '{"to": "stand-in", "n": 3',  # no JSON
         '["stand-in", 3]',  # another container
-        '{"to": "stand-in"}',  # a field short
+        '{}',  # the fields are gone
         '{"to": ["stand-in"], "n": 3}',  # a list where a text was
         '{"to": "stand-in", "n": null}',
     ],
 )
-async def test_an_answer_that_does_not_fit_the_input_blocks_the_request(shielded, monkeypatch, answer):
+async def test_an_answer_that_never_fits_the_input_blocks_the_request(shielded, monkeypatch, answer):
     module, guardrail, _ = shielded
 
     async def call_shield(_path, _session_id, payload):
@@ -181,3 +183,82 @@ async def test_an_input_too_deep_to_write_as_json_blocks_the_request(shielded):
         await _forwarded(guardrail, request)
 
     assert "blocking the request" in str(raised.value)
+
+
+PERCENT_ENCODED = "jane.doe%40example.com"
+
+
+def _breaks_json(monkeypatch, guardrail) -> None:
+    """The Shield's answer for a whole tool input comes back cut, so the fallback has to run."""
+    call_shield = guardrail._call_shield
+
+    async def cut(path, session_id, payload):
+        body = await call_shield(path, session_id, payload)
+        if path == "/v1/guard/redact":
+            body["texts"] = [text[:-1] if sent.startswith('{"to"') and len(json.loads(sent)) > 1 else text
+                             for sent, text in zip(payload["texts"], body["texts"])]
+        return body
+
+    monkeypatch.setattr(guardrail, "_call_shield", cut)
+
+
+async def _reply_with(guardrail, data: dict) -> dict:
+    reply = {"type": "message", "content": [copy.deepcopy(data["messages"][1]["content"][1])]}
+    return (await guardrail.async_post_call_success_hook(data, None, reply))["content"][0]["input"]
+
+
+@pytest.mark.asyncio
+async def test_a_percent_encoded_address_before_a_quote_goes_out_as_a_stand_in(shielded):
+    _, guardrail, _ = shielded
+    tool_input = {"new_string": f'see "{PERCENT_ENCODED}" now', "to": EMAIL, "password": FIELD_VALUE}
+    data = await _forwarded(guardrail, _anthropic_request(tool_input=tool_input))
+
+    sent = data["messages"][1]["content"][1]["input"]
+    assert [value for value in (PERCENT_ENCODED, EMAIL, FIELD_VALUE) if value in json.dumps(sent)] == []
+    assert list(sent) == list(tool_input)
+    assert sent["new_string"].startswith('see "')
+    assert await _reply_with(guardrail, data) == tool_input
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_checks_each_value_with_its_field_name_in_one_more_call(shielded, monkeypatch):
+    _, guardrail, calls = shielded
+    _breaks_json(monkeypatch, guardrail)
+    deep: dict = {"contact": NESTED_EMAIL}
+    for _ in range(12):  # deeper than the bound of the reply walk
+        deep = {"in": deep}
+    tool_input = {**TOOL_INPUT, "account": deep, "phone": 4155550132}
+    data = await _forwarded(guardrail, _anthropic_request(tool_input=tool_input))
+
+    sent = data["messages"][1]["content"][1]["input"]
+    text = json.dumps(sent, ensure_ascii=False)
+    assert [value for value in (*REAL_VALUES, "4155550132") if value in text] == []
+    assert (sent["attempts"], sent["ratio"], sent["cc"][1]) == (3, 0.5, TOOL_INPUT["cc"][1])
+    assert [path for path, _ in calls] == ["/v1/guard/redact"] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_blocks_when_a_key_name_is_itself_a_value(shielded, monkeypatch):
+    module, guardrail, _ = shielded
+    _breaks_json(monkeypatch, guardrail)
+
+    with pytest.raises(module.GuardrailRaisedException):
+        await _forwarded(guardrail, _anthropic_request(tool_input={"to": "all", "seen": {EMAIL: 1}}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["HMAC", "STATELESS_CRYPTO"])
+async def test_the_input_is_redacted_in_the_modes_that_store_nothing(shielded, monkeypatch, mode):
+    _, guardrail, _ = shielded
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", mode)
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", secrets.token_hex(32))
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    zeroize_crypto_material()
+    try:
+        data = await _forwarded(guardrail, _anthropic_request())
+        sent = data["messages"][1]["content"][1]["input"]
+        assert [value for value in REAL_VALUES if value in json.dumps(sent)] == []
+        # HMAC is one way: the reply keeps the marks.
+        assert await _reply_with(guardrail, data) == (sent if mode == "HMAC" else TOOL_INPUT)
+    finally:
+        zeroize_crypto_material()
