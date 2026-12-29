@@ -104,3 +104,26 @@ def test_json_that_is_not_text_is_refused_where_replies_are_scanned(httpx_mock, 
     assert reply.json()["error"]["code"] == "reply_json_not_text"
     assert "labelled JSON" in reply.json()["error"]["message"]
     assert OWN not in reply.text + caplog.text
+
+
+@pytest.mark.parametrize("method", ["POST", "GET"])
+def test_json_that_is_not_text_is_passed_on_under_fail_open(httpx_mock, monkeypatch, caplog, method):
+    monkeypatch.setattr(settings, "ENABLE_RESPONSE_PII_REDACTION", True)
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", "FAIL_OPEN")
+    body = b'{"a": "caf\xe9 ' + OWN.encode() + b'"}'
+    httpx_mock.add_response(status_code=201, headers=_head("application/json"), content=body)
+    reply = client.request(method, "/v1/chat/completions", headers=BYOK, **({"json": ASK} if method == "POST" else {}))
+    assert (reply.status_code, reply.content) == (201, body)
+    assert "forwarding it unscanned" in caplog.text and OWN not in caplog.text
+
+
+@pytest.mark.parametrize("method", ["POST", "GET"])
+def test_utf8_with_a_nul_byte(httpx_mock, profile, method):
+    """No text on POST. The other methods scan it as text."""
+    body = f"a\0b {OWN} .".encode()
+    httpx_mock.add_response(headers=_head("text/plain"), content=body)
+    reply = client.request(method, "/v1/chat/completions", headers=BYOK, **({"json": ASK} if method == "POST" else {}))
+    if method == "GET" and profile == "strict":
+        assert OWN.encode() not in reply.content and reply.content.startswith(b"a\0b ")
+    else:
+        _is_as_sent(reply, "text/plain", body)

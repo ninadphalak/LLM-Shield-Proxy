@@ -3419,7 +3419,7 @@ def _tripwire_response(
 
 
 class JsonReplyNotText(ReplyScanFailed):
-    """Reply scanning is on, and a reply labelled JSON is not text: the scan cannot read it."""
+    """Under FAIL_CLOSED with reply scanning on: a reply labelled JSON is not text, so the scan cannot read it."""
 
 
 def _whole_reply_text(
@@ -3439,9 +3439,12 @@ def _whole_reply_text(
         pass
     kind = (content_type or "").partition(";")[0].strip().lower()
     if scan and (kind == "application/json" or kind.endswith("+json")):
-        logger.warning("The provider's reply was labelled JSON and is not text; returning 502")
-        raise JsonReplyNotText()
-    logger.info("A binary reply is sent on as received")
+        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
+            logger.warning("The provider's reply was labelled JSON and is not text; returning 502")
+            raise JsonReplyNotText()
+        logger.warning("Response PII scan failed (a reply labelled JSON is not text); forwarding it unscanned")
+    else:
+        logger.info("A binary reply is sent on as received")
     return None
 
 
