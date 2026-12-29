@@ -18,6 +18,7 @@ on:
       - "tests/integrations/tools/**"
       - "tests/recipe_harness.py"
       - "tests/test_agent_claude_with_a_claude_ai_login.py"
+      - "tests/test_agent_gemini_with_the_real_cli.py"
       - ".github/workflows/tool-recipes.yml"
   pull_request:
     branches: [main]
@@ -27,6 +28,7 @@ on:
       - "tests/integrations/tools/**"
       - "tests/recipe_harness.py"
       - "tests/test_agent_claude_with_a_claude_ai_login.py"
+      - "tests/test_agent_gemini_with_the_real_cli.py"
       - ".github/workflows/tool-recipes.yml"
 
 permissions:
@@ -65,7 +67,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install ./pii-leak-benchmark
           pip install -e . openai anthropic pytest pytest-asyncio pytest-httpx pytest-mock
-          npm install --global @anthropic-ai/claude-code @continuedev/cli cline
+          npm install --global @anthropic-ai/claude-code @continuedev/cli cline @google/gemini-cli
           # Aider pins old versions of packages the proxy uses, so it gets an environment of its own.
           # pipx uses the runner's own Python unless told otherwise. Aider needs Python 3.10 to 3.12; on
           # a newer one pip picks a very old Aider that does not build. The version is the one that
@@ -73,6 +75,7 @@ jobs:
           pipx install --python "$(which python)" aider-chat==0.86.2
           claude --version
           cn --version
+          gemini --version
           cline --version
           aider --version
           pip list | grep -E "^(openai|anthropic) "
@@ -83,7 +86,8 @@ jobs:
         run: >-
           python -m pytest tests/integrations/tools/test_tools_through_the_base_url.py
           tests/integrations/tools/test_openrouter.py
-          tests/test_agent_claude_with_a_claude_ai_login.py -v -p no:cacheprovider
+          tests/test_agent_claude_with_a_claude_ai_login.py
+          tests/test_agent_gemini_with_the_real_cli.py -v -p no:cacheprovider
 
   frameworks:
     name: Vercel AI SDK, LangChain and LlamaIndex
