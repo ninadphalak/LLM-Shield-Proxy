@@ -172,18 +172,23 @@ and it was not run against Google with a real key.
 
 ## Before you start
 
-To start the proxy yourself instead, give it a client key, your provider key and an encryption key:
+To start the proxy yourself instead, give it a client key, your provider keys and an encryption key. Set
+no provider address: one proxy then serves Claude Code and Codex CLI at once, and the path each one calls
+decides the provider. This needs version 1.16.0 or later.
 
 ```bash
 export VALID_VIRTUAL_KEYS=sk-my-agent-key
-export ANTHROPIC_API_KEY=your-anthropic-key          # or OPENAI_API_KEY
-export UPSTREAM_BASE_URL=https://api.anthropic.com   # or https://api.openai.com
+export ANTHROPIC_API_KEY=your-anthropic-key          # for Claude Code
+export OPENAI_API_KEY=your-openai-key                # for Codex CLI, Aider, Continue and Cline
 export SHIELD_ENCRYPTION_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
 export SYNTAX_HASHES=keep   # send git hashes, lock-file and image digests unchanged
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
 
-The agent sends `sk-my-agent-key`. The proxy replaces it with the provider key.
+The agent sends `sk-my-agent-key`. The proxy replaces it with the provider key. One provider key is enough
+when you use one provider. If `UPSTREAM_BASE_URL` is set, in the shell or in a `.env` file the proxy reads,
+every request goes to that address. Up to 1.15.0, set it: `https://api.anthropic.com` or
+`https://api.openai.com`, one proxy for each.
 
 `SYNTAX_HASHES=keep` sends a hash written in its own syntax (`sha256:<hex>`, `sha512-` integrity strings, image digests, git's `commit`, `index` and `Merge:` lines) unchanged when no key-like word or credential label is near it. What it gives up: a password hash written that way, such as a line of `sha256:<hex>` in a file the agent reads, also reaches the provider. Since 1.13.0 this is the default for all traffic; `redact` replaces these hashes, as 1.12.0 did.
 
@@ -195,33 +200,36 @@ cache does not match.
 
 ### One proxy for two providers
 
-A proxy you start yourself sends to one provider address, `UPSTREAM_BASE_URL`. To use both Claude
-Code and Codex CLI this way, pick one of these.
+The proxy of the section above already does this: give it both keys and no `UPSTREAM_BASE_URL`. Point Claude
+Code at `http://127.0.0.1:8000` and Codex CLI at `http://127.0.0.1:8000/v1`. This needs version 1.16.0 or later.
 
-1. **Start a second proxy on another port.** Give one `UPSTREAM_BASE_URL=https://api.anthropic.com`
-   and `--port 8000`, and the other `UPSTREAM_BASE_URL=https://api.openai.com` and `--port 8001`.
-   Point each tool at its own proxy.
-2. **Let Claude Code name its provider.** Start one proxy with both provider keys and one more
-   setting, next to the others above:
+**A local model too.** Name it in
+[`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones) before you start
+the proxy:
 
-   ```bash
-   export OPENAI_API_KEY=your-openai-key
-   export ANTHROPIC_API_KEY=your-anthropic-key
-   export UPSTREAM_BASE_URL=https://api.openai.com
-   export ALLOW_CLIENT_UPSTREAM_OVERRIDE=true
-   ```
+```bash
+export EXTRA_PROVIDERS="ollama=http://localhost:11434"
+```
 
-   Codex needs nothing extra. For Claude Code, also set this where you run it:
+Then point Codex CLI (`base_url`), Aider (`OPENAI_API_BASE`) or Continue (`apiBase`) at
+`http://127.0.0.1:8000/ollama/v1`, with `sk-my-agent-key` and the model server's model name. A tool that stays
+on `/v1` keeps using the cloud provider. These three were not run against a local model. Codex CLI needs a
+model server that has the Responses API.
 
-   ```bash
-   export ANTHROPIC_CUSTOM_HEADERS="X-Upstream-Base-Url: https://api.anthropic.com"
-   ```
+Azure OpenAI, OpenRouter, Groq and a company gateway are not chosen by path. Give each one a name in
+`EXTRA_PROVIDERS`, or set its address in `UPSTREAM_BASE_URL`, which sends every request there.
 
-   With this setting anyone who has a proxy key can choose the provider and use the proxy's key for
-   it, so turn it on only when each of them may use every provider key the proxy holds.
-3. **Put a gateway behind the proxy.** Set `UPSTREAM_BASE_URL` to a gateway that accepts both the
-   Anthropic and the OpenAI API, and `UPSTREAM_API_KEY` to the gateway's key. For LiteLLM, see the
-   [LiteLLM recipe](litellm-ollama-recipe.md).
+Other ways, for instance on 1.15.0 or with a different address for each tool:
+
+- **A second proxy on another port.** Give each proxy its own `UPSTREAM_BASE_URL` and `--port`.
+- **A header from Claude Code.** Set `UPSTREAM_BASE_URL=https://api.openai.com` and
+  `ALLOW_CLIENT_UPSTREAM_OVERRIDE=true` on the proxy, and
+  `ANTHROPIC_CUSTOM_HEADERS="X-Upstream-Base-Url: https://api.anthropic.com"` where you run Claude Code. With
+  this setting anyone who has a proxy key can choose the provider and use the proxy's key for it, so turn it on
+  only when each of them may use every provider key the proxy holds.
+- **A gateway behind the proxy.** Set `UPSTREAM_BASE_URL` to a gateway that accepts both the Anthropic and the
+  OpenAI API, and `UPSTREAM_API_KEY` to the gateway's key. For LiteLLM, see the
+  [LiteLLM recipe](litellm-ollama-recipe.md).
 
 ## Tested recipes
 
@@ -232,7 +240,7 @@ except Aider, which stays at the version named below.
 
 ### Claude Code
 
-`UPSTREAM_BASE_URL` is `https://api.anthropic.com`.
+The proxy needs `ANTHROPIC_API_KEY`.
 
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
@@ -244,7 +252,7 @@ Tested with Claude Code 2.1.357 on 2026-12-23
 
 ### Continue
 
-`UPSTREAM_BASE_URL` is `https://api.openai.com`. Put this in `~/.continue/config.yaml`:
+The proxy needs `OPENAI_API_KEY`. Put this in `~/.continue/config.yaml`:
 
 ```yaml
 name: shield
@@ -266,7 +274,7 @@ Tested with the Continue CLI 1.5.47 on 2026-12-23
 
 ### Cline
 
-`UPSTREAM_BASE_URL` is `https://api.openai.com`.
+The proxy needs `OPENAI_API_KEY`.
 
 ```bash
 cline auth -p openai-compatible -k sk-my-agent-key -m gpt-4o-mini -b http://127.0.0.1:8000/v1
@@ -280,7 +288,7 @@ Tested with the Cline CLI 3.0.77 on 2026-12-23
 
 ### Aider
 
-`UPSTREAM_BASE_URL` is `https://api.openai.com`. Aider 0.86.2 needs Python 3.10, 3.11 or 3.12; with a
+The proxy needs `OPENAI_API_KEY`. Aider 0.86.2 needs Python 3.10, 3.11 or 3.12; with a
 newer Python its installation can fail. Aider reads `OPENAI_API_BASE`. The OpenAI SDKs do not: for them use
 `OPENAI_BASE_URL`.
 
@@ -346,6 +354,10 @@ working:
 | DeepSeek | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
 
 Other providers were not tested.
+
+To use one of these next to OpenAI or Anthropic on one proxy, give it a name in
+[`EXTRA_PROVIDERS`](deployment.md#a-local-model-or-another-provider-next-to-the-cloud-ones) instead (1.16.0 or
+later). Its key then goes in a variable of its own, not in one of the proxy's settings.
 
 ## What works
 
