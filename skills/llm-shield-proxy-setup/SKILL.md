@@ -55,6 +55,9 @@ base URL. If you cannot tell which one it is, ask.
 If the person only wants a coding agent (Claude Code, Codex CLI or Gemini CLI) to go through the proxy, one
 command does it, with no server to set up. See [wire-clients.md](references/wire-clients.md).
 
+If the person only wants to redact plain text in a Python script or notebook, `Shield` does it with no server either. See
+[Python call](https://llmshieldproxy.com/docs/guides/python-call). For chat requests with tools or files, go on with the proxy.
+
 ## Step 2: ask what is left
 
 Say in two or three lines what you found. Then ask only what you could not find. Ask all of it in one

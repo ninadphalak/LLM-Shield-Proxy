@@ -57,6 +57,16 @@ npx skills add ninadphalak/LLM-Shield-Proxy --skill llm-shield-proxy-setup
 The `skills` command is a separate project and needs Node.js.
 [What the skill does and other ways to install it](website/docs/for-agents.md#a-skill-that-does-the-set-up).
 
+**From Python, without a server** (in versions after 1.16.0). [What it covers](website/docs/guides/python-call.md).
+
+```python
+from llm_shield_proxy import Shield
+
+shield = Shield()
+sent = shield.redact("Write to jane.doe@example.com")  # send this to the model
+print(shield.restore(f"Done: {sent}"))  # Done: Write to jane.doe@example.com
+```
+
 **With no key at all.** Run the `demo` command above, or [try it with no API key](#try-it-with-no-api-key).
 
 ## Quick start
