@@ -89,8 +89,8 @@ def _strings(kind: Any, path: str = "", above: tuple[Any, ...] = ()) -> Iterator
             return
         tag = _bare(fields.get("type"))[0]
         names = [n for n in te.get_args(tag) if isinstance(n, str)] if te.get_origin(tag) is typing.Literal else []
-        for name in names if names and path.endswith("[]") else [""]:
-            here = f"{path[:-2]}[{name}]" if name else path
+        for name in names if names and path else [""]:
+            here = path if not name else f"{path[:-2]}[{name}]" if path.endswith("[]") else f"{path}({name})"
             for key, value in fields.items():
                 yield from _strings(value, f"{here}.{_bare(value)[1] or key}".lstrip("."), (*above, kind))
     elif origin in (dict, collections.abc.Mapping):
@@ -187,8 +187,10 @@ def _gemini_places() -> Places:
 
 def _body(path: str, value: Any) -> Any:
     """The smallest body that holds `value` at `path`."""
-    for step in reversed(re.findall(r"\[[^\]]*\]|[^.\[\]]+", path)):
-        if step[0] == "[":
+    for step in reversed(re.findall(r"\[[^\]]*\]|\([^)]*\)|[^.\[\]()]+", path)):
+        if step[0] == "(":
+            value = {"type": step[1:-1], **value}
+        elif step[0] == "[":
             value = [{"type": step[1:-1], **value} if step != "[]" and isinstance(value, dict) else value]
         else:
             value = {"Authorization" if step == "*" else step: value}
@@ -198,7 +200,7 @@ def _body(path: str, value: Any) -> Any:
 def _is_id(path: str) -> bool:
     if any(re.search(rule, path) for rule in AS_TEXT):
         return False
-    name = re.sub(r"\[[^\]]*\]|\.\*", "", path).split(".")[-1]
+    name = re.sub(r"\[[^\]]*\]|\([^)]*\)|\.\*", "", path).split(".")[-1]
     name = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
     return bool(ID_NAME.search(name)) or path.endswith("[redacted_thinking].data")
 

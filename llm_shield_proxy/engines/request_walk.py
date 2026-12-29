@@ -151,7 +151,8 @@ NUMERIC_SETTING_KEYS: frozenset[str] = frozenset(
 # a field of the same name in a message, a tool's input or metadata has no place.
 #
 # In a path `a.b` is the field `b` of the object `a`, `a[]` an item of the list `a`, `a[x]` an item whose
-# own `type` is `x` (it has the places of `a[]` too), and `a.*` any field of `a`. Kinds of place:
+# own `type` is `x` (it has the places of `a[]` too), `a(x)` the object `a` itself when its `type` is `x`, and
+# `a.*` any field of `a`. Kinds of place:
 # - NUMBER: a number directly here is left as sent (a setting, a token id).
 # - SCHEMA: a JSON schema. Numbers below a schema keyword (bounds, `default`, `enum`) are.
 # - TOOLS: a list of tool definitions. Every number is.
@@ -175,18 +176,21 @@ _MAX_ID = 1024
 class Place:
     """One place of the table: its kind (None: on the way to one) and the places below it."""
 
-    __slots__ = ("kind", "fields", "items", "typed_items")
+    __slots__ = ("kind", "fields", "items", "typed_items", "typed")
 
     def __init__(self) -> None:
         self.kind: Optional[str] = None
         self.fields: Dict[str, Place] = {}
         self.items: Optional[Place] = None
         self.typed_items: Dict[str, Place] = {}
+        self.typed: Dict[str, Place] = {}
 
     def add(self, path: str, kind: str) -> None:
         place = self
-        for segment in re.findall(r"\[[^\]]*\]|[^.\[\]]+", path):
-            if segment == "[]":
+        for segment in re.findall(r"\[[^\]]*\]|\([^)]*\)|[^.\[\]()]+", path):
+            if segment.startswith("("):
+                place = place.typed.setdefault(segment[1:-1], Place())
+            elif segment == "[]":
                 place.items = place.items or Place()
                 place = place.items
             elif segment.startswith("["):
@@ -197,7 +201,7 @@ class Place:
 
     def complete(self) -> None:
         """Gives each item of a named type the places of any item of its list."""
-        for below in (*self.fields.values(), *self.typed_items.values(), *filter(None, [self.items])):
+        for below in (*self.fields.values(), *self.typed_items.values(), *self.typed.values(), *filter(None, [self.items])):
             below.complete()
         for typed in self.typed_items.values():
             if self.items is not None:
@@ -205,7 +209,7 @@ class Place:
 
     def take(self, other: "Place") -> None:
         self.kind = self.kind or other.kind
-        for mine, others in ((self.fields, other.fields), (self.typed_items, other.typed_items)):
+        for mine, others in ((self.fields, other.fields), (self.typed_items, other.typed_items), (self.typed, other.typed)):
             for key, below in others.items():
                 mine.setdefault(key, Place()).take(below)
         if other.items is not None:
@@ -345,10 +349,10 @@ _RESPONSES_ITEM: Rows = (
 
 def _items_at(items: str) -> Rows:
     changed = tuple(f"{items}[configuration_update].tools.{change}[].definition" for change in ("add", "replace"))
-    return (
+    return (  # a changed tool is one object, `definition`, which says its type itself
         *_below(f"{items}[]", _RESPONSES_ITEM),
         *_tools_at(f"{items}[additional_tools].tools", f"{items}[tool_search_output].tools"),
-        *((kind, tuple(f"{tool}.{path}" for path in paths)) for tool in changed for kind, _, paths in _RESPONSES_TOOLS),
+        *((kind, tuple(f"{tool}({name}).{path}" for path in paths)) for tool in changed for kind, name, paths in _RESPONSES_TOOLS),
     )
 
 
@@ -1990,6 +1994,8 @@ class RequestWalk:
         if isinstance(node, dict):
             if conversations and _holds_conversation(node):
                 return self._request(node, vault, profile, depth, max_depth, place)
+            if place is not None and place.typed and isinstance(node.get("type"), str):
+                place = place.typed.get(node["type"], place)
             redacted: Dict[str, Any] = {}
             file_key = None if file_text is None else "data" if label in INLINE_MEDIA_KEYS else "file_data"
             for key, value in node.items():

@@ -25,6 +25,7 @@ from llm_shield_proxy.engines import request_scan, request_walk
 from llm_shield_proxy.engines.pii_engine import NO_NUMBER_SCAN_KEYS, pii_engine
 from llm_shield_proxy.engines.stateless_mutation_engine.ast_mutator import StatelessASTVisitor
 from llm_shield_proxy.engines.vault import Vault
+from tests.test_every_sdk_id_field_has_a_place import ID_NAME
 
 OPENAI = "https://api.openai.com"
 CARD = 4111111111111111
@@ -392,6 +393,8 @@ def _trusted(place: Any, path: str = "") -> Iterator[Tuple[str, str]]:
         yield from _trusted(place.items, f"{path}[]")
     for kind, below in place.typed_items.items():
         yield from _trusted(below, f"{path}[{kind}]")
+    for kind, below in place.typed.items():
+        yield from _trusted(below, f"{path}({kind})")
 
 
 def _at(path: str, value: Any) -> Any:
@@ -425,11 +428,11 @@ def _walked(body: Any, request_format: Any) -> Any:
     )
 
 
-# The ids and sealed values of every format: test_ids_the_client_sends_back.py, test_every_sdk_id_field_has_a_place.py.
+# Every place of these kinds has the name of an id (_names_an_id). The places of every format: test_ids_the_client_sends_back.py, test_every_sdk_id_field_has_a_place.py.
 IDS = {"id", "sealed"}
 _MCP = [("credential", "[mcp].authorization"), ("headers", "[mcp].headers")]
 _LISTS = [f"[{item}].tools" for item in ("additional_tools", "tool_search_output")]
-_CHANGES = [f"[configuration_update].tools.{change}[].definition" for change in ("add", "replace")]
+_CHANGES = [f"[configuration_update].tools.{change}[].definition(mcp)" for change in ("add", "replace")]
 _IN_ITEMS = [
     *((kind, f"{tools}{path}") for tools in _LISTS for kind, path in _MCP),
     *((kind, f"{tool}{path[5:]}") for tool in _CHANGES for kind, path in _MCP),
@@ -466,11 +469,20 @@ def _for_any_item(path: str) -> Iterator[str]:
         yield "".join(steps) + last
 
 
+def _names_an_id(path: str) -> bool:
+    """The last name of `path` is one that an id or a sealed value of a provider has."""
+    name = re.sub(r"\[\w*\]$", "", path).split(".")[-1]
+    return bool(
+        ID_NAME.search(re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower())
+        or name in ("fileName", "file_name", "redactedContent") or path.endswith("[redacted_thinking].data")
+    )
+
+
 def test_the_walk_trusts_the_places_written_here_and_no_other():
     for name, body in request_walk.BODIES.items():
         found, rows = set(_trusted(body)), {*TRUSTED_PLACES.get(name, []), *UNREAD_PLACES.get(name, [])}
         assert rows <= found, name
-        others = {(kind, path) for kind, path in found - rows if kind not in IDS}
+        others = {(kind, path) for kind, path in found - rows if kind not in IDS or not _names_an_id(path)}
         assert [row for row in others if rows.isdisjoint((row[0], path) for path in _for_any_item(row[1]))] == [], name
     assert {
         (method, *found) for method, place in request_walk.RPC_PLACES.items() for found in _trusted(place)

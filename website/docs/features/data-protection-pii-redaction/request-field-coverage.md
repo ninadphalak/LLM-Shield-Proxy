@@ -274,7 +274,7 @@ data, and is scanned as data.
 
 | Kind | Fields | What the proxy does |
 | :--- | :--- | :--- |
-| Ids | OpenAI: the ids in Responses, conversations, vector stores, batches, fine-tuning jobs, assistants, threads, containers and Realtime sessions made over HTTP. Anthropic: containers and `skill_id`, `caller.tool_id`, `custom_id`, and every id of a conversation in a message batch. Gemini: `cachedContent`, file search stores, function call ids, the Interactions API. Bedrock Converse: `toolUseId`. | Only the detector for long random strings is left out. An email address, a phone or card number, a labelled key, a key in a known format, or a value the session knows from another text is still replaced. |
+| Ids | OpenAI: the ids in Responses, conversations, vector stores, batches, fine-tuning jobs, assistants, threads, containers and Realtime sessions made over HTTP. Anthropic: containers and `skill_id`, `caller.tool_id`, `custom_id`, and every id of a conversation in a message batch. Gemini: `cachedContent`, file search stores, function call ids, the Interactions API. Bedrock Converse: `toolUseId`. | Only the detector for long random strings is left out. An email address, a phone or card number, a labelled key, a key in a known format, or a value the session knows from another text is still replaced. **A random key with no label and in no known format is not found in such a field.** |
 | Sealed values | A citation's `encrypted_index`; `encrypted_stdout`; signatures, encrypted content and `redacted_thinking` data in a message batch or a stored conversation; the reasoning `signature` and `redactedContent` of Bedrock Converse; continuation tokens. | Sent as written when it is encoded binary (at least 128 characters of base64, as described above) or passes as an id. Any other string is scanned as text. |
 | Token for a remote MCP server | `authorization` of an OpenAI tool of type `mcp`; `authorization_token` in Anthropic's `mcp_servers`; in the `headers` of an OpenAI or Gemini MCP server, each header with a credential's name (`Authorization`, `X-Api-Key`, a name that ends in `-token`, and the others under [Request headers](#request-headers)). | **Sent as written and not scanned.** |
 
@@ -282,6 +282,9 @@ data, and is scanned as data.
 and any other value would fail there. No setting changes this. If the provider must not have the token,
 do not give it the server as a tool: call the MCP server from your own application. The other headers of the server, its
 URL and its description are scanned.
+
+Three fields that your application fills in itself are treated as ids too: `custom_id` of a message batch, `tracing.group_id` of a Realtime
+session and `user_profile_id`. A bare random string there is sent as written.
 
 The list is made from the request types of the OpenAI, Anthropic and Google Python SDKs. A test reads those types again each week and
 fails when a new SDK has an id field that is not on it.
@@ -291,6 +294,10 @@ It does not work for these yet, and an id there can still be replaced:
 - organization and project administration, evals, and the hosted agents of OpenAI, Anthropic and Google;
 - the websocket APIs and file uploads, which the proxy does not carry;
 - an MCP server given to `chat/completions`, as some gateways accept;
+- an MCP server whose secret is in its URL: a random part of the path or a `?token=` value is replaced, and the provider then calls the wrong address.
+  Give the secret in `authorization` or a header instead, if the server takes it there;
+- keys for another service that the provider calls for you: the `apiKey` of Gemini's Google Maps tool, and the `api_key` of a search tool in the
+  Interactions API;
 - a field that only a compatible server or a gateway defines, and a new field until the list has it.
 
 To send such a field as written, list its name in `PAYLOAD_PROTECTED_KEYS` or `payload_skip_keys`. It is then not

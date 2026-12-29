@@ -286,6 +286,10 @@ def test_a_value_the_provider_sealed_is_sent_as_written(name):
         assert _walked(route, body) == body
 
 
+def _changed_tool(definition: Dict[str, Any]) -> Dict[str, Any]:
+    return {"input": [{"type": "configuration_update", "tools": {"add": [{"definition": definition}], "replace": [{"definition": definition}]}}]}
+
+
 # The token the client gives the provider for a remote MCP server.
 _MCP = {"type": "mcp", "server_label": "crm", "server_url": "https://mcp.example.com/mcp"}
 CREDENTIALS: Dict[str, Any] = {
@@ -294,6 +298,7 @@ CREDENTIALS: Dict[str, Any] = {
     "X-Api-Key header": (RESPONSES, lambda sent: _tool(**_MCP, headers={"X-Api-Key": sent})),
     "a listed tool": (
         RESPONSES, lambda sent: {"input": [{"type": "additional_tools", "tools": [{**_MCP, "authorization": sent}]}]}),
+    "a changed tool": (RESPONSES, lambda sent: _changed_tool({**_MCP, "authorization": sent})),
     "authorization_token": (
         MESSAGES, lambda sent: {"messages": [], "mcp_servers": [{"type": "url", "name": "crm", "authorization_token": sent}]}),
     "authorization_token in a batch": (
@@ -321,6 +326,12 @@ def test_other_headers_and_fields_of_an_mcp_tool_are_scanned():
     tool = {**_MCP, "headers": {"X-User": "marta.kowalczyk@corp-mail.org"}, "server_description": f"api_key={LONG}"}
     sent = json.dumps(_walked(RESPONSES, _tool(**tool)))
     assert "marta" not in sent and LONG not in sent
+
+
+@pytest.mark.parametrize("kind", ["function", "custom", None, ["mcp"]])
+def test_a_token_in_a_changed_tool_of_another_type_is_scanned(kind):
+    tool = {"type": kind, "name": "f", "authorization": LONG, "headers": {"Authorization": f"Bearer {LONG}"}, "container": LONG}
+    assert LONG not in json.dumps(_walked(RESPONSES, _changed_tool(tool)))
 
 
 FIELD_NAMES = {
@@ -351,13 +362,16 @@ def _places(place: Any, path: str = "") -> Iterator[Tuple[str, str]]:
         yield place.kind, path
     for key, below in place.fields.items():
         yield from _places(below, f"{path}.{key}".lstrip("."))
-    for step, below in (*(("[]", items) for items in [place.items] if items), *((f"[{k}]", b) for k, b in place.typed_items.items())):
-        yield from _places(below, path + step)
+    steps = [("[]", place.items), *((f"[{k}]", b) for k, b in place.typed_items.items()), *((f"({k})", b) for k, b in place.typed.items())]
+    for step, below in steps:
+        yield from _places(below, path + step) if below else ()
 
 
 def _at(path: str, value: Any) -> Any:
-    for step in reversed(re.findall(r"\[[^\]]*\]|[^.\[\]]+", path)):
-        if step.startswith("["):
+    for step in reversed(re.findall(r"\[[^\]]*\]|\([^)]*\)|[^.\[\]()]+", path)):
+        if step.startswith("("):
+            value = {"type": step[1:-1], **value}
+        elif step.startswith("["):
             value = [value if step == "[]" else {"type": step[1:-1], **value}]
         else:
             value = {step: value}
