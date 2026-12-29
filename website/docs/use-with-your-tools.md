@@ -27,7 +27,7 @@ except Aider, which stays at a fixed version.
 | [LangChain and LlamaIndex](openwebui-langchain-recipe.md) | `base_url`, `api_base` | Tested with the real client in CI (Python) |
 | [OpenRouter](guides/openrouter.md) | `UPSTREAM_BASE_URL` of the proxy | Tested with a stand-in for the other side |
 | [Codex CLI](coding-agents.md#one-command-for-claude-code-and-codex-cli) | `llm-shield-proxy agent codex` | Tested with a stand-in for the other side. The real CLI, 0.178.0, was run once by hand |
-| [Gemini CLI](coding-agents.md#gemini-cli) | `llm-shield-proxy agent gemini`, with an API key | Tested with the real client in CI |
+| [Gemini CLI](coding-agents.md#gemini-cli) | `llm-shield-proxy agent gemini`, with an API key (1.16.0 or later) | Tested with the real client in CI |
 | [Cursor](coding-agents.md#cursor) | Its own servers send the requests, and see the real values | Not yet run against the real thing |
 
 Is your tool missing? If it lets you change the base URL of an OpenAI or Anthropic client, use the

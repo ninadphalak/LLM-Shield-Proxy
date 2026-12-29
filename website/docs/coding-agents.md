@@ -34,7 +34,8 @@ llm-shield-proxy agent gemini
 
 If you signed in to Claude Code with a claude.ai account and have no API key, leave
 `ANTHROPIC_API_KEY` out. See [with a claude.ai login](#with-a-claudeai-login).
-Gemini CLI needs an API key. A Google login does not work: see [Gemini CLI](#gemini-cli).
+Gemini CLI needs an API key. A Google login does not work: see [Gemini CLI](#gemini-cli). `agent gemini` and
+the claude.ai login need version 1.16.0 or later.
 
 Anything after the agent's name goes to the agent unchanged, so
 `llm-shield-proxy agent claude -p "explain this repo"`,
@@ -110,6 +111,8 @@ agent's place. The real Gemini CLI runs with this command every week.
 
 ### With a claude.ai login
 
+This needs version 1.16.0 or later.
+
 ```bash
 llm-shield-proxy agent claude
 ```
@@ -144,6 +147,8 @@ Tested with Claude Code 2.1.322 (`claude -p`) and an invented login, against a s
 2026-12-28). Interactive mode, other versions, macOS and Linux were not run with a real sign-in.
 
 ### Gemini CLI
+
+This needs version 1.16.0 or later.
 
 ```bash
 export GEMINI_API_KEY=your-gemini-key
