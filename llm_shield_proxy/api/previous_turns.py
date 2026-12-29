@@ -169,13 +169,15 @@ def _copy_of(vault: Vault, complete: bool) -> bytes:
 
 def _is_large(vault: Vault) -> bool:
     """Whether the copy can pass _INLINE_BYTES, by a count that is never too low: a character takes
-    at most 6 bytes, a value stands in the copy at most four times and its stand-in four times, and 128
+    at most 6 bytes, a value stands in the copy three times and its stand-in four times, and 128
     bytes per value hold the names of types, the digest and the punctuation."""
     total = 1024 + 6 * sum(map(len, vault.own_urls.listed()))
     for values in (vault.original_to_token, vault.one_way_original_to_token):
         if 128 * len(values) > _INLINE_BYTES:
             return True
         total += sum(128 + 24 * (len(value) + len(token)) for value, token in values.items())
+    # Each once more, in quotes and with a comma, in the list of those held as JSON writes them.
+    total += sum(3 + 6 * len(value) for value in vault.json_written)
     return total > _INLINE_BYTES
 
 
