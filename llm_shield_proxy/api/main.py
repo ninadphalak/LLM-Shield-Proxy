@@ -2902,22 +2902,29 @@ async def _proxy_catch_all_internal(
                 except ReplyScanFailed:
                     return _reply_scan_failed_response(client_api_format(path))
                 except Exception as exc:
-                    # Structured rehydration failed; fall back to rehydrating the raw body.
-                    # Type name only: the message of a JSON error can quote the body.
-                    logger.warning(
-                        "Structured response rehydration failed (%s), using raw-text fallback",
-                        type(exc).__name__,
-                    )
+                    # Not one JSON document, or its rehydration failed: read as text, unless it is a
+                    # binary file. Type name only: the message of a JSON error can quote the body.
                     loop = asyncio.get_running_loop()
-                    raw_text = upstream_text
                     # Not one JSON document (NDJSON, plain text): checked line by line as decoded JSON.
                     # A reply that cannot be model text (a binary content type) is not read.
                     if (
                         enable_canary_tripwire
                         and reply_may_be_text(upstream_res.headers.get("content-type"))
-                        and await _reply_holds_canary(body_holds_canary, raw_text)
+                        and await _reply_holds_canary(body_holds_canary, upstream_text)
                     ):
                         return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
+                    try:
+                        raw_text = _whole_reply_text(
+                            upstream_body, upstream_res.headers.get("content-type"), settings.ENABLE_RESPONSE_PII_REDACTION
+                        )
+                    except ReplyScanFailed as failed:
+                        return _reply_scan_failed_response(client_api_format(path), failed)
+                    if raw_text is None:
+                        return Response(content=upstream_body, status_code=upstream_res.status_code, headers=res_headers)
+                    logger.warning(
+                        "Structured response rehydration failed (%s), using raw-text fallback",
+                        type(exc).__name__,
+                    )
                     if settings.ENABLE_RESPONSE_PII_REDACTION:
                         # The structured path scans model-originated text before restoring
                         # the caller's values. The fallback must too, or a reply that is not
@@ -3339,12 +3346,13 @@ async def _proxy_catch_all_internal(
                 bool(settings.ENABLE_RESPONSE_PII_REDACTION),
                 entities_detected > 0,
                 reply_place(path, is_post=False),
+                upstream_res.headers.get("content-type"),
             )
         except RehydratedOutputTooLarge:
             logger.warning("Upstream reply rehydration passed the output ceiling; returning 502")
             return _rehydrated_too_large_response()
-        except ReplyScanFailed:
-            return _reply_scan_failed_response(client_api_format(path))
+        except ReplyScanFailed as failed:
+            return _reply_scan_failed_response(client_api_format(path), failed)
 
     return Response(
         content=content,
@@ -3410,15 +3418,41 @@ def _tripwire_response(
     return Response(content="Forbidden", status_code=403)
 
 
+class JsonReplyNotText(ReplyScanFailed):
+    """Under FAIL_CLOSED with reply scanning on: a reply labelled JSON is not text, so the scan cannot read it."""
+
+
+def _whole_reply_text(content: bytes, content_type: Optional[str], scan: bool) -> Optional[str]:
+    """A whole reply that is not one JSON document, as text. None: it is a binary file, to be sent on
+    exactly as received, neither restored nor scanned.
+
+    The bytes decide, not the type: text is valid UTF-8. Decoding and encoding it again gives the
+    same bytes, so a binary file that happens to be valid UTF-8 is not harmed by being read as text.
+    """
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    kind = (content_type or "").partition(";")[0].strip().lower()
+    if scan and (kind == "application/json" or kind.endswith("+json")):
+        if settings.SHIELD_FAILURE_MODE != "FAIL_OPEN":
+            logger.warning("The provider's reply was labelled JSON and is not text; returning 502")
+            raise JsonReplyNotText()
+        logger.warning("Response PII scan failed (a reply labelled JSON is not text); forwarding it unscanned")
+    else:
+        logger.info("A binary reply is sent on as received")
+    return None
+
+
 def _redact_passthrough_reply(
-    content: bytes, vault: Any, redact: bool, rehydrate: bool, place: Place = ROOT
+    content: bytes, vault: Any, redact: bool, rehydrate: bool, place: Place = ROOT, content_type: Optional[str] = None
 ) -> bytes:
     """A non-POST reply, or a whole one on the Envoy listener, with model-originated PII redacted
     and the caller's values restored. `place`: see `_redact_model_originated_json_response`.
 
     JSON is walked (any root type); other UTF-8 text is scanned as text, and so is JSON nested
     deeper than the walk's bound (as the POST route's raw-text fallback does). Bytes that are
-    not UTF-8 (a binary file download) cannot be scanned and are returned as they are.
+    not UTF-8 (a binary file download) are returned as they are: see `_whole_reply_text`.
     """
     try:
         parsed = jsonio.loads(content)
@@ -3427,9 +3461,8 @@ def _redact_passthrough_reply(
     except (jsonio.JSONDecodeError, ReplyTooDeep) as exc:
         if isinstance(exc, ReplyTooDeep):
             logger.warning("Structured response rehydration failed (%s), using raw-text fallback", type(exc).__name__)
-        try:
-            text = content.decode("utf-8")
-        except UnicodeDecodeError:
+        text = _whole_reply_text(content, content_type, redact)
+        if text is None:
             return content
         if redact:
             text = redact_model_originated_text(text, vault)
@@ -3535,9 +3568,10 @@ def _rehydrated_too_large_response() -> JSONResponse:
     )
 
 
-def _reply_scan_failed_response(client_format: str) -> JSONResponse:
+def _reply_scan_failed_response(client_format: str, failed: Optional[ReplyScanFailed] = None) -> JSONResponse:
     """For a reply whose scan failed under FAIL_CLOSED (logged there). No part of it is sent."""
-    error_type, message, code = upstream_io.REPLY_SCAN_FAILED
+    not_text = isinstance(failed, JsonReplyNotText)
+    error_type, message, code = upstream_io.REPLY_JSON_NOT_TEXT if not_text else upstream_io.REPLY_SCAN_FAILED
     return JSONResponse(status_code=502, content=upstream_io.error_body(client_format, message, error_type, code))
 
 
