@@ -2155,8 +2155,8 @@ async def _proxy_catch_all_internal(
         refused = _route_refused(426, _WEBSOCKET_REFUSED_MESSAGE, "invalid_request_error", _WEBSOCKET_REFUSED_CODE)
         refused.headers["Upgrade"] = "HTTP/1.1"
         return refused
-    # A caller's own key goes where it went before (ENABLE_OPEN_BYOK_PASSTHROUGH).
-    other = None if client_has_provider_key else provider_routes.other_providers_path(route, path, request.headers)
+    # Also for a caller that brings its own key: it is not one of OpenAI, where the request would go.
+    other = provider_routes.other_providers_path(route, path, request.headers)
     if other:
         route_rule_ctx.set(other.rule)
         return _route_refused(
@@ -2398,7 +2398,7 @@ async def _proxy_catch_all_internal(
 
     # The body is read, not parsed or inspected: that is the scan's job. A multipart one is read too:
     # a client still sending its file could miss the answer.
-    multipart = request.method == "POST" and file_upload.is_multipart(request.headers.get("content-type"))
+    multipart = file_upload.is_multipart(request.headers.get("content-type"))
     try:
         body_bytes = await read_body_with_limit(request)
     except ValueError as ve:
@@ -2429,7 +2429,7 @@ async def _proxy_catch_all_internal(
             status_code=400,
             content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
         )
-    if multipart:
+    if multipart and body_bytes:  # on every method; one without a body holds no upload
         return multipart_refused()
 
     # The agent breaker compares a digest the scan makes from the body as received; the key

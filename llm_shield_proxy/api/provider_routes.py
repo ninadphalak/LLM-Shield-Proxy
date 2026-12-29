@@ -340,7 +340,9 @@ def providers_on_and_off() -> Tuple[List[str], List[str]]:
     for provider, label in LABELS.items():
         # Without a key of the proxy, a request may still bring its own credential.
         brings = ["a claude.ai login"] if provider == ANTHROPIC and settings.ANTHROPIC_LOGIN_PASSTHROUGH else []
-        brings += ["callers' own provider keys"] if settings.ENABLE_OPEN_BYOK_PASSTHROUGH else []
+        # With one address for all paths, a caller's own key reaches only the provider there.
+        own_key = settings.ENABLE_OPEN_BYOK_PASSTHROUGH and (provider == OPENAI or path_decides())
+        brings += ["callers' own provider keys"] if own_key else []
         if provider_key(provider):
             on.append(label)
         elif brings:

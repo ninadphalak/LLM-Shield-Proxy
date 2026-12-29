@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 
 from llm_shield_proxy.core.config import settings
@@ -34,6 +35,8 @@ class Recorder(StubHandler):
         self.server.headers.append({name.lower(): value for name, value in self.headers.items()})
         self._json({"data": [{"id": "m", "type": "model", "display_name": "m", "created_at": "2026-12-01T10:00:00Z"}], "has_more": False})
 
+    do_PUT = do_PATCH = do_GET
+
 
 @pytest.fixture(scope="module")
 def shield(tmp_path_factory):
@@ -60,6 +63,16 @@ def test_the_openai_sdk_shows_why_an_upload_is_refused(name, shield):
     assert not stub.requests
 
 
+@pytest.mark.parametrize("profile", ["balanced", "permissive"])
+def test_a_multipart_put_or_patch_is_refused_under_a_profile(profile, tmp_path):
+    upload = {"files": {"file": ("notes.txt", SPOKEN)}, "headers": {"Authorization": f"Bearer {CLIENT_KEY}"}}
+    with running_stub(Recorder) as stub, running_proxy(stub.url, tmp_path, SHIELD_PROFILE=profile) as url:
+        for method in ("PUT", "PATCH"):
+            answer = httpx.request(method, f"{url}/v1/files/f1", **upload)
+            assert (answer.status_code, answer.json()["error"]["code"]) == (400, "multipart_not_supported")
+    assert not stub.requests
+
+
 def test_the_openai_sdk_cannot_open_a_realtime_session(shield):
     """Its websocket package is installed in the proxy's environment too, so the server hands over a websocket."""
     websockets = real._sdk("websockets.exceptions")
@@ -74,11 +87,16 @@ def test_the_openai_sdk_cannot_open_a_realtime_session(shield):
     assert not stub.requests
 
 
-def test_the_anthropic_sdk_names_the_missing_key_on_a_proxy_with_only_an_openai_key(tmp_path):
-    with running_stub(Recorder) as stub, running_proxy({"openai": stub.url}, tmp_path, OPENAI_API_KEY=HELD) as url:
+@pytest.mark.parametrize("held", [{"OPENAI_API_KEY": HELD}, {}], ids=["only an OpenAI key", "no key"])
+def test_the_sdks_name_the_missing_key_of_their_own_provider(held, tmp_path):
+    with running_stub(Recorder) as stub, running_proxy({"openai": stub.url}, tmp_path, **held) as url:
         messages = anthropic.Anthropic(base_url=url, api_key=CLIENT_KEY).messages
         with pytest.raises(anthropic.BadRequestError, match="Set ANTHROPIC_API_KEY on the proxy"):
             messages.create(model="claude-x", max_tokens=5, messages=[{"role": "user", "content": "hi"}])
+        if real.genai is not None:
+            gemini = real.genai.Client(api_key=CLIENT_KEY, http_options={"base_url": url})
+            with pytest.raises(real.genai.errors.ClientError, match="Set GEMINI_API_KEY on the proxy"):
+                gemini.models.generate_content(model="gemini-x", contents="hi")
     assert not stub.requests
 
 

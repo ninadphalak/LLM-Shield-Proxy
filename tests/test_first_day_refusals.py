@@ -66,6 +66,39 @@ def test_an_upload_over_the_size_limit_gets_the_same_answer(provider, monkeypatc
     assert not provider.get_requests()
 
 
+@pytest.mark.parametrize("mode", ["FAIL_CLOSED", "FAIL_OPEN"])
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+@pytest.mark.parametrize("kind", ["multipart/form-data", "Multipart/Form-Data", "multipart/mixed", "multipart/related"])
+def test_every_kind_of_multipart_is_refused_on_every_method(kind, method, mode, provider, monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_FAILURE_MODE", mode)
+    headers = {**AUTH, "Content-Type": f"{kind}; boundary=x"}
+    response = client.request(method, "/v1/files/f1", headers=headers, content=f"--x\r\n\r\n{EMAIL}\r\n--x--\r\n".encode())
+    _refused(response, 400, "multipart_not_supported", MULTIPART)
+    assert not provider.get_requests()
+
+
+def test_a_request_without_a_body_is_no_upload(provider):
+    assert client.get("/v1/models", headers={**AUTH, "Content-Type": "multipart/form-data"}).status_code == 200
+    assert len(provider.get_requests()) == 1
+
+
+def test_an_upload_is_read_to_its_end_before_the_refusal():
+    pieces = [{"type": "http.request", "body": b"--x", "more_body": more} for more in (True, True, False)]
+    sent = []
+
+    async def receive():
+        return pieces.pop(0)
+
+    async def send(message):
+        sent.append((message["type"], len(pieces)))
+
+    headers = [(b"authorization", f"Bearer {CLIENT}".encode()), (b"content-type", b"multipart/form-data; boundary=x")]
+    scope = {"type": "http", "method": "POST", "path": "/v1/files", "raw_path": b"/v1/files", "query_string": b"",
+             "headers": headers, "scheme": "http", "http_version": "1.1", "client": ("127.0.0.1", 1), "server": ("x", 80)}  # fmt: skip
+    asyncio.run(main.app(scope, receive, send))
+    assert sent[0] == ("http.response.start", 0)
+
+
 def test_another_body_that_is_not_json_keeps_its_message(provider):
     response = client.post("/v1/files", headers={**AUTH, "Content-Type": "text/plain"}, content=b"--x\r\nmultipart/form-data")
     assert (response.status_code, response.json()["error"]["message"]) == (400, "Invalid JSON body")
@@ -91,6 +124,15 @@ def test_a_websocket_handshake_over_plain_http_is_refused(path, provider):
     assert response.headers["upgrade"] == "HTTP/1.1"
     assert client.get(path, headers={"Authorization": "Bearer wrong", **HANDSHAKE}).status_code == 401
     assert not provider.get_requests()
+
+
+@pytest.mark.parametrize("value", ["WebSocket", "h2c, websocket"])
+def test_the_upgrade_header_is_read_as_a_list_in_any_case(value, provider):
+    _refused(client.get("/v1/realtime", headers={**AUTH, "Upgrade": value}), 426, "websocket_not_supported", REALTIME)
+    assert not provider.get_requests()
+    # Only a GET opens a websocket, and another protocol is not one.
+    assert client.post("/v1/responses", json={"input": "hi"}, headers={**AUTH, "Upgrade": value}).status_code == 200
+    assert client.get("/v1/models", headers={**AUTH, "Upgrade": "h2c"}).status_code == 200
 
 
 @pytest.mark.parametrize("key, status", [(CLIENT, 426), ("wrong", 401)])
@@ -190,4 +232,16 @@ def test_a_callers_own_key_goes_to_anthropic_in_x_api_key(provider, monkeypatch)
 def test_another_address_keeps_the_bearer_key(address, provider, monkeypatch):
     monkeypatch.setattr(settings, "UPSTREAM_BASE_URL", address)
     client.get("/v1/models", headers=AUTH)
+    assert _sent(provider) == {"authorization": f"Bearer {HELD}"}
+
+
+def test_an_anthropic_address_that_the_client_chose_is_not_changed(provider, monkeypatch):
+    async def resolved(hostname):
+        return True, "93.184.216.34"
+
+    monkeypatch.setattr("llm_shield_proxy.api.main._resolve_and_validate_hostname", resolved)
+    monkeypatch.setattr(settings, "ALLOW_CLIENT_UPSTREAM_OVERRIDE", True)
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", HELD)
+    response = client.get("/v1/models", headers={**AUTH, "X-Upstream-Base-Url": ANTHROPIC})
+    assert response.status_code == 200, response.text
     assert _sent(provider) == {"authorization": f"Bearer {HELD}"}
