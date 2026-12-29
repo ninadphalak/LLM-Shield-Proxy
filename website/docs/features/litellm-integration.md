@@ -392,6 +392,10 @@ mapping and that the naive single-call version really does reproduce that defect
 
 ## Known limits
 
+- **Field names in an earlier tool call, Anthropic format.** Through LiteLLM's guardrail, the input of an earlier tool call is
+  checked as bare values, without the field names. A value that only its field name gives away, such as one in a field called
+  `password`, is not replaced there, while an email address, a key in a known format or a `NAME=value` line is. For such
+  conversations, point the client at the Shield directly, where the field names are seen.
 - **A request with more than 4096 texts, or more than 8,000,000 characters, is blocked.** The
   built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
   one batch: every message, tool argument and tool result. System prompts and tool
