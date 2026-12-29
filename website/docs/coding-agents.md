@@ -140,7 +140,8 @@ What changes for a run with a claude.ai login:
 `--upstream` with another address needs `UPSTREAM_API_KEY`.
 
 Tested with Claude Code 2.1.322 (`claude -p`) and an invented login, against a stand-in for
-`api.anthropic.com`. It was not run against Anthropic with a real login.
+`api.anthropic.com`. It was also run once by hand with a real claude.ai sign-in (Claude Code 2.1.322, Windows,
+2026-12-28). Interactive mode, other versions, macOS and Linux were not run with a real sign-in.
 
 ### Gemini CLI
 
