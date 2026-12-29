@@ -1,6 +1,7 @@
 # LLM-Shield-Proxy
 
 [![Build Status](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/ci.yml)
+[![Daily run against OpenRouter](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/real-services.yml/badge.svg)](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/real-services.yml)
 [![PyPI: llm-shield-proxy](https://img.shields.io/pypi/v/llm-shield-proxy.svg?color=green&label=llm-shield-proxy)](https://pypi.org/project/llm-shield-proxy/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)

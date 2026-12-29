@@ -17,8 +17,16 @@ Anthropic SDK changed. This page says how that path and every other one is teste
 - **Not yet run against the real thing**: no CI job runs it together with the program or
   platform it is made for.
 
-No CI job calls a live model provider. A stand-in plays the provider, which is how a test can read
-what the provider received.
+In the jobs of the table a stand-in plays the model provider, which is how a test can read what the
+provider received.
+
+One scheduled job calls a real service. Once a day, and when started by hand,
+[a run against OpenRouter](https://github.com/ninadphalak/LLM-Shield-Proxy/actions/workflows/real-services.yml)
+starts the proxy from the main branch and sends made-up data through it to a free model on
+openrouter.ai with the OpenAI SDK. A reply, whole and streamed, must have the e-mail address and
+phone number back. Asked to spell the start of the address, the model must not give the real one. It
+does not check OpenRouter's extra fields, tool calls or errors. When no free model completes these
+calls, or the run has no key, the test is skipped and the job still ends green, so read its log.
 
 [Use it with the tools you have](use-with-your-tools.md) has a short recipe for each tool in the table.
 
@@ -41,7 +49,7 @@ what the provider received.
 | **LangChain** and **LlamaIndex** (Python) | The same agent. LangChain with OpenAI and Anthropic, LlamaIndex with OpenAI. See the [recipe](openwebui-langchain-recipe.md). | [Vercel AI SDK, LangChain and LlamaIndex](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/tool-recipes.yml) | Tested with the real client in CI |
 | **Haystack** | The newest `haystack-ai` sends chats with `OpenAIChatGenerator`, streamed, not streamed and async, a pipeline, and an agent with a tool. The test also runs the Python of the [recipe](guides/haystack.md). | [Vercel AI SDK, LangChain and LlamaIndex](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/tool-recipes.yml) | Tested with the real client in CI |
 | **n8n** | n8n is started with the compose file of the [recipe](guides/n8n.md) and an image built from the commit. Its command line imports and runs two workflows with the OpenAI Chat Model node. | [n8n](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/tool-recipes.yml) | Tested with the real client in CI |
-| **OpenRouter** as the provider | OpenRouter needs a key, so it is not called. The real OpenAI SDK sends OpenRouter's extra fields and headers, and the test answers as OpenRouter's documentation describes, with comment lines and errors inside a stream. Release 1.16.0 was also run once by hand against OpenRouter itself with a free model, streamed and not (2026-12-29). See the [recipe](guides/openrouter.md). | [Coding agents and the SDKs](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/tool-recipes.yml) | Tested with a stand-in for the other side |
+| **OpenRouter** as the provider | This job does not call OpenRouter; the daily run above does. The real OpenAI SDK sends OpenRouter's extra fields and headers, and the test answers as OpenRouter's documentation describes, with comment lines and errors inside a stream. Release 1.16.0 was also run once by hand against OpenRouter itself with a free model, streamed and not (2026-12-29). See the [recipe](guides/openrouter.md). | [Coding agents and the SDKs](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/tool-recipes.yml) | Tested with a stand-in for the other side |
 | **Editor extensions of Continue and Cline** | CI does not run them. They can use the OpenAI format of the first row. Send one test request through the proxy and check its log before you rely on it. | none | Not yet run against the real thing |
 | **Cursor** | Cursor's own servers build the prompt and send the request, also with your own API key, so a proxy on your machine cannot be in the path and Cursor sees the real values. Claude Code in Cursor's terminal sends its requests from your machine and can use the proxy. See [Cursor](coding-agents.md#cursor). | none | Not yet run against the real thing |
 | **MCP gateway** (`/v1/mcp`), a [subset of MCP](integrations.md#mcp-integration-boundary) | The tests send JSON-RPC requests and play the MCP server. No MCP SDK is run in CI. The official Python SDK clients 1.29.0 and 2.4.1 were run by hand against SDK servers ([details](guides/mcp-tool-governance.md#what-a-client-can-use)). | [Lint, Security Scan & Test](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/.github/workflows/ci.yml) | Tested with a stand-in for the other side |
