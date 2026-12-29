@@ -33,7 +33,7 @@ from typing import Any, Callable, Coroutine, Dict, Iterator, List, Optional, Set
 from urllib.parse import ParseResult, urlparse
 
 import httpx
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -1940,6 +1940,35 @@ async def proxy_catch_all(
             raise exc
 
 
+_WEBSOCKET_REFUSED_CODE = "websocket_not_supported"
+_WEBSOCKET_REFUSED_MESSAGE = (
+    "The proxy has no websocket support (the Realtime API), so nothing was sent. Connect this client to the "
+    "provider directly, or use the provider's HTTP API through the proxy."
+)
+
+
+@app.websocket("/{path:path}")
+async def refuse_websocket(websocket: WebSocket, path: str) -> None:
+    """Answers a websocket handshake as the catch-all answers the same request over plain HTTP.
+
+    The ASGI server makes a websocket of it only when a websocket package is installed. The proxy
+    key is checked there too, so an unknown caller gets 401 and a known one the refusal.
+    """
+    if _is_own_path(path) or "websocket.http.response" not in (websocket.scope.get("extensions") or {}):
+        await websocket.close(code=1008, reason="The proxy has no websocket support. Connect to the provider directly.")
+        return
+    headers = [*websocket.scope["headers"], (b"upgrade", b"websocket")]  # not there over HTTP/2
+    scope = {**websocket.scope, "type": "http", "method": "GET", "scheme": "http", "headers": headers}
+
+    async def receive() -> Dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Any) -> None:
+        await websocket.send({**message, "type": f"websocket.{message['type']}"})
+
+    await app(scope, receive, send)
+
+
 def _record_traffic(request: Request, path: str, x_session_id: Optional[str], status_code: int) -> None:
     """The PROXY_TRAFFIC_EVENT of a non-POST request, written once it has its answer.
 
@@ -2121,6 +2150,11 @@ async def _proxy_catch_all_internal(
     if isinstance(route, provider_routes.RouteRefused):
         error_type = "security_error" if route.status == 403 else "invalid_request_error"
         return _route_refused(route.status, route.message, error_type, route.code)
+    if request.method == "GET" and "websocket" in request.headers.get("upgrade", "").lower():
+        # 426 and no other status: on it Codex CLI goes on over HTTP at once, on others it tries again.
+        refused = _route_refused(426, _WEBSOCKET_REFUSED_MESSAGE, "invalid_request_error", _WEBSOCKET_REFUSED_CODE)
+        refused.headers["Upgrade"] = "HTTP/1.1"
+        return refused
     # The key of the provider the path named, for this caller's role. None when the path did not decide.
     routed_key = route.key()
     # The header the provider reads a key from (see upstream_credential).
@@ -2349,10 +2383,19 @@ async def _proxy_catch_all_internal(
     if file_upload.is_gemini_upload(urlparse(target_url).path, request.headers):
         return file_upload.upload_refused_response()
 
-    # The body is read, not parsed or inspected: that is the scan's job.
+    def multipart_refused() -> JSONResponse:
+        return _route_refused(
+            400, file_upload.MULTIPART_REFUSED_MESSAGE, "invalid_request_error", file_upload.MULTIPART_REFUSED_CODE
+        )
+
+    # The body is read, not parsed or inspected: that is the scan's job. A multipart one is read too:
+    # a client still sending its file could miss the answer.
+    multipart = request.method == "POST" and file_upload.is_multipart(request.headers.get("content-type"))
     try:
         body_bytes = await read_body_with_limit(request)
     except ValueError as ve:
+        if multipart:
+            return multipart_refused()
         if str(ve) == "Payload Too Large":
             return JSONResponse(
                 status_code=413,
@@ -2378,6 +2421,8 @@ async def _proxy_catch_all_internal(
             status_code=400,
             content={"error": {"message": "Malformed JSON payload", "type": "invalid_request_error"}},
         )
+    if multipart:
+        return multipart_refused()
 
     # The agent breaker compares a digest the scan makes from the body as received; the key
     # is fetched first (it can live in Redis). Nothing of the request is read for this.

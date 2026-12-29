@@ -509,6 +509,10 @@ def _request_headers_response(http_headers: HttpHeaders) -> ProcessingResponse:
     # is percent-decoded there.
     if file_upload.is_gemini_upload((path or "").partition("?")[0], headers):
         return _immediate_json(400, "invalid_request_error", file_upload.UPLOAD_REFUSED_MESSAGE)
+    if file_upload.is_multipart(headers.get("content-type")):
+        return _immediate_json(
+            400, "invalid_request_error", file_upload.MULTIPART_REFUSED_MESSAGE, file_upload.MULTIPART_REFUSED_CODE
+        )
 
     try:
         scanned = request_scan.scan_request_sync(

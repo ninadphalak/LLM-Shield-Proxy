@@ -461,7 +461,7 @@ Other providers were not tested.
   [`ANTHROPIC_LOGIN_PASSTHROUGH`](deployment.md#security--authentication) for its run. A ChatGPT login
   in Codex CLI is not used: give the command `OPENAI_API_KEY`.
 - **Multipart uploads are refused.** A `multipart/form-data` request, such as a file upload to
-  `/v1/files`, answers HTTP 400 `Invalid JSON body`, and nothing reaches the provider.
+  `/v1/files`, answers HTTP 400 `multipart_not_supported`, and nothing reaches the provider.
 - **Gemini file uploads are refused.** google-genai `files.upload`, a request to an upload path
   such as `/upload/v1beta/files` and a request with an `x-goog-upload-*` header answer HTTP 400
   `invalid_request_error`, and nothing reaches the provider. Google answers an upload's first
