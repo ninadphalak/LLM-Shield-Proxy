@@ -8,6 +8,7 @@ reply holds stand-ins of turns that this request does not repeat.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Iterator
 
 import pytest
@@ -16,12 +17,14 @@ from tests.recipe_harness import MODEL, Stub, _cut, running_proxy, running_stub
 from tests.test_real_clients_under_each_profile import (  # noqa: F401  # `made` is a fixture
     _CONTACT,
     PROFILES,
+    ROUNDS,
     Provider,
     _about,
     _openai_client,
     _person,
     _repeat,
     made,
+    openai,
     whole_and_streamed,
 )
 
@@ -63,6 +66,14 @@ def provider() -> Iterator[Stub]:  # noqa: F811
 def shield_url(request: pytest.FixtureRequest, provider: Stub, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     folder = tmp_path_factory.mktemp(request.param)
     with running_proxy(provider.url, folder, SHIELD_PROFILE=request.param, ENABLE_OPEN_BYOK_PASSTHROUGH="true") as url:
+        yield url
+
+
+@pytest.fixture(scope="module", params=PROFILES)
+def forgetful_url(request: pytest.FixtureRequest, provider: Stub, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """A proxy that keeps the values of a turn for one second."""
+    folder = tmp_path_factory.mktemp(f"forgetful-{request.param}")
+    with running_proxy(provider.url, folder, SHIELD_PROFILE=request.param, NEXT_TURN_VALUES_SECONDS="1") as url:
         yield url
 
 
@@ -112,6 +123,34 @@ def test_another_client_gets_nothing_back(shield_url, provider, made, stream):  
         # Nor in a later turn, which is told so too.
         text, _, header = _ask(other, stream, "And now?", second)
         assert ada[0] not in text and ada[1] not in text and header == "unknown"
+        return (ada,)
+
+    _repeat(provider, one_round)
+
+
+@whole_and_streamed
+def test_a_turn_whose_values_are_gone_is_a_clear_error(forgetful_url, provider, made, stream):  # noqa: F811
+    client = _openai_client(forgetful_url)
+    first_turns = [_ask(client, stream, _about(_person(made)))[1] for _ in range(ROUNDS)]
+    time.sleep(1.5)
+    provider.requests.clear()
+    for first in first_turns:
+        with pytest.raises(openai.BadRequestError) as caught:
+            _ask(client, stream, "Whom can I write to?", first)
+        assert caught.value.code == "earlier_turn_expired" and caught.value.param == "previous_response_id"
+        assert "Start a new conversation" in caught.value.message and first not in caught.value.message
+    assert not provider.requests, "a refused request reached the provider"
+
+
+@whole_and_streamed
+def test_a_conversation_from_before_the_proxy_goes_on(forgetful_url, provider, made, stream):  # noqa: F811
+    client, direct = _openai_client(forgetful_url), _openai_client(provider.url)
+
+    def one_round(_number: int):
+        ada = _person(made)
+        first = direct.responses.create(model=MODEL, input="Hello").id
+        text, _, header = _ask(client, stream, _about(ada), first)
+        assert (text, header) == (_reply_about([ada]), "unknown")
         return (ada,)
 
     _repeat(provider, one_round)

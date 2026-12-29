@@ -129,15 +129,21 @@ your choice.
 
 A request without a session id stores nothing for later requests, with one exception that is on by
 default. For an OpenAI Responses API request the proxy keeps the real values with their stand-ins, so that
-the next turn of the conversation can have them restored. They are kept in the same place and for
-the same time as those of a session, in clear text: `SHIELD_ENCRYPTION_KEY` does not encrypt them. Nothing is
-kept when the request has `"store": false` or the caller sends no key. To turn it off for all requests, set
+the next turn of the conversation can have them restored. They are kept in the same place as those of a
+session, for `NEXT_TURN_VALUES_SECONDS` after their last use, 28800 seconds (8 hours) by default, in clear text: `SHIELD_ENCRYPTION_KEY` does not encrypt them. Nothing is
+kept when the request has `"store": false` or the caller sends no key.
+
+For such a reply the proxy also keeps a marker for 30 days (`EXPIRED_TURN_MARKER_SECONDS`), in the same place. It is a hash of the
+reply's id, the caller's key fingerprint and its role, keyed with `SHIELD_ENCRYPTION_KEY` when that is set. It holds no real value and no id in clear.
+With it the proxy refuses a later request that needs values it no longer has.
+
+To turn both off for all requests, set
 `KEEP_VALUES_FOR_NEXT_TURN=false`. See
 [follow-up turns](/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#follow-up-turns-without-a-session-id).
 
 ### How is data deleted, for example at the end of a contract?
 
-This is your job. Stored values expire after the time above. There is no request that deletes one
+This is your job. Stored values expire after the times above. There is no request that deletes one
 session early. To remove everything, delete the proxy's data in Redis, its logs and audit files,
 and your Redis snapshots and backups.
 

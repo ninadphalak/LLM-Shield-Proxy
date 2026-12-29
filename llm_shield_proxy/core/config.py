@@ -970,8 +970,32 @@ class Settings(BaseSettings):
         default=True,
         description=(
             "For a Responses API request without X-Session-ID, keep its values and stand-ins under the id of "
-            "the reply for SESSION_TTL_SECONDS, so a later request that names it in previous_response_id gets "
+            "the reply for NEXT_TURN_VALUES_SECONDS, so a later request that names it in previous_response_id gets "
             "them restored. Not for a request with store set to false."
+        ),
+    )
+    NEXT_TURN_VALUES_SECONDS: int = Field(
+        default=28800,
+        ge=1,
+        description=(
+            "How long the values of KEEP_VALUES_FOR_NEXT_TURN are kept after their last use (8 hours). "
+            "SESSION_TTL_SECONDS is for sessions (X-Session-ID) only."
+        ),
+    )
+    EXPIRED_TURN_POLICY: Literal["refuse", "answer"] = Field(
+        default="refuse",
+        description=(
+            "A Responses API request names an earlier reply (previous_response_id) whose values the proxy kept and "
+            "no longer has. 'refuse': HTTP 400, nothing is forwarded. 'answer': it is answered with the header "
+            "X-Shield-Previous-Response: unknown, and a stand-in in the reply can look like a real value."
+        ),
+    )
+    EXPIRED_TURN_MARKER_SECONDS: int = Field(
+        default=2592000,
+        ge=1,
+        description=(
+            "How long the proxy remembers, as a hash without a value, that a Responses API reply had values, for "
+            "EXPIRED_TURN_POLICY. At least NEXT_TURN_VALUES_SECONDS is used."
         ),
     )
     VAULT_MAX_ENTRIES_PER_SESSION: int = Field(

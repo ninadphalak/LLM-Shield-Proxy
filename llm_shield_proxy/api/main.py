@@ -2388,8 +2388,10 @@ async def _proxy_catch_all_internal(
     except request_scan.RequestRefused as refusal:
         setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
-    if turn is not None:
-        turn.scanned(scanned.body)
+    expired = turn.scanned(scanned.body, path) if turn is not None else None
+    if expired is not None:
+        setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
+        return _refusal_response(expired)
     headers = scanned.headers
     session_ref = scanned.session_ref
     # From here on the path is the scanned one: forwarded, retried, logged and audited.

@@ -72,6 +72,8 @@ def talk(store, monkeypatch, httpx_mock):
         def ask(text, previous=None, key=KEY, headers=(), path="/v1/responses", **options):
             body = {"model": "m", "input": text, **({"previous_response_id": previous} if previous else {}), **options}
             answer = client.post(path, json=body, headers={"Authorization": f"Bearer {key}", **dict(headers)})
+            if answer.status_code == 400:
+                return answer.json()["error"], "refused"
             assert answer.status_code == 200, answer.text
             return answer.text, answer.headers.get(HEADER)
 
@@ -208,25 +210,26 @@ def test_a_copy_is_not_used_after_the_setting_is_turned_off(talk, monkeypatch):
 def test_a_copy_ends_after_its_lifetime(talk, store, monkeypatch):
     talk(f"mail {ADA}")
     if store.fake:
-        assert [store.fake.ttl(key) for key in store.fake.keys()] == [settings.SESSION_TTL_SECONDS]
+        lifetimes = {key.split(":")[1]: store.fake.ttl(key) for key in store.fake.keys()}
+        assert lifetimes == {"reply": settings.NEXT_TURN_VALUES_SECONDS, "turn-marker": 30 * 24 * 3600}
         return
-    later = time.time() + settings.SESSION_TTL_SECONDS + 1
+    later = time.time() + settings.NEXT_TURN_VALUES_SECONDS + 1
     monkeypatch.setattr(vault_module, "time", types.SimpleNamespace(time=lambda: later, time_ns=time.time_ns))
-    assert talk("who?", "resp_1")[1] == "unknown"
+    assert talk("who?", "resp_1")[1] == "refused"
 
 
 def test_use_renews_the_lifetime(talk, store, monkeypatch):
     talk(f"mail {ADA}")
     if store.fake:
-        [key] = store.fake.keys()
+        [key] = [key for key in store.fake.keys() if key.startswith("vault:reply:")]
         store.fake.ttls[key] = 5
         talk("who?", "resp_1")
-        assert store.fake.ttl(key) == settings.SESSION_TTL_SECONDS
+        assert store.fake.ttl(key) == settings.NEXT_TURN_VALUES_SECONDS
         return
     clock = [time.time()]
     monkeypatch.setattr(vault_module, "time", types.SimpleNamespace(time=lambda: clock[0], time_ns=time.time_ns))
     for _ in range(3):
-        clock[0] += settings.SESSION_TTL_SECONDS * 0.7
+        clock[0] += settings.NEXT_TURN_VALUES_SECONDS * 0.7
         assert talk("who?", "resp_1")[1] is None
 
 
@@ -375,6 +378,7 @@ async def test_a_large_copy_is_written_off_the_event_loop_and_once_a_stream(stor
     assert [thread is threading.current_thread() for thread in threads] == [inline]
     copy = await turn._read(turn._name("resp_a"))
     assert (len(copy) <= previous_turns._INLINE_BYTES) is inline
+    assert await turn._marked(turn._marker_name("resp_a")) is bool(values)
     later = previous_turns.Turn(store, "k", "r", Vault())
     await later.load(b'{"previous_response_id": "resp_a"}')
     assert later._vault.token_to_original == vault.token_to_original
@@ -395,3 +399,246 @@ def test_a_value_known_by_its_label_and_a_sent_url_are_copied(talk):
     text, _ = talk("I typed kX9-blue7Q", "resp_1")
     assert "kX9-blue7Q" not in talk.said[1]
     assert f"https://files.example.com/u/{ADA}/list" in text and "I typed kX9-blue7Q" in text
+
+
+def _lose_copies(store):
+    """What a lifetime that ended, a full memory or a full Redis leaves: the markers."""
+    if store.fake:
+        for key in [key for key in store.fake.keys() if key.startswith("vault:reply:")]:
+            store.fake.delete(key)
+    else:
+        for place in list(previous_turns.memory_store._sessions):
+            previous_turns.memory_store._drop(place)
+
+
+def _markers(store):
+    if store.fake:
+        return [key for key in store.fake.keys() if key.startswith("vault:turn-marker:")]
+    return list(previous_turns.memory_store.markers._sessions)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("mode", ["SYNTHETIC", "STRUCTURAL_TAG"])
+def test_a_turn_whose_values_are_gone_is_refused(talk, store, caplog, mode, stream):
+    ways = {"headers": {"X-Shield-Masking-Mode": mode}, "stream": stream}
+    talk(f"mail {ADA}", **ways)
+    talk("hello", "resp_1", **ways)  # holds the value of the turn before it
+    _lose_copies(store)
+    for previous in ("resp_1", "resp_2"):
+        error, outcome = talk(f"mail {BOB}", previous, **ways)
+        assert outcome == "refused" and len(talk.said) == 2, "the request went to the provider"
+        assert (error["type"], error["param"], error["code"]) == ("invalid_request_error", "previous_response_id", "earlier_turn_expired")
+        for word in ("Start a new conversation", f"{settings.NEXT_TURN_VALUES_SECONDS} seconds", "NEXT_TURN_VALUES_SECONDS", "EXPIRED_TURN_POLICY=answer"):
+            assert word in error["message"]
+        assert not any(value in error["message"] + caplog.text for value in (previous, ADA, BOB))
+    # A session that starts later does not hide the loss.
+    assert talk("who?", "resp_1", headers={"X-Session-ID": "s1"})[1] == "refused"
+
+
+def test_the_operator_can_have_such_a_request_answered(talk, store, monkeypatch):
+    monkeypatch.setattr(settings, "EXPIRED_TURN_POLICY", "answer")
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+    text, header = talk("who?", "resp_1")
+    assert ADA not in text and header == "unknown"
+    assert talk("who?", "resp_1", headers={"X-Session-ID": "s1"})[1] == "unknown"
+
+
+def test_only_a_turn_with_values_leaves_a_marker(talk, store, monkeypatch):
+    talk("hello")
+    talk(f"mail {ADA}", store=False)
+    talk(f"mail {ADA}", headers={"X-Session-ID": "s1"})
+    monkeypatch.setattr(settings, "KEEP_VALUES_FOR_NEXT_TURN", False)
+    talk(f"mail {ADA}")
+    assert not _markers(store)
+    monkeypatch.setattr(settings, "KEEP_VALUES_FOR_NEXT_TURN", True)
+    _lose_copies(store)
+    assert talk("and now?", "resp_1")[1] == "unknown"
+    talk(f"mail {ADA}")
+    assert len(_markers(store)) == 1
+    monkeypatch.setattr(settings, "KEEP_VALUES_FOR_NEXT_TURN", False)  # markers are not read either
+    _lose_copies(store)
+    assert talk("who?", "resp_6")[1] == "unknown"
+
+
+def test_another_key_does_not_learn_that_the_turn_exists(talk, store):
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+    assert talk("who?", "resp_1", key="client-key-two")[1] == "unknown"
+    assert talk("who?", "resp_1")[1] == "refused"
+
+
+def test_a_marker_holds_no_id_and_no_value_and_needs_the_key_of_the_proxy(talk, store, monkeypatch):
+    talk(f"mail {ADA}")
+    [marker] = _markers(store)
+    assert len(marker.split(":")[-1]) == 64 and not (store.fake and store.fake.strings[marker] != "1")
+    turn = previous_turns.Turn(store, "k", "r", Vault())
+    names = {turn._name("resp_1"), turn._marker_name("resp_1")}
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "another-key-of-this-proxy-0123456789")
+    assert len(names | {turn._marker_name("resp_1")}) == 3
+
+
+def test_a_marker_ends_too(talk, store, monkeypatch):
+    monkeypatch.setattr(settings, "NEXT_TURN_VALUES_SECONDS", 50)
+    monkeypatch.setattr(settings, "EXPIRED_TURN_MARKER_SECONDS", 60)
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+    if store.fake:
+        assert store.fake.ttl(_markers(store)[0]) == 60
+        return
+    clock = [time.time() + 40]
+    for module in (previous_turns, vault_module):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic, time_ns=time.time_ns))
+    assert talk("who?", "resp_1")[1] == "refused"
+    clock[0] += 30  # to have been read did not renew it
+    assert talk("who?", "resp_1")[1] == "unknown"
+    previous_turns.memory_store._evict_expired()
+    assert not _markers(store)
+
+
+def test_the_markers_in_memory_are_bounded():
+    markers = previous_turns.Markers(2)
+    for name in "abac":  # "a" again: "b" is now the oldest
+        markers.put(name, "k", 60)
+    assert [markers.has(name, "k") for name in "abc"] == [True, False, True]
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_a_caller_that_writes_much_does_not_push_out_the_markers_of_another(talk, store, monkeypatch, configured):
+    if store.fake:
+        pytest.skip("Redis has its own limits")
+    monkeypatch.setattr(previous_turns.memory_store, "markers", previous_turns.Markers(20))
+    if not configured:  # each caller sends a provider key of its own
+        monkeypatch.setattr(settings, "valid_virtual_keys_set", set())
+        monkeypatch.setattr(settings, "ENABLE_OPEN_BYOK_PASSTHROUGH", True)
+    quiet, busy = ("client-key-two", KEY) if configured else ("sk-proj-quiet-caller-0123456789", "sk-proj-busy-caller-0123456789")
+    talk(f"mail {ADA}", key=quiet)
+    markers = previous_turns.memory_store.markers
+    talk(f"mail {ADA}", key=busy)
+    busy_id = list(markers._key_tenant.values())[-1]
+    for number in range(500):
+        markers.put(f"n{number}", busy_id, 60 * 60)
+        assert len(markers._sessions) <= 20
+    talk(f"mail {ADA}", key=busy)
+    assert len(markers._sessions) == 20
+    _lose_copies(store)
+    assert talk("who?", "resp_1", key=quiet)[1] == "refused"
+
+
+def test_callers_share_the_markers_fairly(monkeypatch):
+    monkeypatch.setattr(settings, "valid_virtual_keys_set", set())
+    markers = previous_turns.Markers(20)
+    for number in range(30):
+        markers.put(f"q{number}", "quiet", 60)
+    for number in range(500):
+        markers.put(f"b{number}", "busy", 60)
+    held = [sum(markers.has(f"{letter}{number}", key) for number in range(500)) for letter, key in (("q", "quiet"), ("b", "busy"))]
+    assert held == [10, 10] and markers.has("q29", "quiet") and not markers.has("q19", "quiet")
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_callers_share_the_bytes_of_the_copies_fairly(monkeypatch, configured):
+    from llm_shield_proxy.security.key_fingerprint import get_virtual_key_id
+
+    quiet, busy = get_virtual_key_id(KEY), get_virtual_key_id("client-key-two")
+    monkeypatch.setattr(settings, "valid_virtual_keys_set", {KEY, "client-key-two"} if configured else set())
+    slot = previous_turns._SLOT_BYTES
+    copies = previous_turns.ReplyCopies(max_bytes=10 * (slot + 1000))
+    for number in range(3):  # more copies than the busy caller will have, but fewer bytes
+        copies.put(f"q{number}", quiet, b"x" * 1000)
+    for number in range(50):
+        copies.put(f"b{number}", busy, b"x" * (3 * (slot + 1000) - slot))
+        assert copies.held_bytes <= copies.max_bytes
+    assert all(copies.read(f"q{number}", quiet) for number in range(3))
+    assert [number for number in range(50) if copies.read(f"b{number}", busy)] == [48, 49]
+    assert copies.held_bytes == sum(copies._bytes_of.values()) == 9 * (slot + 1000)
+    copies.ttl_seconds = -1
+    copies._evict_expired()
+    assert copies.held_bytes == 0 and not copies._bytes_of
+
+
+def test_a_marker_that_cannot_be_read_does_not_refuse(talk, store, monkeypatch):
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+
+    async def broken(*args):
+        raise ConnectionError
+
+    monkeypatch.setattr(previous_turns.Turn, "_marked", broken)
+    assert talk("who?", "resp_1")[1] == "unknown"
+
+
+def test_the_values_of_a_turn_live_longer_than_a_session(monkeypatch):
+    monkeypatch.setattr(settings, "SESSION_TTL_SECONDS", 5)
+    assert previous_turns.ReplyCopies().ttl_seconds == settings.NEXT_TURN_VALUES_SECONDS == 8 * 3600
+    assert VaultStore().ttl_seconds == 5
+
+
+def test_a_count_is_not_refused(talk, store):
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+    assert talk("who?", "resp_1", path="/v1/responses/input_tokens")[1] == "unknown"
+    assert talk("who?", "resp_1", path="/v1/responses/compact")[1] == "refused"
+
+
+@pytest.mark.parametrize("call", ["_marked", "_mark"])
+def test_a_marker_call_that_hangs_ends_at_the_limit(talk, store, monkeypatch, call):
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+    monkeypatch.setattr(previous_turns, "_STORE_WAIT_SECONDS", 0.2)
+    asked = []
+
+    async def hang(*args):
+        asked.append(args)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(previous_turns.Turn, call, hang)
+    started = time.perf_counter()
+    if call == "_marked":
+        for _ in range(2):  # the second one is not tried: the store is left alone for a while
+            assert talk("who?", "resp_1")[1] == "unknown"
+    else:
+        for _ in range(2):
+            assert talk(f"mail {ADA}")[1] is None
+    assert len(asked) == 1 and time.perf_counter() - started < 5
+
+
+def test_the_marker_is_written_before_the_copy(talk, store, monkeypatch):
+    async def broken(*args):
+        raise ConnectionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(previous_turns.Turn, "_write", broken)
+        talk(f"mail {ADA}")
+    monkeypatch.setattr(previous_turns, "_paused_until", 0.0)
+    assert talk("who?", "resp_1")[1] == "refused"
+
+
+def test_a_marker_lives_at_least_as_long_as_the_copy(talk, store, monkeypatch):
+    monkeypatch.setattr(settings, "EXPIRED_TURN_MARKER_SECONDS", 1)
+    talk(f"mail {ADA}")
+    [marker] = _markers(store)
+    left = store.fake.ttl(marker) if store.fake else previous_turns.memory_store.markers.ttl_seconds
+    assert left > settings.NEXT_TURN_VALUES_SECONDS - 60
+
+
+def test_a_session_turn_that_leaves_a_copy_leaves_no_marker(talk, store):
+    talk(f"mail {ADA}")
+    talk(f"mail {BOB}", "resp_1", headers={"X-Session-ID": "s1"})
+    assert len(_markers(store)) == 1
+
+
+def test_a_refusal_logs_the_address_without_its_values(talk, store, monkeypatch):
+    talk(f"mail {ADA}")
+    _lose_copies(store)
+    url_scan = proxy_main.url_scan
+    logged, handle = [], url_scan.LogStateMiddleware.__call__
+
+    async def watched(self, scope, receive, send):
+        await handle(self, scope, receive, send)
+        logged.append(url_scan.logged_target(scope["state"], "as sent"))
+
+    monkeypatch.setattr(url_scan.LogStateMiddleware, "__call__", watched)
+    assert talk("who?", "resp_1", path=f"/v1/responses?user={BOB}")[1] == "refused"
+    [target] = logged
+    assert "v1/responses" in target and BOB not in target
