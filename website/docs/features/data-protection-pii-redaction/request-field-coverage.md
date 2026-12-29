@@ -314,7 +314,10 @@ in the stateless scan of a [JSON-RPC message](#json-rpc-messages-on-the-provider
 Some fields hold JSON as text, such as the `arguments` of a tool call or a tool result. A number in such
 a text is found as in any text, for example by the name of its field (`{"customer_id": 5550132}`). The
 text stays valid JSON: a made-up number is written as a number, and any other stand-in as a JSON string
-(`{"customer_id": "[PHONE_1]"}`). When a tag in a tool call of the model is restored, the value is a JSON
+(`{"customer_id": "[PHONE_1]"}`). A line break, a tab or another JSON escape before a value stays as it was
+sent, and only the value is replaced. This holds for the texts of the [guard API](../litellm-integration.md)
+too. It does not hold for JSON inside a string of that JSON, or for JSON that is cut short: there the escape
+before an email address or a key can be replaced with the value. When a tag in a tool call of the model is restored, the value is a JSON
 string there too.
 
 In a request body, a number is left as sent only at the places the request format of the route defines. The

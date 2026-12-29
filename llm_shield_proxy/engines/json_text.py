@@ -1,4 +1,4 @@
-"""A stand-in for a number in a text that is JSON: {"customer_id": 5550132} must stay JSON."""
+"""Stand-ins in a text that is JSON: {"customer_id": 5550132} must stay JSON, and keep its escapes."""
 
 from __future__ import annotations
 
@@ -20,8 +20,52 @@ _REST_OF_STRING = re.compile(r'(?s)[^"\\]*(?:\\.[^"\\]*)*')
 _WORD = re.compile(r'[^\s{}\[\],:"]*')
 _NUMBER_SO_FAR = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]*)?)?")
 _MAX_DEPTH = 1000
+# An escape that the detector can take for the start of a value (pii_engine._ESCAPE_BODY).
+_ESCAPE = re.compile(r"\\(?:[bfnrt]|u([0-9A-Fa-f]{4}))")
 # What comes after a number in JSON, or the end of what is known. "[4155550132](tel:" is a link.
 _AFTER_NUMBER = re.compile(r"\s*(?:[,}]|\]\s*(?:[,\]}]|\Z)|\Z)")
+
+
+def _is_json(text: str) -> bool:
+    """Whether `text` is a JSON object or array. A lone JSON string does not count: "C:\\temp\\nancy"
+    in quotes is also how plain text writes a path."""
+    if _JSON_START.match(text) is None:
+        return False
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _past_escapes(text: str, start: int, end: int) -> int:
+    """Where the value of the span `start` to `end` starts, past the JSON escapes in front of it."""
+    run = start
+    while run and text[run - 1] == "\\":
+        run -= 1
+    at = start - (start - run) % 2  # an odd run: the span starts on the letter of an escape
+    while (escape := _ESCAPE.match(text, at, end)) is not None and escape.end() < end:
+        character = chr(int(escape[1], 16)) if escape[1] else ""
+        if character.isascii() and (character.isalnum() or character in tuple("._%+-")):
+            break  # a character of the value itself, written as an escape
+        at = escape.end()
+    return max(start, at)
+
+
+def keep_escapes(text: str, spans: List[Span]) -> List[Span]:
+    """`spans` of `text`, where a span that takes in the JSON escape before its value starts after it.
+
+    In plain text "\\nancy@example.com" can be the end of a path, so the detector takes the backslash
+    and the "n" too. In a JSON object or array they are a line break, which is no part of the value."""
+    if "\\" not in text:
+        return spans
+    starts = [_past_escapes(text, start, end) for start, end, _entity_type, _value in spans]
+    if all(start == span[0] for start, span in zip(starts, spans)) or not _is_json(text):
+        return spans
+    return [
+        span if start == span[0] else (start, span[1], span[2], text[start : span[1]])
+        for start, span in zip(starts, spans)
+    ]
 
 
 def keep_json(text: str, spans: List[Span], tokens: List[str]) -> Tuple[List[Span], List[str]]:
@@ -36,11 +80,7 @@ def keep_json(text: str, spans: List[Span], tokens: List[str]) -> Tuple[List[Spa
             alone = not index or spans[index - 1][1] <= start
             if alone and text[max(0, start - 40) : start].rstrip()[-1:] in (":", ",", "["):
                 numbers.append((index, start))
-    if not numbers or _JSON_START.match(text) is None:
-        return spans, tokens
-    try:
-        json.loads(text)
-    except (ValueError, RecursionError):
+    if not numbers or not _is_json(text):
         return spans, tokens
     strings = [string.span() for string in _JSON_STRING.finditer(text)]
     spans, tokens = list(spans), list(tokens)

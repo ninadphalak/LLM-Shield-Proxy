@@ -33,18 +33,18 @@ BYOK = {"Authorization": "Bearer " + "sk-" + "proj-" + "escape-test-key"}
 AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 
 # (note as the client meant it, the part of it the placeholder replaces, its tag). The value
-# must not reach the provider. A value that cannot start on the escape letter is replaced alone
-# and the escape is kept. An email can start on it (in decoded text the same characters can be a
-# path, as in test_value_after_json_escape.py), so it is replaced from the backslash: the escape
-# goes into the placeholder, and the arguments stay valid JSON.
+# must not reach the provider. The value is replaced alone and the escape is kept, also before an
+# email, which the detector finds from the backslash (in decoded text the same characters can be a
+# path, as in test_value_after_json_escape.py).
 AFTER_AN_ESCAPE = {
     "newline-ssn": ("SSN:\n123-45-6789", "123-45-6789", "SSN"),
     "tab-ssn": ("SSN:\t123-45-6789", "123-45-6789", "SSN"),
     "newline-aws-key": ("key\n" + AWS_KEY, AWS_KEY, "AWS_API_KEY"),
     "newline-ip": ("host\n10.0.0.5", "10.0.0.5", "IP_ADDRESS"),
     "tab-ip": ("host\t10.0.0.5", "10.0.0.5", "IP_ADDRESS"),
-    "newline-email": ("Hi,\njohn@example.com", "\njohn@example.com", "EMAIL"),
-    "tab-email": ("Hi,\tjohn@example.com", "\tjohn@example.com", "EMAIL"),
+    # The escape belongs to the JSON text, not to the value, so it stays (five cases use these two).
+    "newline-email": ("Hi,\njohn@example.com", "john@example.com", "EMAIL"),
+    "tab-email": ("Hi,\tjohn@example.com", "john@example.com", "EMAIL"),
 }
 
 # Plain backslashes, redacted whole before the escape-aware boundary and still.
@@ -236,7 +236,8 @@ def _arguments_the_client_got(text: str) -> str:
 
 REPLY = {
     "newline-ssn": AFTER_AN_ESCAPE["newline-ssn"],
-    "newline-email": AFTER_AN_ESCAPE["newline-email"],
+    # The scan of a reply reads pieces of JSON: there the escape is still replaced with the email.
+    "newline-email": ("Hi,\njohn@example.com", "\njohn@example.com", "EMAIL"),
     "windows-path-ssn": AFTER_A_PATH_BACKSLASH["windows-path-ssn"],
 }
 
@@ -341,7 +342,8 @@ def test_the_reply_restores_values_replaced_with_their_escape(httpx_mock, monkey
     provider_text = json.dumps(sent["body"])
     for value in ("nancy@example.com", "u1234@corp.example.com", "john@example.com"):
         assert value not in provider_text
-    assert json.loads(sent["body"]["messages"][1]["tool_calls"][0]["function"]["arguments"]) == {"note": "Hi,[EMAIL_3]"}
+    # The line break belongs to the JSON text, not to the value, so the provider gets it.
+    assert json.loads(sent["body"]["messages"][1]["tool_calls"][0]["function"]["arguments"]) == {"note": "Hi,\n[EMAIL_3]"}
     assert response.json()["choices"][0]["message"]["content"] == content + " | " + json.dumps({"note": note})
 
 
