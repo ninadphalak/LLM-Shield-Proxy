@@ -12,14 +12,16 @@ import subprocess
 import sys
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.json_text import decoded_copy, joined
+from llm_shield_proxy.engines.json_text import JsonPlace, decoded_copy, joined
 from llm_shield_proxy.engines.pii_engine import ScanBudgetExceeded, allowed_counts, pii_engine, request_scan_budget
 from llm_shield_proxy.engines.vault import Vault
+from llm_shield_proxy.streaming.reply_restore import restore_reply
 from llm_shield_proxy.streaming.streaming import SSERehydrationBuffer, json_escaped_vault
 
 client = TestClient(app)
@@ -377,3 +379,119 @@ def test_the_scan_of_many_backslashes_is_linear():
     began = time.perf_counter()
     assert decoded_copy(BS * 1_000_000 + "x" + BS + "u00fc", str) is not None
     assert time.perf_counter() - began < 5
+
+
+@pytest.mark.parametrize(
+    "text,inside",
+    [
+        ('{"a": "V=' + BS + '"', False),
+        ('{"a": "<x y=' + BS + '"', False),
+        ('{"a": "run --password ' + BS + '"', False),
+        ('{"a": "V=' + BS + '"x' + BS + '" ' + BS + '"b' + BS + '": ' + BS + '"', True),
+        ('{"a": "{' + BS + '"b' + BS + '": ' + BS + '"', True),
+        ('{"a": "[' + BS + "n  " + BS + '"', True),  # JSON written over several lines
+        ('{"a": "[' + BS + '"x' + BS + '",' + BS + "n" + BS + "t" + BS + '"', True),
+        ('{"a": "' + BS + '"', True),
+    ],
+)
+def test_a_quotation_is_json_by_the_sign_before_it(text, inside):
+    for cut in range(len(text) + 1):
+        place = JsonPlace()
+        place.read(text[:cut])
+        place.read(text[cut:])
+        assert place.is_in_a_quotation is inside, cut
+
+
+def _claude(httpx_mock, text: str, make_input, stream: bool, kind: str = "tool_use") -> object:
+    """The input of the tool call that the client gets, when the model makes it from the tool result it got."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        result = body["messages"][-1]["content"][0]["content"]
+        got = make_input(json.loads(result if isinstance(result, str) else result[0]["text"])["content"])
+        block = {"type": kind, "id": "toolu_1", "name": "write", "input": got, **({"server_name": "s"} if kind == "mcp_tool_use" else {})}
+        message = {"id": "m1", "type": "message", "role": "assistant", "model": "m", "content": [block], "stop_reason": "tool_use"}
+        if not stream:
+            return httpx.Response(200, json=message)
+        pieces = json.dumps(got)
+        events = [
+            {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+            {"type": "content_block_start", "index": 0, "content_block": {**block, "input": {}}},
+            *({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": one}} for one in pieces),
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ]
+        lines = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=lines.encode())
+
+    httpx_mock.add_callback(answer, method="POST")
+    asked = {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "f", "input": {}}]}
+    result = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": text}]}
+    body = {"model": "claude-sonnet-4-5", "max_tokens": 100, "stream": stream, "messages": [{"role": "user", "content": "hi"}, asked, result]}
+    headers = {"x-api-key": "sk-" + "proj-escape-test", "anthropic-version": "2023-06-01", "X-Session-ID": f"escaped-{next(_sessions)}"}
+    response = client.post("/v1/messages", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    if not stream:
+        return response.json()["content"][0]["input"]
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    return json.loads("".join(event["delta"].get("partial_json", "") for event in events if event["type"] == "content_block_delta"))
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("kind", ["tool_use", "server_tool_use", "mcp_tool_use"])
+@pytest.mark.parametrize("shape", list(SHAPES))
+def test_claude_writes_the_file_it_read(httpx_mock, shape, kind, stream):
+    file = SHAPES[shape].replace("<>", VALUES["german-middle"])
+
+    def write(text: str) -> dict:
+        assert "77x" not in text
+        return {"path": "a.txt", "content": text, "more": [{"note": text}, text], "json": json.dumps({"c": text})}
+
+    got = _claude(httpx_mock, _json(file), write, stream, kind)
+    assert isinstance(got, dict)
+    assert json.loads(got.pop("json")) == {"c": file}
+    assert got == {"path": "a.txt", "content": file, "more": [{"note": file}, file]}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+def test_claude_edits_the_json_file_it_read(httpx_mock, stream):
+    """The old text is looked for in the file, so it keeps the escapes of the file. A name of a field stays as it is."""
+    file = SHAPES["assignment"].replace("<>", VALUES["german-start"])
+
+    def edit(text: str) -> dict:
+        stand_in = text.removeprefix("DB_PASS=").split("\n")[0]
+        return {"old_string": f"DB_PASS={stand_in}", "vars": {"name " + stand_in[1:-1]: stand_in}}
+
+    got = _claude(httpx_mock, _json(file), edit, stream)
+    assert isinstance(got, dict)
+    assert got["old_string"] == f"DB_PASS={W}"
+    assert list(got["vars"].values()) == [VALUES["german-start"]]
+
+
+@pytest.mark.xfail(strict=True, reason="a prose reply has the value in the spelling it was sent in")
+def test_a_prose_reply_shows_the_letters(httpx_mock):
+    def answer(request: httpx.Request) -> httpx.Response:
+        text = json.loads(json.loads(request.content)["messages"][-1]["content"])["content"]
+        stand_in = text.removeprefix("DB_PASS=").split("\n")[0]
+        message = {"role": "assistant", "content": f"The password is {stand_in} now."}
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]})
+
+    httpx_mock.add_callback(answer, method="POST")
+    text = _json(SHAPES["assignment"].replace("<>", VALUES["german-start"]))
+    headers = {"Authorization": "Bearer " + "sk-" + "proj-escape-test", "X-Session-ID": f"escaped-{next(_sessions)}"}
+    body = {"model": "gpt-4o", "messages": [{"role": "user", "content": text}]}
+    response = client.post("/v1/chat/completions", headers=headers, json=body)
+    assert response.json()["choices"][0]["message"]["content"] == f"The password is {VALUES['german-start']} now."
+
+
+def test_a_field_named_like_a_stand_in_keeps_its_name():
+    vault = Vault(synthetic=False)
+    pii_engine.redact_text(_json(SHAPES["assignment"].replace("<>", VALUES["german-start"])), vault)
+    reply = {"type": "tool_use", "input": {"[PASSWORD_1]": "[PASSWORD_1]", "n": 1}}
+
+    class Budget:
+        def rehydrate(self, vault, text):
+            return vault.rehydrate(text)
+
+    assert restore_reply(reply, vault, Budget())["input"] == {"[PASSWORD_1]": VALUES["german-start"], "n": 1}
