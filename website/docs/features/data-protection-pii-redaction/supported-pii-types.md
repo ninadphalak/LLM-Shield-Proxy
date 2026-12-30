@@ -30,6 +30,13 @@ Tier 1 uses precompiled regular expressions to detect deterministic, structured 
 
 `DATE_OF_BIRTH` and `POSTAL_ADDRESS` are formats added after 1.8.0, so they are found in text values (message text, tool-call arguments, tool results) and replies, not in JSON keys, headers, identifiers or decoded text. A policy profile whose `tier1_regex` list names its types finds them only when it lists them. `REDACTION_ALLOW_VALUES` can keep a listed value.
 
+**Personal numbers of European countries.** From 1.18.0, in text values and replies, not in JSON keys, headers, identifiers or decoded text. `DETECT_EU_IDS=false` turns all of them off, and `REDACTION_DISABLED_TYPES` turns off one type.
+
+- **`IT_CODICE_FISCALE`**: the Italian codice fiscale (`RSSMRA85T10A562S`, `RSS MRA 85T10 A562 S`), in capitals or small letters, anywhere when its check letter is right. That includes a code in which letters stand for digits because two people would have the same one. After its label (`codice fiscale`, `cod. fisc.`, `C.F.`) any 16 letters and digits of that form are replaced, a mistyped code included, and so are the eleven digits of a company.
+- **`ES_DNI`**: the Spanish DNI (`12345678Z`, `12.345.678-Z`) and NIE (`X1234567L`), in capitals, anywhere when the letter is right. After its label (`DNI`, `NIE`, `NIF`, `documento nacional de identidad`) also with a wrong letter or in small letters, and after `DNI` also with no letter. One code in 23 that is written as eight digits and a capital letter passes the check by chance, so such a part number is replaced.
+
+The heading of a column, the name of a JSON field and a question that the text answers name these numbers as a label does. In synthetic mode the stand-in is another number of the same kind, with nothing between its characters and a wrong check letter, so that it is nobody's number. A tool that checks the letter refuses it.
+
 **Repeats.** A `PASSWORD`, `SECRET_KEY`, `DATE_OF_BIRTH`, `POSTAL_ADDRESS`, `PHONE`, `SSN` or `CREDIT_CARD` value that is found in one place, for example by its label, is also replaced where it is written again without the label: in any text of the same request (`DB_PASS=Winter2025!` in one message, `log in with Winter2025!` in another), and in later requests with the same `X-Session-ID`. The repeat gets the same stand-in. In JSON text, such as the arguments of a tool call (`{"id": 5550132}`), a known number is replaced too and the text stays valid JSON; a number in a typed JSON field stays as it is. The value must be written exactly the same, have 4 characters or more, and stand alone, not inside a longer word or number. A value that is only letters or words (`summer`), a number of fewer than six digits, or a day without a year is not looked for in other messages, because it stands in ordinary text far more often than as a secret: a four- or five-digit PIN repeated without its label is sent as written; in the same text it is replaced from 8 characters on, except a phone, SSN or card number. Values in `REDACTION_ALLOW_VALUES` and types in `REDACTION_DISABLED_TYPES` are left as written. After a change of a detector setting, a session looks only for values found since.
 
 **Dashes.** Card, SSN and phone numbers may use any of these as the dash: hyphen-minus, the Unicode hyphens and dashes U+2010 to U+2015, the minus sign U+2212, the modifier-letter minus U+02D7, the hyphen bullet U+2043, and the katakana prolonged sound mark U+30FC. The small and full-width hyphens are folded to `-` first. Before 1.9.0 U+2015, U+02D7, U+2043 and U+30FC were not dashes, and a number written with them reached the provider.
@@ -91,6 +98,7 @@ Two settings let a value or a whole type reach the provider unchanged. Both are 
 
 **Type names.** The names the audit record (`entity_breakdown`) and the `redact` command show, and the names these settings take:
 
+- Personal numbers of European countries (all on by default): `IT_CODICE_FISCALE` and `ES_DNI`.
 - Personal data: `EMAIL`, `PHONE`, `SSN`, `CREDIT_CARD`, `LONG_DIGIT_RUN`, `IP_ADDRESS`, `MRN`, `UK_NINO`, `IBAN`, `DATE_OF_BIRTH` and `POSTAL_ADDRESS` (both on by default), and `PERSON` (only with the name model).
 - VAT numbers: `VAT_NUMBER` (on by default).
 - Passwords: `PASSWORD` (the password of a URL). Unlike a key, an allowed value can keep a listed password.

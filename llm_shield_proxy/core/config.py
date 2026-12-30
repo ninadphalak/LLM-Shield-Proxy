@@ -1146,6 +1146,15 @@ class Settings(BaseSettings):
             "False sends them as 1.9 did and keeps IPv4 addresses replaced."
         ),
     )
+    DETECT_EU_IDS: bool = Field(
+        default=True,
+        description=(
+            "Replace the numbers that name a person in some European countries (a codice fiscale, a "
+            "DNI), each as a type of its own, in text values and replies. The documentation of the "
+            "supported types lists them. The label of a number stays. False sends them unchanged, as "
+            "earlier versions did."
+        ),
+    )
     DETECT_PASSWORDS: bool = Field(
         default=True,
         description=(

@@ -54,6 +54,29 @@ from llm_shield_proxy.engines.json_text import (
     written_in_json,
 )
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
+from llm_shield_proxy.engines.national_ids import (
+    CODICE_FISCALE,
+    CODICE_FISCALE_AFTER_LABEL,
+    CODICE_FISCALE_ANY,
+    CODICE_FISCALE_GATE,
+    CODICE_FISCALE_LABEL,
+    CODICE_FISCALE_NAME,
+    DNI,
+    DNI_AFTER_LABEL,
+    DNI_ANY,
+    DNI_GATE,
+    DNI_LABEL,
+    DNI_LABEL_PARTS,
+    DNI_NAME,
+    codice_fiscale,
+    codice_fiscale_after_label,
+    codice_fiscale_ok,
+    codice_fiscale_stand_in,
+    dni,
+    dni_after_label,
+    dni_ok,
+    dni_stand_in,
+)
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vat_numbers import (
@@ -2143,6 +2166,18 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
             ("PRIVATE KEY",),
         ),
     ),
+    # The codice fiscale of Italy and the DNI and NIE of Spain, anywhere and after a label (DETECT_EU_IDS).
+    ("IT_CODICE_FISCALE", _WholeNumber(CODICE_FISCALE, ("",), codice_fiscale, CODICE_FISCALE_GATE, codice_fiscale_stand_in)),
+    ("IT_CODICE_FISCALE", _LabeledNumber(
+        CODICE_FISCALE_AFTER_LABEL, codice_fiscale_after_label, codice_fiscale_stand_in,
+        parts=("fisc", "cf", "c.f"), label=CODICE_FISCALE_LABEL, name=CODICE_FISCALE_NAME,
+        number=CODICE_FISCALE_ANY, valid=codice_fiscale_ok, setting="DETECT_EU_IDS",
+    )),
+    ("ES_DNI", _WholeNumber(DNI, ("",), dni, DNI_GATE, dni_stand_in)),
+    ("ES_DNI", _LabeledNumber(
+        DNI_AFTER_LABEL, dni_after_label, dni_stand_in,
+        parts=DNI_LABEL_PARTS, label=DNI_LABEL, name=DNI_NAME, number=DNI_ANY, valid=dni_ok, setting="DETECT_EU_IDS",
+    )),
     # IPv6, the same type as IPv4, so a setting or a policy that names IP_ADDRESS covers both.
     ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address, _IPV6_GATE)),
     # The password of a URL. Its own type, not SECRET_KEY: REDACTION_ALLOW_VALUES may keep a
