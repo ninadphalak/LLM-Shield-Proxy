@@ -46,30 +46,41 @@ _VALUE_IN_NAME = ("k:", "j:", "u:")
 
 
 _lock = threading.Lock()
-_in_force: Tuple[Optional[str], Keys] = (None, NO_KEYS)
-_rejected: Optional[str] = None
+# Where a list came from (True: HashiCorp Vault), and its text.
+Source = Tuple[bool, Optional[str]]
+_in_force: Tuple[Source, Keys] = ((False, None), NO_KEYS)
+_rejected: Optional[Source] = None
 
 
-def _source() -> Optional[str]:
+def _source() -> Source:
     """The setting's text: from HashiCorp Vault when that is on and holds it, else from the settings."""
     if settings.ENABLE_VAULT_SECRETS:
         from llm_shield_proxy.security.vault_client import vault_provider
 
         held = vault_provider.get_secret(SETTING)
-        if held:
-            return held
-    return settings.STORED_VALUES_ENCRYPTION_KEYS
+        if held and held.strip():
+            return True, held
+    return False, settings.STORED_VALUES_ENCRYPTION_KEYS
+
+
+def _parsed(source: Source) -> Keys:
+    (from_vault, _), keys = _in_force
+    if from_vault and keys.writes and settings.ENABLE_VAULT_SECRETS and not source[0]:
+        # A write of another secret there can drop the entry. That is no decision to store values in clear text.
+        raise ValueError("the entry is gone from HashiCorp Vault. To stop encrypting, put `none` in front of the keys")
+    return parse(source[1])
 
 
 def keys_in_force() -> Keys:
-    """The keys to use now. A list from HashiCorp Vault that became unusable leaves the last good one in force."""
+    """The keys to use now. When the list in HashiCorp Vault is gone or cannot be used, the last good one stays."""
     global _in_force, _rejected
     source = _source()
     if source == _in_force[0]:
         return _in_force[1]
     with _lock:
         try:
-            _in_force = (source, parse(source))
+            _in_force = (source, _parsed(source))
+            _rejected = None
         except ValueError as exc:
             if source != _rejected:
                 _rejected = source
@@ -80,7 +91,7 @@ def keys_in_force() -> Keys:
 def refusal() -> str:
     """Why the proxy must not start with the keys it was given, or ""."""
     try:
-        parse(_source())
+        parse(_source()[1])
     except ValueError as exc:
         return f"{SETTING}: {exc}."
     return ""
@@ -144,8 +155,13 @@ class Place:
         return text.decode("utf-8", "surrogatepass")
 
     def is_current(self, stored: str) -> bool:
-        """Whether `stored` is written as new values are. In clear text on purpose: everything is left as it is."""
-        return self.keys.writes is None or stored.startswith(f"{_SEALED}{self.keys.writes.id}:")
+        """Whether `stored` can stay as it is. In clear text on purpose: everything can."""
+        return self.keys.writes is None or self.is_as_written_now(stored)
+
+    def is_as_written_now(self, stored: str) -> bool:
+        if self.keys.writes is None:
+            return not stored.startswith(_SEALED)
+        return stored.startswith(f"{_SEALED}{self.keys.writes.id}:")
 
 
 class SessionFields(Place):
@@ -194,10 +210,11 @@ class SessionFields(Place):
                 clear_name, opened = json.loads(opened)
             else:
                 clear_name = name
-            if self.is_current(content):
-                clear[clear_name] = opened
+            if self.is_as_written_now(content):
+                clear[clear_name] = opened  # also over another form, which is older
             else:
                 clear.setdefault(clear_name, opened)
+            if not self.is_current(content):
                 outdated[name] = content
         if lost:
             warn_unreadable()
@@ -211,7 +228,7 @@ class SessionFields(Place):
             if opened is not None:
                 clear_name, opened = json.loads(opened) if name[1:2] == "#" else (name, opened)
                 new_name, new_content = self.stored(clear_name, opened)
-                write[new_name] = new_content
+                write.setdefault(new_name, new_content)
         return write, [name for name in outdated if name not in write]
 
 

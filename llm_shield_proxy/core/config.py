@@ -1591,6 +1591,8 @@ class Settings(BaseSettings):
         env_file=(_ENV_FILE_PATH, ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
+        # Started with uvicorn directly, pydantic's own error is printed. It must not show a key.
+        hide_input_in_errors=True,
     )
 
     @field_validator("SHIELD_PROFILE")

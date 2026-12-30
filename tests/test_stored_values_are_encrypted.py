@@ -20,7 +20,7 @@ import pytest
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.policy_file import PolicyFileError, read_policies
 from llm_shield_proxy.engines import stored_values
-from llm_shield_proxy.engines.stored_values import Place
+from llm_shield_proxy.engines.stored_values import Place, SessionFields
 from llm_shield_proxy.engines.vault import RedisVaultStore
 from llm_shield_proxy.security import circuit_breaker, vault_client
 from llm_shield_proxy.security.stored_values_keys import parse
@@ -130,6 +130,43 @@ def test_a_key_is_changed_while_a_session_lives(redis_store, use):
     _holds_all(_open(redis_store), *stand_ins)
     use(NEW)  # the session was used since, so nothing is left under the old key
     _holds_all(_open(redis_store), *stand_ins)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [(OLD, f"none,{OLD}"), (None, NEW), (OLD, f"{NEW},{OLD}"), (f"none,{NEW}", NEW), (NEW, f"none,{NEW}")],
+    ids=["back to clear", "on", "new key", "second replica on", "second replica not yet"],
+)
+def test_the_last_record_of_a_known_value_is_the_one_that_is_read(redis_store, use, before, after):
+    """A value found under other detector settings is written again. An older record in another form must not win,
+    or the value is no longer known and a later message with it is sent as written."""
+    use(before)
+    first = _open(redis_store)
+    first.save_known({PASSWORD: "PASSWORD"}, ("x", {"y"}, 1))
+    use(after)
+    second = _open(redis_store)
+    second.save_known({PASSWORD: "PASSWORD"}, ("x", {"y"}, 2))
+    newest = second.stored_known[PASSWORD]
+    for _ in range(2):
+        assert _open(redis_store).stored_known == {PASSWORD: newest}
+    fields = redis_store.sync_client.hgetall(second._redis_key)
+    assert len([name for name in fields if name.startswith(("k:", "k#"))]) == 1
+
+
+def test_encrypting_again_does_not_replace_a_newer_record(use):
+    """A replica that does not know the key wrote the clear one, before or after: the encrypted one stays."""
+    server = FakeRedisServer()
+    client = server.sync_client()
+    use(NEW)
+    fields = SessionFields("s")
+    name, newer = fields.stored("k:" + PASSWORD, "newer:PASSWORD")
+    client.hset("s", mapping={"k:" + PASSWORD: "older:PASSWORD", name: newer})
+    clear, _, outdated = fields.read(client.hgetall("s"))
+    assert clear == {"k:" + PASSWORD: "newer:PASSWORD"}
+    made = RedisVaultStore("redis://fake")
+    made._sync_client = client
+    made._encrypt_again("s", outdated, fields)
+    assert client.hgetall("s") == {name: newer}
 
 
 def test_replicas_can_learn_the_key_before_one_of_them_encrypts(redis_store, use):
@@ -264,6 +301,15 @@ def test_a_copy_from_before_is_read_and_then_encrypted(held, talk, use):  # noqa
     assert ADA in text and ADA not in held()
 
 
+def test_a_copy_that_is_used_in_a_session_is_encrypted_too(held, talk, use):  # noqa: F811
+    use(None)
+    talk(f"mail {ADA}")
+    assert ADA in held()
+    use(NEW)
+    talk("who?", "resp_1", headers={"X-Session-ID": "chat-1"}, store=False)
+    assert ADA not in held()
+
+
 def test_a_turn_whose_key_is_gone_is_refused_as_an_expired_one(held, talk, use):  # noqa: F811
     use(OLD)
     talk(f"mail {ADA}")
@@ -292,8 +338,9 @@ def test_stored_values_can_be_deleted_whatever_the_key(held, talk, delete, use, 
         (f"{NEW},none", "entry number 2 is not a 256-bit key"),
         ("00" * 32, "entry number 1 is one byte repeated"),
         (f"none,{'ab' * 32}", "entry number 2 is one byte repeated"),
+        (" , ", "it has commas and no key"),
     ],
-    ids=["no key", "short", "none at the end", "zeros", "one byte"],
+    ids=["no key", "short", "none at the end", "zeros", "one byte", "only commas"],
 )
 def test_a_key_that_cannot_be_used_stops_the_start(value, says, tmp_path):
     with pytest.raises(ValueError, match=says) as caught:
@@ -306,7 +353,19 @@ def test_a_key_that_cannot_be_used_stops_the_start(value, says, tmp_path):
     output = done.stdout + done.stderr
     assert done.returncode != 0 and "STORED_VALUES_ENCRYPTION_KEYS" in output and says in output, output[-1500:]
     for part in value.split(","):
-        assert part == "none" or (part not in output and part not in str(caught.value))
+        assert part.strip() in ("", "none") or (part not in output and part not in str(caught.value))
+
+
+@pytest.mark.parametrize("value", [OLD[:-1], f"{NEW};{OLD}", f"{NEW},{OLD[:-2]}"], ids=["short", "semicolon", "second one short"])
+def test_a_refused_key_is_not_printed_when_uvicorn_starts_the_app(value, tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-c", "import llm_shield_proxy.api.main"], cwd=tmp_path,
+        env={**os.environ, "STORED_VALUES_ENCRYPTION_KEYS": value, "PYTHONPATH": os.getcwd()},
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    output = done.stdout + done.stderr
+    assert done.returncode != 0 and "is not a 256-bit key" in output
+    assert not [key for key in (NEW, OLD) if key[:8] in output or key[-10:-2] in output]
 
 
 def test_the_list_can_come_from_vault_and_a_bad_one_there_changes_nothing(use, monkeypatch, caplog):
@@ -320,6 +379,23 @@ def test_the_list_can_come_from_vault_and_a_bad_one_there_changes_nothing(use, m
     assert Place("p").open(sealed) == ADA and Place("p").open(sealed) == ADA
     assert caplog.text.count("was not applied") == 1 and "no key" not in caplog.text
     assert "entry number 1" in stored_values.refusal()
+
+
+def test_an_entry_that_is_gone_from_vault_does_not_switch_encryption_off(use, monkeypatch, caplog):
+    """Writing another secret there can drop it."""
+    use(None)
+    monkeypatch.setattr(settings, "ENABLE_VAULT_SECRETS", True)
+    held = {"STORED_VALUES_ENCRYPTION_KEYS": NEW}
+    monkeypatch.setattr(vault_client.vault_provider, "_cached_secrets", held)
+    sealed = Place("p").seal(ADA)
+    del held["STORED_VALUES_ENCRYPTION_KEYS"]
+    for _ in range(2):
+        assert ADA not in Place("p").seal(ADA) and Place("p").open(sealed) == ADA
+    assert caplog.text.count("the entry is gone from HashiCorp Vault") == 1
+    held["STORED_VALUES_ENCRYPTION_KEYS"] = f"none,{NEW}"
+    assert Place("p").seal(ADA) == ADA
+    del held["STORED_VALUES_ENCRYPTION_KEYS"]  # after `none` it is a decision
+    assert Place("p").open(sealed) is None
 
 
 def test_the_start_up_summary_says_how_the_values_are_stored(use, monkeypatch):

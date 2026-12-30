@@ -1940,10 +1940,19 @@ class RedisVault(Vault):
         """`fields`, by their clear names, as they are written to Redis."""
         return dict(self._fields.stored(name, content) for name, content in fields.items())
 
+    def _put(self, pipe: Any, fields: Dict[str, str]) -> None:
+        """Writes `fields`, whose names hold a value, and removes the same fields in their other forms, in clear
+        text or under another key. So the last one written is the only one, whichever replica reads it."""
+        stored = self._stored(fields)
+        pipe.hset(self._redis_key, mapping=stored)
+        others = [name for field in fields for name in self._fields.names(field) if name not in stored]
+        if others:
+            pipe.hdel(self._redis_key, *others)
+
     def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
         try:
             with self._client.pipeline(transaction=False) as pipe:
-                pipe.hset(self._redis_key, mapping=self._stored({"u:" + url: str(time.time_ns()) for url in new}))
+                self._put(pipe, {"u:" + url: str(time.time_ns()) for url in new})
                 if dropped:
                     pipe.hdel(self._redis_key, *(name for url in dropped for name in self._fields.names("u:" + url)))
                 pipe.expire(self._redis_key, self._ttl)
@@ -1955,7 +1964,7 @@ class RedisVault(Vault):
     def _store_json_written(self, new: list[str]) -> None:
         try:
             with self._client.pipeline(transaction=False) as pipe:
-                pipe.hset(self._redis_key, mapping=self._stored({"j:" + value: "1" for value in new}))
+                self._put(pipe, {"j:" + value: "1" for value in new})
                 pipe.expire(self._redis_key, self._ttl)
                 pipe.execute()
         except Exception as exc:  # noqa: BLE001
@@ -1989,8 +1998,7 @@ class RedisVault(Vault):
         new = {field: record for field, record in records.items() if self.stored_known.get(field[2:]) != record}
         if new:
             with self._client.pipeline(transaction=False) as pipe:
-                for field, record in self._stored(new).items():
-                    pipe.hset(self._redis_key, field, record)
+                self._put(pipe, new)
                 pipe.expire(self._redis_key, self._ttl)
                 pipe.execute()
             self.stored_known.update({field[2:]: record for field, record in new.items()})
@@ -2200,19 +2208,24 @@ class RedisVaultStore:
 
         In a WATCH/MULTI transaction and only while they are as they were read, so a session that is
         deleted meanwhile does not come back. The request goes on when it fails: the fields can still
-        be read, and the next load of the session tries again.
+        be read, and the next load of the session tries again. A field that is there under the key that
+        encrypts already is newer, so only the outdated one is removed.
         """
         write, delete = fields.renewed(outdated)
+        names, new_names = list(outdated), [name for name in write if name not in outdated]
         try:
             with self.sync_client.pipeline(transaction=True) as pipe:
                 for _ in range(3):
                     try:
                         pipe.watch(key)
-                        names = list(outdated)
-                        if pipe.hmget(key, names) != [outdated[name] for name in names]:
+                        held = pipe.hmget(key, names + new_names)
+                        if held[: len(names)] != [outdated[name] for name in names]:
                             return
+                        there = {name for name, content in zip(new_names, held[len(names) :]) if content is not None}
+                        missing = {name: content for name, content in write.items() if name not in there}
                         pipe.multi()
-                        pipe.hset(key, mapping=write)
+                        if missing:
+                            pipe.hset(key, mapping=missing)
                         if delete:
                             pipe.hdel(key, *delete)
                         pipe.expire(key, self.ttl)

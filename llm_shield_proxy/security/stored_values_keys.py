@@ -58,6 +58,8 @@ def parse(value: Optional[str]) -> Keys:
     """The keys of the setting. Raises ValueError, whose text names an entry by its number and never quotes it."""
     entries = [entry.strip() for entry in (value or "").split(",") if entry.strip()]
     if not entries:
+        if value and value.strip():
+            raise ValueError("it has commas and no key. Remove it, or give a key")
         return NO_KEYS
     in_clear = entries[0].lower() == IN_CLEAR
     keys: List[Key] = []

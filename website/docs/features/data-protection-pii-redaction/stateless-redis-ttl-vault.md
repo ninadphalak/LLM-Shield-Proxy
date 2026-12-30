@@ -93,7 +93,7 @@ STORED_VALUES_ENCRYPTION_KEYS=<the key>
 
 The start-up summary then ends its `Session store:` line with `values encrypted`. A key that cannot be used stops the start.
 `SHIELD_ENCRYPTION_KEY` has other uses and does not encrypt stored values. With `ENABLE_VAULT_SECRETS` the list can also be
-an entry of the same name in the HashiCorp Vault secret.
+an entry of the same name in the HashiCorp Vault secret. If that entry is missing after a refresh, the proxy keeps the last keys and logs an error.
 
 **What is encrypted.** The values of a session, those kept for a [follow-up turn](#follow-up-turns-without-a-session-id), the
 passwords and other values that a session looks for again, and the URLs that a caller sent. The method is AES-256-GCM. Each

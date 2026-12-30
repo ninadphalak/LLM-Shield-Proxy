@@ -274,11 +274,11 @@ class Turn:
             state = await _parsed(stored)
             if self._in_session:
                 self._complete = state["complete"] and not state["token_to_original"]
-                return
-            self._vault.load_state(state)
-            self._vault.own_urls.add(state["own_urls"])
-            self._found, self._complete = previous, state["complete"]
-            if self._redis is not None:
+            else:
+                self._vault.load_state(state)
+                self._vault.own_urls.add(state["own_urls"])
+                self._found, self._complete = previous, state["complete"]
+            if self._redis is not None:  # in a session too: reading the copy made it live longer
                 await self._encrypt_again(name, raw, stored, state.get("earlier"))
         except StorePaused:
             self._store_failed = True
