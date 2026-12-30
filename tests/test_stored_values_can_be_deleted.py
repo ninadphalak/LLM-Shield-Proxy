@@ -3,6 +3,7 @@ session, or for the turns of one Responses API conversation, are gone after the 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -187,6 +188,40 @@ def test_a_store_that_fails_is_a_503(talk, delete, store, audit, caplog, monkeyp
         status, answer = delete(SESSION)
     assert status == 503 and answer["error"]["type"] == "session_store_unavailable"
     assert SESSION not in caplog.text and audit == []
+
+
+@pytest.mark.parametrize("fault", ["fails", "hangs"])
+@pytest.mark.parametrize("step", ["_read", "_take"])
+def test_a_store_that_stops_midway_is_a_503_and_asking_again_deletes_the_rest(
+    talk, delete, store, audit, monkeypatch, step, fault  # noqa: F811
+):
+    if not store.fake:
+        pytest.skip("a store in memory does not fail")
+    talk(f"mail {ADA}")
+    talk(f"and {BOB}", "resp_1")
+    talk("thanks", "resp_2")
+    monkeypatch.setattr(previous_turns, "_STORE_WAIT_SECONDS", 0.05)
+    as_it_is, calls = getattr(previous_turns.Turn, step), []
+
+    async def second_call(self, name):
+        calls.append(name)
+        if len(calls) != 2:
+            return await as_it_is(self, name)
+        if fault == "fails":
+            raise ConnectionError("redis")
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(previous_turns.Turn, step, second_call)
+    audit.clear()
+    status, answer = delete(response_id="resp_3")
+    assert status == 503 and answer["error"]["type"] == "session_store_unavailable" and audit == []
+    assert delete(response_id="resp_3")[0] == 503 and len(calls) == 2  # the store is not asked during the pause
+
+    monkeypatch.setattr(previous_turns, "_paused_until", 0.0)
+    left = 3 if step == "_read" else 2
+    assert delete(response_id="resp_3") == (200, {"session_deleted": False, "turns_deleted": left})
+    held = _held(store)
+    assert ADA not in held and BOB not in held
 
 
 class Echo(StubHandler):

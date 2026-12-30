@@ -805,7 +805,7 @@ async def guard_delete(request: Request, x_session_id: Optional[str] = Header(No
                 session_deleted |= await vault_store.clear_session_async(x_session_id, owner)
             if response_id is not None:
                 turns_deleted += await previous_turns.Turn(vault_store, owner, role, Vault()).delete(response_id)
-    except session_vaults.store_errors() as store_error:
+    except (previous_turns.StorePaused, *session_vaults.store_errors()) as store_error:
         # Type name only in the log. Part may be deleted: the caller asks again.
         logger.error("guard.delete: session store failed (%s)", type(store_error).__name__)
         return _error(503, DELETE_STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")

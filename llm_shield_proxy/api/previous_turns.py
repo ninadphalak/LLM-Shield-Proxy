@@ -32,7 +32,7 @@ import hashlib
 import hmac
 import logging
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
@@ -373,25 +373,28 @@ class Turn:
         else:
             await self._redis.setex(_REDIS_PREFIX + name, settings.NEXT_TURN_VALUES_SECONDS, copy.decode())
 
-    async def _take(self, name: str) -> Optional[bytes]:
+    async def _take(self, name: str) -> bool:
+        """Removes a copy. Whether there was one."""
         if self._redis is None:
-            return memory_store.take(name, self._key_id)
-        key = _REDIS_PREFIX + name
-        async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.get(key)
-            pipe.delete(key)
-            stored, _ = await pipe.execute()
-        return stored.encode() if stored else None
+            return bool(memory_store.take(name, self._key_id))
+        return bool(await self._redis.delete(_REDIS_PREFIX + name))
 
     async def delete(self, reply_id: str) -> int:
         """Removes the copy under `reply_id` and those of the turns before it. How many there were.
-        The markers stay: a request that names a deleted turn is refused, as after its time is up."""
+        StorePaused when the store fails: the oldest goes first, so asking again finds the rest. The
+        markers stay: a request that names a deleted turn is refused, as after its time is up."""
+        names: List[str] = []
         name: Any = self._name(reply_id)
-        count = 0
-        while isinstance(name, str) and (stored := await self._take(name)) is not None:
-            count += 1
+        while isinstance(name, str) and name not in names:
+            stored = await self._call(self._read, name)
+            if stored is None:
+                break
+            names.append(name)
             state = await _parsed(stored)
             name = state.get("earlier") if isinstance(state, dict) else None
+        count = 0
+        for name in reversed(names):
+            count += await self._call(self._take, name)
         return count
 
     async def _marked(self, name: str) -> bool:
