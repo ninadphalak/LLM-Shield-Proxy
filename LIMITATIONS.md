@@ -350,6 +350,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   `_` (`call_<SSN>`) is not found, as in text.
   Base64, percent-encoded and HTML-entity text is decoded and checked for the 1.8.0 formats
   only, and the edge check of an attachment counts the 1.8.0 formats only.
+- A German Steuer-ID (`DE_TAX_ID`), a Dutch BSN (`NL_BSN`), a Polish PESEL (`PL_PESEL`) and a Polish NIP
+  (`VAT_NUMBER`), from 1.18.0, are found only where a word names them: right before the number, in the
+  heading, the JSON field name or the question, or a few words away when the check digit is right. NOT
+  found: one that nothing names, one named only by a word in another language ("tax ID", which still makes
+  many of them a `PHONE`), a mistyped one a few words from its label, the older German Steuernummer, and one
+  written as a JSON number.
 - A run of encoded text longer than 8,192 characters (base64, percent-encoded or HTML-entity) is not
   decoded as a whole. Only its first 256 and last 256 characters are decoded and checked. A value in the
   middle of such a run is not found by the decoders.

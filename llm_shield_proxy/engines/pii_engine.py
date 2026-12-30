@@ -40,6 +40,38 @@ from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ct
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
+from llm_shield_proxy.engines.citizen_numbers import (
+    BSN,
+    BSN_AFTER_LABEL,
+    BSN_LABEL,
+    BSN_NAME,
+    BSN_PARTS,
+    DE_TAX_ID,
+    DE_TAX_ID_AFTER_LABEL,
+    DE_TAX_ID_LABEL,
+    DE_TAX_ID_NAME,
+    DE_TAX_ID_PARTS,
+    NIP,
+    NIP_AFTER_LABEL,
+    NIP_LABEL,
+    NIP_NAME,
+    NIP_PARTS,
+    PESEL,
+    PESEL_AFTER_LABEL,
+    PESEL_LABEL,
+    PESEL_NAME,
+    PESEL_PARTS,
+    bsn_after_label,
+    bsn_ok,
+    bsn_stand_in,
+    de_tax_id_after_label,
+    de_tax_id_ok,
+    de_tax_id_stand_in,
+    nip_after_label,
+    pesel_after_label,
+    pesel_ok,
+    pesel_stand_in,
+)
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.french_nir import (
     NIR,
@@ -2229,6 +2261,23 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
             + tuple(f"gl{kind}-" for kind in ("pat", "dt", "rt", "cbt", "ptt", "ft", "imt", "agent", "oas", "soat", "ffct")),
         ),
     ),
+    # The numbers of a person in Germany, the Netherlands and Poland, and the Polish tax number (DETECT_EU_IDS).
+    ("DE_TAX_ID", _LabeledNumber(
+        DE_TAX_ID_AFTER_LABEL, de_tax_id_after_label, de_tax_id_stand_in,
+        parts=DE_TAX_ID_PARTS, label=DE_TAX_ID_LABEL, name=DE_TAX_ID_NAME, number=DE_TAX_ID, valid=de_tax_id_ok, setting="DETECT_EU_IDS",
+    )),
+    ("NL_BSN", _LabeledNumber(
+        BSN_AFTER_LABEL, bsn_after_label, bsn_stand_in,
+        parts=BSN_PARTS, label=BSN_LABEL, name=BSN_NAME, number=BSN, valid=bsn_ok, setting="DETECT_EU_IDS",
+    )),
+    ("PL_PESEL", _LabeledNumber(
+        PESEL_AFTER_LABEL, pesel_after_label, pesel_stand_in,
+        parts=PESEL_PARTS, label=PESEL_LABEL, name=PESEL_NAME, number=PESEL, valid=pesel_ok, setting="DETECT_EU_IDS",
+    )),
+    ("VAT_NUMBER", _LabeledNumber(
+        NIP_AFTER_LABEL, nip_after_label, vat_stand_in,
+        parts=NIP_PARTS, label=NIP_LABEL, name=NIP_NAME, number=NIP, valid=vat_check_ok, setting="DETECT_EU_IDS",
+    )),
     # A password or a key after a label (see _labeled_secrets).
     ("PASSWORD", _LABELED_PASSWORDS),
     ("SECRET_KEY", _LABELED_KEYS),
