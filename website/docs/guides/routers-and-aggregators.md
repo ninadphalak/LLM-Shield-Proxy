@@ -103,7 +103,7 @@ Two addresses are easy to take for European ones:
 - `https://api.tokenfactory.nebius.com/v1` is the global address of Nebius Token Factory. Its page says that it
   [does not guarantee a region](https://docs.tokenfactory.nebius.com/public-serverless) for public endpoints.
 
-OVHcloud's page allows a few requests without a key. In `EXTRA_PROVIDERS`, a provider without a key is written with
+OVHcloud's page allows requests without a key, with a low limit. In `EXTRA_PROVIDERS`, such a provider is written with
 no variable name: `EXTRA_PROVIDERS="ovh=https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"`.
 
 ### Self-hosted
