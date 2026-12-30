@@ -184,10 +184,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`) is found as `SECRET_KEY`. Only the value is
   replaced. A password in prose ("my password is hunter2"), in Oracle's `user/password@host`
   form, or after a label that is not a password or key word (`DB_CRED=`, `login:`) is NOT found.
-  A secret that is known only by its field name (such as `password` or `api_key`) is also NOT found
-  when the JSON stands as a string inside other JSON and is written without a space after the colon,
-  as JavaScript's `JSON.stringify` writes it. With a space after the colon, and in JSON that is not
-  inside other JSON, it is found. An email address there is replaced either way.
+  A secret that only its field name gives away (such as `password` or `api_key`) is also found when the
+  JSON stands as a string inside other JSON, with or without a space after the colon.
   After a label, a value is left alone when it is a variable or a call in code
   (`password = user_password`, `connect(password=pw)`, `settings.DB_PASSWORD`, `os.getenv(`), a
   template or placeholder (`${DB_PASS}`, `{{ pw }}`, `<your-password>`, `your_token_here`,
@@ -231,7 +229,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   `secret=self.secret_v2`), and one of the nouns above with a plain last
   word (`password: account.hash`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name
   after a password label; after a key or token label no value can be kept.
-  A bare value stops at a space, a quote, `&`, `;` or `, `, and at a closing bracket that it did not
+  A bare value stops at a space, a quote, `&`, `<`, `>`, `;` or `, `, and what follows is sent as written. It
+  also stops at a closing bracket that it did not
   open when that bracket ends it or only punctuation or a method call follows (`):`, `).chat(`). Before
   such a bracket `None`, `null`, `true`, `false` and, after a colon only, a plain type word
   (`password: str):`) are sent as written; any other name is replaced and the bracket stays.

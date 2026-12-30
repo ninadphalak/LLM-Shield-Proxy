@@ -1208,10 +1208,29 @@ _QUOTED_BODIES = {
 _ESCAPED_QUOTE = re.compile(r'(?:\\\\){0,3}\\"')
 
 
+def _escaped_quote_end(text: str, start: int, escapes: int) -> int:
+    """Where the quotation that opened with `escapes` backslashes and a quote ends, or -1. A quote inside the
+    value has more backslashes ("x\\\\\\"y" in a value after \\"), and so has the closing one of a value that ends
+    in a backslash. Where only such a quote comes, the value ends there."""
+    limit = start + _LABELED_VALUE_MAX_CHARS + escapes + 1
+    first = -1
+    at = text.find('"', start, limit)
+    while at >= 0:
+        run = at
+        while run > start and text[run - 1] == "\\":
+            run -= 1
+        if (at - run) % (2 * escapes + 2) == escapes:
+            return at - escapes
+        if first < 0 and at - run > escapes:
+            first = at - escapes
+        at = text.find('"', at + 1, limit)
+    return first
+
+
 def _quoted_value(text: str, start: int, quote: str) -> Optional[int]:
     """The end of a value that starts at `start`, after `quote`, before the closing quote."""
     if quote.startswith("\\"):
-        end = text.find(quote, start, start + _LABELED_VALUE_MAX_CHARS + len(quote))
+        end = _escaped_quote_end(text, start, len(quote) - 1)
         return None if end < 0 or "\n" in text[start:end] else end
     body = _QUOTED_BODIES[quote].match(text, start)
     return None if body is None else body.end()
@@ -1392,8 +1411,10 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
         spaced = True
     elif index < size and text[index] == "=" and not text.startswith("==", index):
         index += 1
-    elif index < size and text[index] == ":" and text[index + 1 : index + 2] not in (":", "/", "\\"):
-        index += 1
+    elif index < size and text[index] == ":" and (
+        text[index + 1 : index + 2] not in (":", "/", "\\") or _ESCAPED_QUOTE.match(text, index + 1) is not None
+    ):
+        index += 1  # also \"password\":\"...\", JSON in a JSON string with no space after the colon
         colon = True
     elif flag and spaced and index < size and text[index] != "-":
         spaced = False  # "--password VALUE"
