@@ -95,6 +95,13 @@ def test_every_escape_beside_every_kind_of_value(guard, name, escape, side):
 
     assert FOUND.get(name, VALUES[name]) not in redacted
     note = json.loads(redacted)["n"]
+    if name.startswith("email") and escape == BS + "u00e9":
+        # The letter is part of the address: "one\u00e9nancy@example.com", "nancy@example.com\u00e9line".
+        kept = ("line ", "") if side == "before" else ("see ", " two")
+        assert note.startswith(kept[0]) and note.endswith(kept[1]) and note.count(" ") == (1 if side == "before" else 2)
+        assert BS not in redacted and "\u00e9" not in redacted
+        assert json.loads(restored) == json.loads(text)
+        return
     if side == "before" and name in FROM_THE_BACKSLASH and escape in SPELLS_A_CHARACTER:
         assert note.startswith("line one") and BS not in redacted
         return  # the stand-in stands against "one", so it is not restored, as before

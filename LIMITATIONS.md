@@ -77,6 +77,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
   read as one, so a value right after it is not found, in text or in decoded text.
   `tests/test_detector_coverage_table.py` lists every such case it checks.
+- An email address with letters outside ASCII is found whole, in the name (`müller@example.com`) and in the
+  domain (`info@müller.de`). Two forms are not. A domain in a script that writes no spaces between words
+  (Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese, Tibetan) is sent as written, with the name before it. And
+  when a word in such a script stands directly before a name that has letters outside ASCII, the word is replaced
+  with the address. Letters of any other script right before a name in ASCII, however many and of however many
+  scripts, are read as the word before the address and are sent, as before. Hebrew and Arabic write "to" and
+  "and" that way (`לnancy@example.com`). An accent sent as a character of its own comes back joined to its letter
+  (see the NFKC item below).
 - Since 1.13.0, in request text, some numbers that only look like a detected type are sent
   unchanged unless a word near them on their line says what they are (`REDACT_LOOKALIKES=false`,
   the default): an ordinary number of 7 to 13 digits (`1204500`, `200 1534`, `Order 857436502`),

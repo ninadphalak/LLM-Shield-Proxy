@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Optional, Set, Tuple
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_to_bytes
 
 import yaml
 from pydantic import BaseModel
@@ -45,6 +45,7 @@ from llm_shield_proxy.engines.json_text import (
     DecodedCopy,
     before_an_escaped_quote,
     decoded_copy,
+    is_json,
     joined,
     keep_escapes,
     keep_json,
@@ -779,8 +780,12 @@ def _after_an_escape(pattern: Any) -> Any:
     return _AFTER_AN_ESCAPE_FORMS[pattern]
 
 
-def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> bool:
+def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]], is_text: bool = True) -> bool:
     """Whether one of `patterns` matches the text a decoder produced (base64, percent, HTML entity).
+
+    `is_text` is False where the decoded bytes are not valid UTF-8. A random id or a key is such
+    noise, and now and then it holds an "@" with letters of any script around it. So an address
+    outside ASCII (_EmailFinder) is looked for only in valid text without control characters.
 
     The patterns as written are searched first, as they always were, so nothing they find is
     lost. Text without a backslash stops there. In text with one, a value right after a JSON
@@ -791,6 +796,8 @@ def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> boo
     whole text. The forms that match from the backslash (_on_an_escape) are not needed: they
     match only where a pattern as written does.
     """
+    if not is_text or _NOT_IN_TEXT.search(decoded_text):
+        patterns = [entry for entry in patterns if not isinstance(entry[1], _EmailFinder)]
     if any(pattern.search(decoded_text) for _entity_type, pattern in patterns):
         return True
     if "\\" not in decoded_text:
@@ -978,6 +985,169 @@ class _PasswordFinder(_Gated):
     def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
         found = self.search(text)
         return found if found is not None and found.span() == (0, len(text)) else None
+
+
+# An email address with a letter that ASCII does not have, in the name ("müller@example.com"), in the domain
+# ("info@müller.de") or in both. The EMAIL pattern below reads ASCII only, and it stays as it is. Each "@" is
+# read outwards, character by character, so a scan takes time that grows with the text.
+_EMAIL_NAME_MAX_CHARS = 64  # as in the EMAIL pattern
+_EMAIL_DOMAIN_MAX_CHARS = 255
+_EMAIL_NAME_SIGNS = frozenset("._%+-")
+# Scripts written without spaces between words. Such a letter next to an address is mostly the end or the
+# start of the sentence around it ("请写信给nancy@example.com谢谢"), so it ends the address, except right before the
+# "@", where only the name can stand. A domain in one of these scripts is not found.
+_NO_SPACES = "no spaces"
+_SCRIPTS_WITHOUT_SPACES = frozenset(
+    {
+        "CJK", "IDEOGRAPHIC", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "HANGUL", "BOPOMOFO", "YI", "THAI",
+        "LAO", "KHMER", "MYANMAR", "TIBETAN",
+    }
+)
+_ASCII_LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+@functools.lru_cache(maxsize=4096)
+def _script(character: str) -> Optional[str]:
+    """The script of a letter ("LATIN", "GREEK", "no spaces"), "" for a digit or an accent of its own, which
+    go with any letter, and None for every other character."""
+    if character in _ASCII_LETTERS:
+        return "LATIN"
+    mark = unicodedata.category(character).startswith("M")
+    if not mark and not character.isalpha():
+        return "" if character.isdigit() else None
+    name = unicodedata.name(character, "").split(" ", 1)[0]
+    if name in _SCRIPTS_WITHOUT_SPACES:
+        return _NO_SPACES
+    return "" if mark and name == "COMBINING" else name
+
+
+def _email_name_start(text: str, at: int) -> int:
+    """Where the name before the "@" at `at` starts. A letter of another script that stands against a name in
+    ASCII is the word before ("לnancy@example.com"). After a dot or an underscore the script may change, but not
+    to one without spaces between words. In a name with other letters it may change anywhere: a part of the name
+    that is left out would be sent."""
+    index = at
+    script = ""
+    while index > max(0, at - _EMAIL_NAME_MAX_CHARS):
+        character = text[index - 1]
+        if character not in _EMAIL_NAME_SIGNS:
+            other = _script(character)
+            if other is None:
+                break
+            if other and script and other != script and text[index:at].isascii():
+                if text[index] not in "._" or other == _NO_SPACES:
+                    break
+            script = other or script
+        index -= 1
+    return index
+
+
+def _label_goes_on(text: str, index: int, limit: int) -> bool:
+    """Whether the letters and digits from `index` on lead to a dot and another letter or digit."""
+    while index < limit and (text[index] == "-" or _script(text[index]) not in (None, _NO_SPACES)):
+        index += 1
+    return index < limit and text[index] == "." and _script(text[index + 1 : index + 2] or " ") not in (None, _NO_SPACES)
+
+
+def _email_domain_end(text: str, start: int) -> int:
+    """The end of the domain that starts at `start`, or -1: labels with a dot between them, the last one of
+    two letters or more, or in its ASCII form ("xn--p1ai"). A letter of another script is the word after the
+    domain ("nancy@example.comи"), unless its label goes on to another dot."""
+    index = start
+    script = ""
+    limit = min(len(text), start + _EMAIL_DOMAIN_MAX_CHARS)
+    while index < limit:
+        character = text[index]
+        if character in ".-":
+            script = ""
+        else:
+            other = _script(character)
+            if other is None or other == _NO_SPACES:
+                break
+            if other and script and other != script and not _label_goes_on(text, index, limit):
+                break
+            script = other or script
+        index += 1
+    while (dot := text.rfind(".", start + 1, index)) > 0:
+        last = text[dot + 1 : index]
+        if not last.startswith("xn--"):
+            last = last.split("-", 1)[0]
+        if len(last) > 1 and (last.startswith("xn--") or not any(character.isdigit() for character in last)):
+            return dot + 1 + len(last.rstrip("-"))
+        index = dot
+    return -1
+
+
+def _emails_with_other_letters(text: str) -> Iterator[Tuple[int, int]]:
+    """Start and end of each email address of `text` that is not all ASCII, or that ends in "xn--..."."""
+    at = text.find("@")
+    past = 0
+    while at >= 0:
+        around = text[max(past, at - _EMAIL_NAME_MAX_CHARS) : at + 1 + _EMAIL_DOMAIN_MAX_CHARS]
+        if not around.isascii() or ".xn--" in around:
+            end = _email_domain_end(text, at + 1)
+            start = _email_name_start(text, at) if end > 0 else at
+            if start < at and (not text[start:end].isascii() or ".xn--" in text[at:end]):
+                if start and _AN_ESCAPE.match(text, start - 1):
+                    start -= 1  # the letter of an escape: from its backslash, as _on_an_escape has it
+                yield start, end
+                past = end
+        at = text.find("@", max(at + 1, past))
+
+
+_PATH_AND_USER = re.compile(r"([!-\[\]-~]*)(\\+)u([0-9A-Fa-f]{4})[!-\[\]-~]*")
+
+
+def _without_users_after_a_path(text: str, spans: List[_Span], read: List[_Span]) -> List[_Span]:
+    """`read`, the spans of the characters that `text` spells, without each user name after the backslash of a
+    path or a domain ("CORP\\u1234@corp.example.com", with two backslashes in JSON). `spans` are those of the text
+    as it is written. An address with a letter written as \\uXXXX stays: in JSON, in JSON inside JSON, and where
+    the letter is Latin, as the others are. No span goes unless the address after the backslashes is in `spans`."""
+    names = [_PATH_AND_USER.fullmatch(value) if kind == "EMAIL" else None for _, _, kind, value in read]
+    if not any(names):
+        return read
+    as_written = {(start, end) for start, end, kind, _ in spans if kind == "EMAIL"}
+    in_json, nested = is_json(text), '\\"' in text  # JSON inside JSON has escaped quotes
+    kept = []
+    for span, name in zip(read, names):
+        after_a_path = False
+        if name is not None:
+            other = _script(chr(int(name[3], 16))) != "LATIN"
+            if len(name[2]) % 2:  # its backslash is part of the span, as _on_an_escape has it
+                after_a_path = bool(name[1]) and other and not in_json and (span[0] + name.end(1), span[1]) in as_written
+            elif (span[0] + name.end(2), span[1]) in as_written:
+                after_a_path = other and not nested if name[1] else other or not nested
+        if not after_a_path:
+            kept.append(span)
+    return kept
+
+
+class _EmailFinder:
+    """The email addresses that the EMAIL pattern cannot read whole (_emails_with_other_letters).
+
+    Not a _Gated format: an address in a JSON key, a header or encoded text is found there too, as an
+    ASCII one is. Acts as the compiled pattern for the calls the engine makes.
+    """
+
+    __slots__ = ("pattern", "flags")
+
+    def __init__(self) -> None:
+        self.pattern, self.flags = "email address with letters outside ASCII", 0
+
+    def finditer(self, text: str) -> Iterator[_Found]:
+        if "@" in text and (not text.isascii() or ".xn--" in text):
+            for start, end in _emails_with_other_letters(text):
+                yield _Found(text, start, end)
+
+    def search(self, text: str) -> Optional[_Found]:
+        return next(self.finditer(text), None)
+
+    def match(self, text: str, pos: int = 0) -> Optional[_Found]:
+        return next((found for found in self.finditer(text) if found.start() == pos), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:
+        return next((found for found in self.finditer(text) if found.span() == (0, len(text))), None)
+
 
 # A password or a key after a label: "DB_PASS=...", "password: ...", "--token ...", a JSON
 # field named "api_key", "Authorization: Bearer ...". The label is read from its words
@@ -1778,6 +1948,8 @@ def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
+    # Before the 1.8.0 pattern, so it is the one that counts where both start at one place.
+    ("EMAIL", _EmailFinder()),
     (
         # A phone number with its extension ("415-555-2671x204", "(415) 555-2671 ext. 204").
         # The number was not redacted at all with "x204" glued to it, and with " ext. 204"
@@ -2044,6 +2216,19 @@ def _decode_base64_candidate(token: str) -> Optional[bytes]:
         except Exception:  # noqa: BLE001  # nosec B112 - see above
             continue
     return None
+
+
+def _is_utf8(decoded: bytes) -> bool:
+    """Whether the bytes are UTF-8 text. Up to three at each end may belong to a letter that the edge of
+    a window cut in two (BASE64_BOUNDARY_SCAN_CHARS, PERCENT_BOUNDARY_SCAN_CHARS)."""
+    start = 0
+    while start < min(3, len(decoded)) and decoded[start] & 0xC0 == 0x80:
+        start += 1
+    try:
+        decoded[start:].decode("utf-8")
+    except UnicodeDecodeError as error:
+        return error.reason == "unexpected end of data"
+    return True
 
 
 def normalize_and_desmuggle(text: str) -> str:
@@ -4412,7 +4597,7 @@ class PIIEngine:
                 if len(decoded_text) < 6:
                     break
 
-                if _found_in_decoded(decoded_text, patterns_of_1_8):
+                if _found_in_decoded(decoded_text, patterns_of_1_8, _is_utf8(decoded_bytes)):
                     # The span stays the whole source run, as it was.
                     raw_spans.append((start, end, "BASE64_OBFUSCATED_PII", token))
                     break
@@ -4446,7 +4631,7 @@ class PIIEngine:
                 # Nothing actually decoded, so Tier 1 already saw this text as-is.
                 if decoded_text == probe or len(decoded_text) < 6:
                     continue
-                if _found_in_decoded(decoded_text, patterns_of_1_8):
+                if _found_in_decoded(decoded_text, patterns_of_1_8, _is_utf8(unquote_to_bytes(probe.encode("utf-8", "replace")))):
                     raw_spans.append((start, end, "PERCENT_OBFUSCATED_PII", token))
                     break
 
@@ -4761,7 +4946,7 @@ class PIIEngine:
         budget.spent -= len(decoded.text)  # the second scan charges it again
         found = self._scanned_spans(decoded.text, active_profile, None if left is None else [])
         budget.allowed = before + ((once - before) | (budget.allowed - once))
-        return joined(text, spans, decoded.spans(found))
+        return joined(text, spans, _without_users_after_a_path(text, spans, decoded.spans(found)))
 
     def _scanned_spans(
         self, text: str, active_profile: Optional[CompiledProfile], left: Optional[List[_Span]] = None

@@ -40,6 +40,7 @@ FROM_ONE_PLACE = {
         canary._JSON_LINE_START, egress_guard._SIGN_AFTER_HOST, egress_guard._DENIED_NAME, egress_guard._NAME, json_text._JSON_START,
         json_text._AFTER_NUMBER, vault._TRUNK_IN_BRACKETS,
         metrics._MODEL_NAME, reply_urls._AFTER_HOST, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
+        pe._PATH_AND_USER,
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
