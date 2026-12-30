@@ -60,7 +60,7 @@ npx skills add ninadphalak/LLM-Shield-Proxy --skill llm-shield-proxy-setup
 The `skills` command is a separate project and needs Node.js.
 [What the skill does and other ways to install it](website/docs/for-agents.md#a-skill-that-does-the-set-up).
 
-**From Python, without a server** (in versions after 1.16.0). [What it covers](website/docs/guides/python-call.md).
+**From Python, without a server** (1.17.0 or later). [What it covers](website/docs/guides/python-call.md).
 
 ```python
 from llm_shield_proxy import Shield

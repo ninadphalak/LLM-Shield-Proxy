@@ -14,6 +14,9 @@ what each security fix does, and, for a release that changes behaviour, the
 migration notes with the setting that brings the earlier behaviour back. The GitHub Release
 for each version carries a short summary that links to its page.
 
+- [1.17.0](1.17.0.md): minor release that changes behaviour. `Shield` redacts a text and restores the
+  reply from Python, without a server; a character written as `\uXXXX` is read as that character, and a
+  value written with JSON escapes comes back as the value; guides for Haystack, Dify and Open WebUI.
 - [1.16.0](1.16.0.md): minor release that changes behaviour. One proxy serves several providers, and
   the path of a request decides where it goes; `llm-shield-proxy agent` works with a claude.ai sign-in
   and with Gemini CLI; follow-up turns in the Responses API keep their values; token counts cover more
