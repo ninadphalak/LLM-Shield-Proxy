@@ -1728,11 +1728,16 @@ class VaultStore:
         """Async-compatible interface for retrieving in-memory vault."""
         return self.get_vault(session_id, virtual_key_id)
 
-    def clear_session(self, session_id: str, virtual_key_id: str = "default") -> None:
-        """Removes a session vault from the in-memory cache."""
+    def clear_session(self, session_id: str, virtual_key_id: str = "default") -> bool:
+        """Removes a session vault from the in-memory cache. True when there was one."""
         vault_key = f"{virtual_key_id}:{session_id}"
         with self._lock:
+            held = vault_key in self._sessions
             self._drop(vault_key)
+            return held
+
+    async def clear_session_async(self, session_id: str, virtual_key_id: str = "default") -> bool:
+        return self.clear_session(session_id, virtual_key_id)
 
 
 # Redis layout of a session vault since 1.8.0: one hash per (virtual key id, session id).
@@ -2258,13 +2263,13 @@ class RedisVaultStore:
             return None
         return await self.get_vault_async(session_id, virtual_key_id)
 
-    def clear_session(self, session_id: str, virtual_key_id: str = "default") -> None:
-        """Deletes the session's vault from Redis, in both formats."""
-        self.sync_client.delete(*_redis_vault_keys(session_id, virtual_key_id))
+    def clear_session(self, session_id: str, virtual_key_id: str = "default") -> bool:
+        """Deletes the session's vault from Redis, in both formats. True when there was one."""
+        return bool(self.sync_client.delete(*_redis_vault_keys(session_id, virtual_key_id)))
 
-    async def clear_session_async(self, session_id: str, virtual_key_id: str = "default") -> None:
+    async def clear_session_async(self, session_id: str, virtual_key_id: str = "default") -> bool:
         """Asynchronously deletes the session's vault from Redis, in both formats."""
-        await self.async_client.delete(*_redis_vault_keys(session_id, virtual_key_id))
+        return bool(await self.async_client.delete(*_redis_vault_keys(session_id, virtual_key_id)))
 
     async def ping_async(self) -> bool:
         """Checks connectivity to the Redis instance."""

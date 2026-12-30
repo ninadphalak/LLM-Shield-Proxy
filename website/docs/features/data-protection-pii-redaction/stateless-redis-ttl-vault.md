@@ -78,6 +78,37 @@ This covers `previous_response_id` in the masking modes `SYNTHETIC` and `STRUCTU
 stored values. Not covered are the `conversation` field, an `item_reference` in the input, a stored reply read again with
 `GET /v1/responses/{id}` (also the result of a request with `"background": true`), and the Assistants API.
 
+## Delete stored values early
+From 1.18.0 you do not have to wait for the TTL. Run the
+[`delete-values` command](/docs/cli#delete-values), or send the request from your own code:
+
+```bash
+curl http://127.0.0.1:8000/v1/guard/delete \
+  -H "Authorization: Bearer sk-my-client-key" -H "X-Session-ID: chat-42" \
+  -H "Content-Type: application/json" -d '{"response_id": "resp_abc123"}'
+```
+
+`X-Session-ID` names a session, `response_id` the last reply of a conversation without one. Send either or both.
+The answer is, for example, `{"session_deleted": true, "turns_deleted": 3}`. With nothing stored under the id
+it is `false` and `0`.
+
+- **What is deleted:** the values of the session, or of the named turn and the turns before it, in memory and in Redis.
+- **Whose:** only what the same client key stored, and for turns the same role. The key must be in
+  `VALID_VIRTUAL_KEYS`. So values that a caller stored with its own provider key
+  (`ENABLE_OPEN_BYOK_PASSTHROUGH`) cannot be deleted this way.
+- **Name the last reply.** Each turn has a copy of the values of the turns before it. A turn after the one you name
+  keeps its copy, and so does another conversation that went on from the same reply. Turns that a version before 1.18.0
+  stored do not name the turn before them, so give each of their ids.
+- **After the last request has ended.** A request that is still running can store its values again.
+- **More than one process without Redis:** each process has its own memory. The request reaches one of them, and
+  the values in another one stay until their TTL.
+- **What stays:** the marker of a deleted turn, which holds no value. A request that names the turn is refused with
+  `earlier_turn_expired`. Audit records stay too, and so do Redis snapshots, replicas that lag behind, backups and your own logs.
+- **The audit log** gets a `STORED_VALUES_DELETED` record: which key asked, a session reference, and what was
+  deleted. It holds no value and no reply id. With a durable audit mode, a record that cannot be written is answered
+  with HTTP 500, after the values were deleted.
+- **When Redis fails** the answer is HTTP 503, also with `FAIL_OPEN`. Send the request again.
+
 ## Performance Profile
 - **Latency Overhead:** The vault uses Redis connection pooling to maintain persistent sockets and avoid TCP handshake overhead on every request. Measure latency in your specific environment under expected loads.
 
@@ -115,4 +146,4 @@ A: Yes, the mapping values contain the original plaintext. You must secure your 
 This feature enables multi-node scalability for stateful redaction modes, backed by an auto-expiring datastore. Security relies heavily on your infrastructure's Redis configuration.
 
 ## Related Tests
-Tests: [`tests/test_vault.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_vault.py), [`tests/test_redis_vault_writes_and_concurrency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_vault_writes_and_concurrency.py), [`tests/test_redis_integration.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_integration.py).
+Tests: [`tests/test_stored_values_can_be_deleted.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stored_values_can_be_deleted.py), [`tests/test_vault.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_vault.py), [`tests/test_redis_vault_writes_and_concurrency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_vault_writes_and_concurrency.py), [`tests/test_redis_integration.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_integration.py).

@@ -18,6 +18,9 @@ text for an impact assessment and a record of processing.
   their last use by default. Values kept for the next turn of a Responses API conversation go after 8
   hours (`NEXT_TURN_VALUES_SECONDS`). Expiry does not prove that every
   copy was erased from memory, replicas, persistence files, backups, logs, or downstream systems.
+- From 1.18.0 the [`delete-values` command](/docs/cli#delete-values) deletes the stored values of one
+  session or conversation before they expire. You need its session id or reply id: the proxy cannot
+  search by person.
 - A TTL is not a complete process for Article 17 requests. The organization should identify and
   handle every other system that stores the data.
 

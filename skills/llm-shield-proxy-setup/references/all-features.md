@@ -169,6 +169,7 @@ Each command has `--help`. The [command line page](https://llmshieldproxy.com/do
 | `llm-shield-proxy benchmark` | Tests split values in streams and measures time, inside one process. `--iterations 200` takes a few seconds. | [conformance](https://llmshieldproxy.com/docs/features/secure-infrastructure-service-mesh/reproducible-streaming-privacy-conformance) |
 | `llm-shield-proxy agent` | Runs Claude Code, Codex CLI or Gemini CLI through the proxy. | [wire-clients.md](wire-clients.md#coding-agents) |
 | `llm-shield-proxy check-policies` | Checks a policies file. | [choose-settings.md](choose-settings.md#different-rules-for-each-team-or-application) |
+| `llm-shield-proxy delete-values` | Deletes the stored values of one session or conversation (1.18.0 or later). Only when the person asks: it cannot be undone. | [command line](https://llmshieldproxy.com/docs/cli#delete-values) |
 | `llm-shield-proxy audit-verify` | Checks the chain and the signatures of the audit log. | [audit-ready.md](audit-ready.md#check-the-records) |
 | `llm-shield-proxy audit-checkpoint` | Signs the end of closed audit files. | [retention](https://llmshieldproxy.com/docs/immutable-retention#3-checkpoint-the-closed-files) |
 | `llm-shield-proxy audit-checkpoint-verify` | Checks such a checkpoint. | [retention](https://llmshieldproxy.com/docs/immutable-retention#5-verify) |

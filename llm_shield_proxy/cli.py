@@ -744,6 +744,72 @@ def check_policies_main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
+DELETE_KEY_ENV = "LLM_SHIELD_PROXY_API_KEY"
+
+
+def build_delete_values_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="llm-shield-proxy delete-values",
+        description=(
+            "Ask a running proxy to delete the real values it stores to restore replies: those of one session, "
+            "or of the turns of one Responses API conversation. The client key that stored them is read from "
+            f"the environment ({DELETE_KEY_ENV}). Exit status 0: deleted, 1: nothing was stored under that id, "
+            "2: the proxy did not answer or refused."
+        ),
+    )
+    parser.add_argument("--session-id", metavar="ID", help="The X-Session-ID that the application sent.")
+    parser.add_argument(
+        "--response-id", metavar="ID", help="The id of the last reply of the conversation. The turns before it go too."
+    )
+    parser.add_argument("--url", default="http://127.0.0.1:8000", help="The proxy's address (default: %(default)s).")
+    parser.add_argument(
+        "--key-env", default=DELETE_KEY_ENV, metavar="NAME", help="Read the client key from this variable (default: %(default)s)."
+    )
+    parser.add_argument("--json", action="store_true", help="Print the proxy's answer as JSON.")
+    return parser
+
+
+def delete_values_main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_delete_values_parser()
+    args = parser.parse_args(argv)
+    if not args.session_id and not args.response_id:
+        parser.error("give --session-id, --response-id or both")
+    import json
+
+    import httpx
+
+    key = os.environ.get(args.key_env, "").strip()
+    headers = {**({"Authorization": f"Bearer {key}"} if key else {}), **({"X-Session-ID": args.session_id} if args.session_id else {})}
+    url = args.url.rstrip("/") + "/v1/guard/delete"
+    try:
+        # Not through HTTP(S)_PROXY: the session id and the key are for this proxy only.
+        with httpx.Client(trust_env=False, timeout=30) as client:
+            answer = client.post(url, headers=headers, json={"response_id": args.response_id} if args.response_id else {})
+        content = answer.json()
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        # Type name only: the message of an error can quote a header.
+        print(f"No usable answer from {url} ({type(exc).__name__}). Nothing is known to be deleted.", file=sys.stderr)
+        return 2
+    if answer.status_code != 200 or not isinstance(content, dict) or "session_deleted" not in content:
+        error = content.get("error") if isinstance(content, dict) else None
+        reason = error.get("message") if isinstance(error, dict) else ""
+        print(f"The proxy answered HTTP {answer.status_code}. {reason}".rstrip(), file=sys.stderr)
+        if answer.status_code == 401:
+            print(f"Set {args.key_env} to the client key that the application uses.", file=sys.stderr)
+        elif answer.status_code == 404:
+            print("The proxy at this address has no delete route. It can be of an earlier version.", file=sys.stderr)
+        return 2
+    turns = content.get("turns_deleted", 0)
+    if args.json:
+        print(json.dumps(content))
+    else:
+        if args.session_id:
+            print("Session: deleted." if content["session_deleted"] else "Session: nothing was stored under this id for this key.")
+        if args.response_id:
+            print(f"Conversation turns deleted: {turns}.")
+    return 0 if (content["session_deleted"] or not args.session_id) and (turns or not args.response_id) else 1
+
+
 def agent_main(argv: Optional[Sequence[str]] = None) -> int:
     from llm_shield_proxy.coding_agent import agent_main as run_agent
 
@@ -763,6 +829,7 @@ SUBCOMMANDS: Dict[str, Tuple[str, Callable[[Optional[Sequence[str]]], int]]] = {
     "audit-checkpoint": ("checkpoint and sign closed audit chains", audit_checkpoint_main),
     "audit-checkpoint-verify": ("verify a signed checkpoint", checkpoint_verify_main),
     "check-policies": ("check a policies file as the start does", check_policies_main),
+    "delete-values": ("delete the stored values of one session", delete_values_main),
     "compliance-report": ("build a compliance evidence pack", compliance_report_main),
     "subscribe": ("sign up for security announcements (asks first)", subscribe_main),
     "adopters": ("how to add yourself to the list of users", adopters_main),
