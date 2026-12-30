@@ -129,3 +129,13 @@ Full notes: [1.15.0](releases/1.15.0.md#upgrade).
 - The release page lists the smaller changes. From 1.15.x nothing else is needed.
 
 Full notes: [1.16.0](releases/1.16.0.md#upgrade).
+
+## 1.17.0
+
+- **You need to change nothing.** No setting is added, renamed or removed, and a set-up that starts on 1.16.0 starts on 1.17.0.
+- **Characters written as `\uXXXX` are read as those characters.** A value that holds them is replaced whole. A text with such escapes, or JSON text that writes a slash as `\/`, is scanned a second time and takes longer. No setting.
+- **Values written with JSON escapes come back as the value itself** in the arguments of a tool call and in a reply that is JSON. If your own code removes escapes from these values, check that it still does what you want.
+- **If you use Redis**, a session that 1.16.0 stored can still be restored. Upgrade all replicas together.
+- From 1.16.x nothing else is needed.
+
+Full notes: [1.17.0](releases/1.17.0.md#upgrade).

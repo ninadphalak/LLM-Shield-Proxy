@@ -21,7 +21,7 @@ provider receives `Write to mmoody@example.net`. You read a reply about `jane.do
    docker network create shield-net
    docker network connect shield-net open-webui
    docker run -d --name shield --network shield-net \
-     -e VALID_VIRTUAL_KEYS=sk-shield-change-me ghcr.io/ninadphalak/llm-shield-proxy:v1.16.0
+     -e VALID_VIRTUAL_KEYS=sk-shield-change-me ghcr.io/ninadphalak/llm-shield-proxy:v1.17.0
    ```
 
    `open-webui` is the name of your Open WebUI container.

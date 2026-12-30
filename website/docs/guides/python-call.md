@@ -8,7 +8,7 @@ description: Use LLM-Shield-Proxy as a Python library. Redact a text, send it to
 # Redact and restore from Python, without a server
 
 Use this in a notebook, a batch job or a component of a framework, when your code calls the model itself
-and a server is one thing too many. It needs Python 3.11 or later and a version of `llm-shield-proxy` after 1.16.0.
+and a server is one thing too many. It needs Python 3.11 or later and `llm-shield-proxy` 1.17.0 or later.
 
 ```bash
 pip install llm-shield-proxy

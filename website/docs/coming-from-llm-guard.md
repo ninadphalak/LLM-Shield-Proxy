@@ -123,8 +123,8 @@ For a provider other than OpenAI, set `UPSTREAM_BASE_URL` and `UPSTREAM_API_KEY`
 
 ## If you want to call redact and restore yourself
 
-From Python you do not need a server: see [Redact and restore from Python](guides/python-call.md), in
-versions after 1.16.0. The rest of this section calls a running proxy.
+From Python you do not need a server: see [Redact and restore from Python](guides/python-call.md). It
+needs version 1.17.0 or later. The rest of this section calls a running proxy.
 
 Use this when your code makes the model call itself, or when the text goes somewhere other than a
 model provider. It is also the closest match if you ran LLM Guard as an API server. The proxy needs
