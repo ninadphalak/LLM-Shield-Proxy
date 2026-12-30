@@ -54,8 +54,8 @@ still identify someone. Do not call any mode anonymisation without an assessment
 
 Can the data be anonymous for the provider, which has no mapping? That depends on the case. In
 [EDPS v SRB, C-413/23 P](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=celex:62023CJ0413)
-(4 September 2025, paragraph 86), the Court of Justice said that pseudonymised data is not personal
-data in all cases and for every person. It depends on whether others can in fact identify the
+(4 September 2025, paragraph 86), the Court of Justice said that pseudonymised data does not count
+as personal data for everyone in every case. It depends on whether others can in fact identify the
 person. The case was about the data protection law for EU institutions, which defines personal data
 as the GDPR does. The European Data Protection Board has
 [guidelines on pseudonymisation](https://www.edpb.europa.eu/our-work-tools/documents/public-consultations/2025/guidelines-012025-pseudonymisation_en)
