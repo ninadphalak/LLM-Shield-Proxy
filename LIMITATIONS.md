@@ -29,6 +29,11 @@ reports may add narrower constraints; none should imply a broader assurance than
 - The local name model does not read the inside of an unbroken run of more than 8,192 letters,
   digits, `+`, `/`, `-` and `_`, only its first and last 256 characters. The entropy detector treats
   such a run the same way. It can label only part of a word, and then the rest is sent on.
+- The local name model that CI tests finds almost no name written in lower case and fewer than half of those in
+  capitals, in English and in six other European languages. It can leave a part of a name, such as `von` or a
+  Polish case ending. It also replaces most companies and places, and often a word next to a name.
+  [Names in European languages](website/docs/features/data-protection-pii-redaction/names-in-european-languages.md)
+  has the figures.
 - The proxy switches off ONNX Runtime's usage reporting in its own process, when it loads the local
   name model. If your own code imports `onnxruntime`, or you run 1.12.0 or earlier with the `ner`
   extra, set `ORT_DISABLE_TELEMETRY=1` in the environment yourself.
