@@ -979,6 +979,129 @@ class _PasswordFinder(_Gated):
         found = self.search(text)
         return found if found is not None and found.span() == (0, len(text)) else None
 
+
+# An email address with a letter that ASCII does not have, in the name ("müller@example.com"), in the domain
+# ("info@müller.de") or in both. The EMAIL pattern below reads ASCII only, and it stays as it is. Each "@" is
+# read outwards, character by character, so a scan takes time that grows with the text.
+_EMAIL_NAME_MAX_CHARS = 64  # as in the EMAIL pattern
+_EMAIL_DOMAIN_MAX_CHARS = 255
+_EMAIL_NAME_SIGNS = frozenset("._%+-")
+# Scripts written without spaces between words. Such a letter next to an address is mostly the end or the
+# start of the sentence around it ("请写信给nancy@example.com谢谢"), so it ends the address, except right before the
+# "@", where only the name can stand. A domain in one of these scripts is not found.
+_NO_SPACES = "no spaces"
+_SCRIPTS_WITHOUT_SPACES = frozenset(
+    {
+        "CJK", "IDEOGRAPHIC", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "HANGUL", "BOPOMOFO", "YI", "THAI",
+        "LAO", "KHMER", "MYANMAR", "TIBETAN",
+    }
+)
+_ASCII_LETTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+@functools.lru_cache(maxsize=4096)
+def _script(character: str) -> Optional[str]:
+    """The script of a letter ("LATIN", "GREEK", "no spaces"), "" for a digit or an accent of its own, which
+    go with any letter, and None for every other character."""
+    if character in _ASCII_LETTERS:
+        return "LATIN"
+    mark = unicodedata.category(character).startswith("M")
+    if not mark and not character.isalpha():
+        return "" if character.isdigit() else None
+    name = unicodedata.name(character, "").split(" ", 1)[0]
+    if name in _SCRIPTS_WITHOUT_SPACES:
+        return _NO_SPACES
+    return "" if mark and name == "COMBINING" else name
+
+
+def _email_name_start(text: str, at: int) -> int:
+    """Where the name before the "@" at `at` starts. The letters of a name are of one script: another one
+    glued to them is the word before ("לnancy@example.com"), and after a dot or an underscore it may change."""
+    index = at
+    script = ""
+    while index > max(0, at - _EMAIL_NAME_MAX_CHARS):
+        character = text[index - 1]
+        if character not in _EMAIL_NAME_SIGNS:
+            other = _script(character)
+            if other is None:
+                break
+            if other and script and other != script and (_NO_SPACES in (other, script) or text[index] not in "._"):
+                break
+            script = other or script
+        index -= 1
+    return index
+
+
+def _email_domain_end(text: str, start: int) -> int:
+    """The end of the domain that starts at `start`, or -1: labels with a dot between them, the last one of
+    two letters or more, or in its ASCII form ("xn--p1ai"). A letter of another script ends a label."""
+    index = start
+    script = ""
+    limit = min(len(text), start + _EMAIL_DOMAIN_MAX_CHARS)
+    while index < limit:
+        character = text[index]
+        if character in ".-":
+            script = ""
+        else:
+            other = _script(character)
+            if other is None or other == _NO_SPACES or (other and script and other != script):
+                break
+            script = other or script
+        index += 1
+    while (dot := text.rfind(".", start + 1, index)) > 0:
+        last = text[dot + 1 : index]
+        if not last.startswith("xn--"):
+            last = last.split("-", 1)[0]
+        if len(last) > 1 and (last.startswith("xn--") or not any(character.isdigit() for character in last)):
+            return dot + 1 + len(last.rstrip("-"))
+        index = dot
+    return -1
+
+
+def _emails_with_other_letters(text: str) -> Iterator[Tuple[int, int]]:
+    """Start and end of each email address of `text` that is not all ASCII, or that ends in "xn--..."."""
+    at = text.find("@")
+    past = 0
+    while at >= 0:
+        around = text[max(past, at - _EMAIL_NAME_MAX_CHARS) : at + 1 + _EMAIL_DOMAIN_MAX_CHARS]
+        if not around.isascii() or ".xn--" in around:
+            end = _email_domain_end(text, at + 1)
+            start = _email_name_start(text, at) if end > 0 else at
+            if start < at and (not text[start:end].isascii() or ".xn--" in text[at:end]):
+                if start and _AN_ESCAPE.match(text, start - 1):
+                    start -= 1  # the letter of an escape: from its backslash, as _on_an_escape has it
+                yield start, end
+                past = end
+        at = text.find("@", max(at + 1, past))
+
+
+class _EmailFinder:
+    """The email addresses that the EMAIL pattern cannot read whole (_emails_with_other_letters).
+
+    Not a _Gated format: an address in a JSON key, a header or encoded text is found there too, as an
+    ASCII one is. Acts as the compiled pattern for the calls the engine makes.
+    """
+
+    __slots__ = ("pattern", "flags")
+
+    def __init__(self) -> None:
+        self.pattern, self.flags = "email address with letters outside ASCII", 0
+
+    def finditer(self, text: str) -> Iterator[_Found]:
+        if "@" in text and (not text.isascii() or ".xn--" in text):
+            for start, end in _emails_with_other_letters(text):
+                yield _Found(text, start, end)
+
+    def search(self, text: str) -> Optional[_Found]:
+        return next(self.finditer(text), None)
+
+    def match(self, text: str, pos: int = 0) -> Optional[_Found]:
+        return next((found for found in self.finditer(text) if found.start() == pos), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:
+        return next((found for found in self.finditer(text) if found.span() == (0, len(text))), None)
+
+
 # A password or a key after a label: "DB_PASS=...", "password: ...", "--token ...", a JSON
 # field named "api_key", "Authorization: Bearer ...". The label is read from its words
 # ("DB_PASS" is db + pass, "apiKey" is api + key): its last word says what the value is. Only
@@ -1737,6 +1860,8 @@ def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, 
 
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
+    # Before the 1.8.0 pattern, so it is the one that counts where both start at one place.
+    ("EMAIL", _EmailFinder()),
     (
         # A phone number with its extension ("415-555-2671x204", "(415) 555-2671 ext. 204").
         # The number was not redacted at all with "x204" glued to it, and with " ext. 204"
