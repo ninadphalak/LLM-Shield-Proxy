@@ -78,6 +78,34 @@ extra headers and errors of these routers were not checked.
 Cloudflare's documentation calls `/compat` deprecated for calls to a single model and gives
 `https://api.cloudflare.com/client/v4/accounts/<id>/ai/v1` as the new address.
 
+### Hosted in Europe
+
+The middle column is what the provider's own pages said about the place on 2026-12-30. The proxy cannot
+check it, so ask the provider before you rely on it. It says nothing about who owns the company. No
+request was sent to these addresses through the proxy.
+
+| Provider | Base URL to give the proxy | Where its pages say it runs | How it was checked |
+| --- | --- | --- | --- |
+| Berget AI | `https://api.berget.ai/v1` | [Stockholm, Sweden](https://docs.berget.ai/quickstart) | not run: from its documentation |
+| GreenPT | `https://api.greenpt.ai/v1` | [the EU, with several hosting companies](https://docs.greenpt.ai/privacy/locations) | not run: from its documentation |
+| IONOS AI Model Hub | `https://openai.inference.de-txl.ionos.com/v1` | [Berlin, Germany](https://learn.cloud.ionos.com/foundational/products/AI/ai-model-hub.html) | not run: from its documentation |
+| Mistral AI, its EU address | `https://api.eu.mistral.ai/v1` | [data centers in EU and EFTA countries](https://docs.mistral.ai/inference/regional-inference) | not run: from its documentation |
+| OVHcloud AI Endpoints | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | ["hosted in Europe"](https://docs.ovhcloud.com/en/guides/public-cloud/ai-machine-learning/ai-endpoints-capabilities) | not run: from its documentation |
+| Regolo.ai | `https://api.regolo.ai/v1` | [the EU](https://regolo.ai/openai-replacement-eu-base-url-regolo/) | not run: from its documentation |
+| Requesty, its EU address | `https://router.eu.requesty.ai/v1` | [the router in Frankfurt, Germany. The model you pick can run elsewhere](https://www.requesty.ai/eu) | not run: from its documentation |
+| Scaleway Generative APIs | `https://api.scaleway.ai/v1` | [Paris, France](https://www.scaleway.com/en/docs/generative-apis/faq/) | not run: from its documentation |
+| STACKIT AI Model Serving | `https://api.openai-compat.model-serving.eu01.onstackit.cloud/v1` | [`eu01` is Germany](https://docs.stackit.cloud/platform/regions/) | not run: from its documentation |
+
+Two addresses are easy to take for European ones:
+
+- `https://api.mistral.ai/v1` is Mistral's global address. Its page says that Mistral
+  [does not commit to a place](https://docs.mistral.ai/inference/regional-inference) for it. Use the EU address above.
+- `https://api.tokenfactory.nebius.com/v1` is the global address of Nebius Token Factory. Its page says that it
+  [does not guarantee a region](https://docs.tokenfactory.nebius.com/public-serverless) for public endpoints.
+
+OVHcloud's page allows requests without a key, with a low limit. In `EXTRA_PROVIDERS`, such a provider is written with
+no variable name: `EXTRA_PROVIDERS="ovh=https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"`.
+
 ### Self-hosted
 
 The ports are the ones in each project's README. Change them to match your install.
