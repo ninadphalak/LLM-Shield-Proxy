@@ -318,7 +318,9 @@ text stays valid JSON: a made-up number is written as a number, and any other st
 only the value is replaced. This holds for the texts of the [guard API](../litellm-integration.md) too. When a
 tag in a tool call of the model is restored, the value is a JSON string there too. When the
 text writes a value with JSON escapes (`"\u00fcber"` for `"über"`, or `\/` for `/`), the arguments of a tool
-call and a reply that is JSON get the value itself back. A character that a text writes as
+call and a reply that is JSON get the value itself back. A value written with `\/`, `\\` or `\"` keeps that
+spelling in two cases: in the text of a file that a tool call writes, such as a line of a `.env` file, and
+when the JSON in the request stands after other text, such as a sentence. A character that a text writes as
 `\uXXXX` is read as that character, so the value is found and replaced whole.
 
 In a request body, a number is left as sent only at the places the request format of the route defines. The
