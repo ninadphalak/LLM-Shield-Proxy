@@ -426,7 +426,7 @@ mapping and that the naive single-call version really does reproduce that defect
   - in the same place, a `Basic` value in a field called `Authorization`, and a `Bearer` token there
     unless it is long (about 40 random characters) or in a known key format. In a command line,
     such as `curl -H 'Authorization: Basic ...'`, both are replaced
-  - the text of a `document` block
+  - a file sent as base64 or as a link, such as a PDF in a `document` block. A document sent as text is checked
   - a tool's parameter schema. The tool's own description is checked
 - **Do not set `scan_raw_request` or `run_in_parallel` on the `llm_shield_proxy` guardrail.**
   With `scan_raw_request: true`, LiteLLM throws the redaction away and sends the original
