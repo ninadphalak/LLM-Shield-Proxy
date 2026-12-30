@@ -15,8 +15,8 @@ LLM-Shield-Proxy provides technical controls (in-VPC inspection, PII redaction, 
 
 - **SOC 2:** Supports access control, boundary protection, logging, and monitoring criteria.
 - **HIPAA:** Supports technical safeguards for transmission security and integrity controls. Covered entities must still perform their own risk analysis.
-- **GDPR:** Supports Data Minimization and Privacy-by-Design principles. Lawful basis and data subject rights remain organizational responsibilities.
-- **EU AI Act:** Supports human-in-the-loop policy enforcement and risk management logging.
+- **GDPR:** Supports Data Minimization and Privacy-by-Design principles. Lawful basis and data subject rights remain organizational responsibilities. The [page for data-protection officers](compliance/data-protection-officers.md) has the detail.
+- **EU AI Act:** Can add signed audit records of the requests that pass through it, and deny tool calls by rules you set. It does not supply human oversight or risk management. The [EU AI Act page](compliance/eu_ai_act.md) lists the dates and articles.
 
 ## Audit Log Durability
 
