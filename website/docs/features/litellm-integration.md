@@ -392,6 +392,13 @@ mapping and that the naive single-call version really does reproduce that defect
 
 ## Known limits
 
+- **Input of an earlier tool call, Anthropic format.** A conversation sent to `/v1/messages`
+  holds the model's earlier tool calls as `tool_use` blocks. The built-in guardrail checks each
+  text value of their `input` without its field name: an email address, a key in a known format
+  or a `NAME=value` line is replaced, and a value that only its field name gives away, such as
+  one in a field called `password`, is not. The in-process guardrail does not check the `input`
+  of earlier tool calls. For such conversations use the built-in guardrail, or point the client
+  at the Shield directly, where field names are seen.
 - **A request with more than 4096 texts, or more than 8,000,000 characters, is blocked.** The
   built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
   one batch: every message, tool argument and tool result. System prompts and tool
