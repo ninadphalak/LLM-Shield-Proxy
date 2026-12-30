@@ -41,7 +41,17 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
-from llm_shield_proxy.engines.json_text import keep_escapes, keep_json, written_in_json
+from llm_shield_proxy.engines.json_text import (
+    DecodedCopy,
+    before_an_escaped_quote,
+    decoded_copy,
+    joined,
+    keep_escapes,
+    keep_json,
+    run_in_json,
+    runs_in_json,
+    written_in_json,
+)
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
@@ -102,7 +112,9 @@ MAX_PERCENT_INSPECTION_CHARS = 8_192
 # A run longer than the limit is not skipped. Its edges are still decoded.
 PERCENT_BOUNDARY_SCAN_CHARS = 256
 # Finds runs of non-delimiter characters in one C-level pass.
-PERCENT_RUN_PATTERN: re.Pattern[str] = re.compile(r"[^\s\"'<>{}\[\],;()]+")
+_PERCENT_RUN_DELIMITERS = r"\s\"'<>{}\[\],;()"
+PERCENT_RUN_PATTERN: re.Pattern[str] = re.compile(f"[^{_PERCENT_RUN_DELIMITERS}]+")
+_PERCENT_RUN_IN_JSON = run_in_json(_PERCENT_RUN_DELIMITERS)
 
 # Cross-script look-alikes, from the UTS #39 confusables table.
 _CONFUSABLE_TRANSLATION = str.maketrans(CONFUSABLE_TO_ASCII)
@@ -118,6 +130,37 @@ ENTITY_BOUNDARY_SCAN_CHARS = 256
 BLOB_BOUNDARY_SCAN_CHARS = 256
 # Deliberately NOT `_PERCENT_RUN_DELIMITERS`.
 _ENTITY_RUN_DELIMITERS = frozenset(" \t\r\n\f\v\"'<>{}[](),")
+_ENTITY_RUN_IN_JSON = run_in_json(r" \t\r\n\f\v\"'<>{}\[\](),")
+
+
+def _percent_runs(text: str) -> Iterator[Tuple[int, int]]:
+    """The runs of `text` that can hold a percent escape, in JSON text without the escapes around them."""
+    if "%" not in text:
+        return
+    runs = runs_in_json(text, _PERCENT_RUN_IN_JSON)
+    for start, end in runs or (run.span() for run in PERCENT_RUN_PATTERN.finditer(text)):
+        yield start, before_an_escaped_quote(text, start, end)
+
+
+def _entity_runs(text: str) -> Iterator[Tuple[int, int]]:
+    """The runs of `text` around its HTML entities, in JSON text without the escapes around them."""
+    if HTML_ENTITY_PATTERN.search(text) is None:
+        return
+    runs = runs_in_json(text, _ENTITY_RUN_IN_JSON)
+    if runs is not None:
+        yield from (run for run in runs if HTML_ENTITY_PATTERN.search(text, *run))
+        return
+    end = -1
+    for entity in HTML_ENTITY_PATTERN.finditer(text):
+        if entity.start() < end:
+            continue  # already inside a run this loop captured
+        start, end = entity.span()
+        while start > 0 and text[start - 1] not in _ENTITY_RUN_DELIMITERS:
+            start -= 1
+        while end < len(text) and text[end] not in _ENTITY_RUN_DELIMITERS:
+            end += 1
+        yield start, before_an_escaped_quote(text, start, end)
+
 
 # Indirect prompt injection override patterns in tool / retrieval contexts. The request walk
 # applies it (engines/request_walk.py, INJECTION_FILTER_ROLES).
@@ -2232,6 +2275,12 @@ def _known_values(vault: Any) -> KnownValues:
     return known
 
 
+def _find_known(known: KnownValues, text: str, decoded: Optional[DecodedCopy]) -> List[_Span]:
+    """Where the known values stand in `text`, spelled as they are or with escapes."""
+    spans = known.find(text)
+    return spans if decoded is None else joined(text, spans, decoded.spans(known.find(decoded.text)))
+
+
 def _with_tokens(text: str, spans: List[_Span], tokens: List[str]) -> str:
     pieces: List[str] = []
     cursor = 0
@@ -3753,6 +3802,7 @@ class _ReadText:
     spans: List[_Span]
     tokens: List[str]
     restorable: bool
+    decoded: Optional[DecodedCopy] = None
 
 
 class _ScanBudget:
@@ -4333,12 +4383,11 @@ class PIIEngine:
                 probe = nested
 
         # Obfuscated Percent-Encoded Candidate Inspection.
-        for run in PERCENT_RUN_PATTERN.finditer(text):
-            token = run.group(0)
+        for start, end in _percent_runs(text):
+            token = text[start:end]
             # Two C-level rejections before any Python work.
             if "%" not in token or not PERCENT_ESCAPE_PATTERN.search(token):
                 continue
-            start, end = run.span()
             if end - start > MAX_PERCENT_INSPECTION_CHARS:
                 # Decode the edges only.
                 probes = (
@@ -4361,17 +4410,7 @@ class PIIEngine:
                     break
 
         # Obfuscated HTML-Entity Candidate Inspection.
-        run_end = -1
-        for entity in HTML_ENTITY_PATTERN.finditer(text):
-            if entity.start() < run_end:
-                continue  # already inside a run this loop captured
-            start = entity.start()
-            while start > 0 and text[start - 1] not in _ENTITY_RUN_DELIMITERS:
-                start -= 1
-            end = entity.end()
-            while end < len(text) and text[end] not in _ENTITY_RUN_DELIMITERS:
-                end += 1
-            run_end = end
+        for start, end in _entity_runs(text):
             token = text[start:end]
             if end - start > MAX_ENTITY_INSPECTION_CHARS:
                 # Decode the edges only, rather than skipping the run.
@@ -4586,16 +4625,18 @@ class PIIEngine:
 
         sent_as_written = sent_values.current() if metered and settings.ENABLE_RESPONSE_PII_REDACTION else None
         left: Optional[List[_Span]] = None if sent_as_written is None else []
+        decoded = decoded_copy(working_text, normalize_and_desmuggle) if metered else None
         if metered:
-            spans = self._request_text_spans(working_text, active_profile, left)
+            spans = self._request_text_spans(working_text, active_profile, left, decoded)
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
         spans = keep_escapes(working_text, spans)
         known = _known_values(vault) if metered else None
         if known is not None:
             for _start, _end, entity_type, matched_text in spans:
-                known.add(matched_text, entity_type)
-            spans = keep_escapes(working_text, with_known(working_text, spans, known.find(working_text)))
+                spelled = decoded_copy(matched_text, normalize_and_desmuggle) if decoded is not None else None
+                known.add(matched_text if spelled is None else spelled.text, entity_type)
+            spans = keep_escapes(working_text, with_known(working_text, spans, _find_known(known, working_text, decoded)))
         if sent_as_written is not None and left:
             sent_as_written.add(left, spans)
         spans = _spans_for_vault(spans, working_text, vault)
@@ -4619,7 +4660,7 @@ class PIIEngine:
         if known is not None and budget is not None:
             if not budget.texts:
                 budget.known_before = known.added
-            budget.texts.append(_ReadText(sent, working_text, spans, tokens, restorable))
+            budget.texts.append(_ReadText(sent, working_text, spans, tokens, restorable, decoded))
         return sent, len(spans)
 
     def replace_values_found_later(self, body: Any, vault: Any) -> Any:
@@ -4638,7 +4679,7 @@ class PIIEngine:
             sent_as_written.discard(later.values)
         rebuilt: Dict[int, str] = {}
         for text in texts if later.values else ():
-            spans = keep_escapes(text.working, with_known(text.working, text.spans, later.find(text.working)))
+            spans = keep_escapes(text.working, with_known(text.working, text.spans, _find_known(later, text.working, text.decoded)))
             if spans == text.spans:
                 continue
             minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}
@@ -4660,6 +4701,28 @@ class PIIEngine:
         return holder[0]
 
     def _request_text_spans(
+        self,
+        text: str,
+        active_profile: Optional[CompiledProfile],
+        left: Optional[List[_Span]] = None,
+        decoded: Optional[DecodedCopy] = None,
+    ) -> List[Tuple[int, int, str, str]]:
+        """The spans of request text. A text that writes characters as escapes ("\\u00fc") is read twice, as
+        it is written and with the characters read (`decoded`, made here when not given), so a value is
+        found whatever its spelling. The scan budget and the allowed values count it once."""
+        decoded = decoded or decoded_copy(text, normalize_and_desmuggle)
+        if decoded is None:
+            return self._scanned_spans(text, active_profile, left)
+        budget = _scan_budget.get() or _ScanBudget()
+        before = budget.allowed.copy()
+        spans = self._scanned_spans(text, active_profile, left)
+        once = budget.allowed.copy()
+        budget.spent -= len(decoded.text)  # the second scan charges it again
+        found = self._scanned_spans(decoded.text, active_profile, None if left is None else [])
+        budget.allowed = before + ((once - before) | (budget.allowed - once))
+        return joined(text, spans, decoded.spans(found))
+
+    def _scanned_spans(
         self, text: str, active_profile: Optional[CompiledProfile], left: Optional[List[_Span]] = None
     ) -> List[Tuple[int, int, str, str]]:
         """`detect_spans` of request text, through the session's scan cache when one is open.

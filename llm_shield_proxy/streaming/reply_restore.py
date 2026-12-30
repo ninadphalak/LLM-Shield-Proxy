@@ -32,9 +32,11 @@ elsewhere (`streaming.py`, `responses_api.py`, `native_formats.py`).
 
 from __future__ import annotations
 
+import json
 from typing import AbstractSet, Any, Dict, List, Optional, Protocol, Tuple
 
 from llm_shield_proxy.core import jsonio
+from llm_shield_proxy.engines.json_text import FILE_TEXT_KEYS
 from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.streaming import _is_sealed, _is_sealed_reasoning, json_escaped_vault, sealed_keys
 
@@ -161,6 +163,18 @@ class _Walk:
         self.escapable = hasattr(vault, "token_to_original")
         # A string that holds none of these is passed on without a call (None: every string).
         self.stand_ins = stand_ins
+        # The stand-ins of values that are held as JSON text writes them.
+        written = getattr(vault, "json_written", None)
+        self.json_written = [token for token in stand_ins or () if written and vault.token_to_original.get(token) in written]
+
+    def argument(self, value: str, key: str) -> str:
+        """A string of a tool's arguments that came as an object. With a value held as JSON text writes
+        it, it is restored as in arguments that came as JSON text."""
+        if not any(token in value for token in self.json_written):
+            return self.string(value, key in _JSON_TEXT_KEYS)
+        name = f'"{key}"' if f'"{key}"' in FILE_TEXT_KEYS else '""'  # another name says nothing, and is not restored
+        restored = self.string("{" + name + ": " + json.dumps(value, ensure_ascii=False) + "}", True)
+        return json.loads(restored).popitem()[1]
 
     def string(self, value: str, json_text: bool) -> str:
         if not self.restorable:
@@ -176,7 +190,7 @@ class _Walk:
 
     def node(self, node: Any, in_arguments: bool = False, parent: Any = None) -> Any:
         if isinstance(node, str):
-            return self.string(node, False)
+            return self.argument(node, "") if in_arguments else self.string(node, False)
         if not isinstance(node, (dict, list)):
             return node
         handled = self.handled
@@ -200,7 +214,7 @@ class _Walk:
             if value.__class__ in _PLAIN or _is_sealed(key, value, sealed) or (handled and (id(node), key) in handled):
                 out[key] = value
             elif isinstance(value, str):
-                out[key] = self.string(value, key in _JSON_TEXT_KEYS)
+                out[key] = self.argument(value, key) if in_arguments else self.string(value, key in _JSON_TEXT_KEYS)
             else:
                 out[key] = self.node(value, in_arguments or key in TOOL_ARGUMENT_KEYS, key)
         if not in_arguments and (node.get("logprobs") or node.get("logprobsResult")):

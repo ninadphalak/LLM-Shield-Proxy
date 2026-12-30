@@ -20,7 +20,7 @@ from llm_shield_proxy.adapters.anthropic_adapter import finish_reason as openai_
 from llm_shield_proxy.core import jsonio as json
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.crypto_vault import TOKEN_PREFIX as STATELESS_TOKEN_PREFIX
-from llm_shield_proxy.engines.json_text import JsonPlace
+from llm_shield_proxy.engines.json_text import JsonPlace, only_spells_characters, spelled_for
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, URL_MAY_START, after_a_gap, text_to_keep, without_middle
 from llm_shield_proxy.engines.vault import Vault, hold_with_whole_escape, open_json_escape_length, text_before_next
 from llm_shield_proxy.observability.tracing import tracer
@@ -249,6 +249,8 @@ class _JsonStringVaultView:
             return tokens[token]
         self._place.read(text[self._read_to : pos])
         self._read_to = pos
+        if only_spells_characters(value) and not self._place.is_file_text:
+            return spelled_for(value, self._place.is_in_a_quotation)
         return tokens[token] if self._place.is_quoted else value
 
     def __getattr__(self, name: str) -> Any:

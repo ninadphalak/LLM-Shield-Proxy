@@ -188,7 +188,7 @@ class Provider(StubHandler):
             new = made.call_id("toolu_01", 22) if messages else made.call_id("call_", 24)
             new = made.new_id("", 8) if gemini else new
             record = next((one for one in _strings(request) if one.startswith('{"about"')), "{}")
-            call = (new, "send_mail", json.dumps({"to": email, **{key: json.loads(record)[key] for key in ("password",) if key in record}}))
+            call = (new, "send_mail", json.dumps({"to": email, **{key: one for key, one in json.loads(record).items() if key != "about"}}))
         self.fresh = {
             "chatcmpl-stub": made.new_id("chatcmpl-", 29),
             "resp_stub": made.response_id(),
@@ -674,6 +674,60 @@ def test_a_password_that_json_writes_with_escapes(shield, provider, made, app, s
         talk.say(json.dumps({"about": _about(person), "password": value}))
         _, [(_, arguments)] = talk.send(tools=True)
         assert json.loads(arguments) == {"to": person[0], "password": value}
+        return person, (plain,)
+
+    _repeat(provider, one_round)
+
+
+CONFIGS = ["DB_PASS={}\nDB_HOST=db1", "user: app\npassword: {}\nhost: db1", "DSN is postgres://app:{}@db1/shop for now"]
+
+
+def _config(made: Made) -> tuple[str, str, str]:
+    """The text of a file, a password that json.dumps writes with escapes, and the part of it without."""
+    plain = "".join(made.rng.choices(LETTERS, k=14))
+    letter = made.rng.choice(("\u00fc", "\u043f\u0430", "\u5bc6\u94a5", "\U0001f511"))
+    return made.rng.choice(CONFIGS), made.rng.choice((letter + plain, plain[:7] + letter + plain[7:], plain + letter)), plain
+
+
+def _check_config(sent: str, config: str, plain: str) -> None:
+    """The provider got one stand-in for the whole password, and the rest of the file as it was."""
+    before, after = config.split("{}")
+    assert sent.startswith(before) and sent.endswith(after), sent
+    stand_in = sent[len(before) : len(sent) - len(after)]
+    assert stand_in.isascii() and plain[:7] not in sent and plain[7:] not in sent, sent
+
+
+@every_app
+@whole_and_streamed
+def test_a_file_with_a_password_in_a_tool_result_of_json(shield, provider, made, app, stream):
+    profile, url = shield
+
+    def one_round(number: int):
+        person, talk = _person(made), app(url, stream, number)
+        config, value, plain = _config(made)
+        talk.say(_about(person))
+        _, [(call_id, _)] = talk.send(tools=True)
+        talk.answer(call_id, json.dumps({"config": config.format(value), "about": _about(person)}))
+        text, _ = talk.send(tools=True)
+        _check_text(text, person, profile, made.own_address)
+        [result] = [one for one in _strings(json.loads(provider.requests[-1][1])) if one.startswith('{"config"')]
+        _check_config(json.loads(result)["config"], config, plain)
+        return person, (plain,)
+
+    _repeat(provider, one_round)
+
+
+@pytest.mark.parametrize("app", [app for app in APPS if app.id in ("chat", "responses", "azure", "langchain")])
+@whole_and_streamed
+def test_a_file_with_a_password_that_the_model_repeats_in_a_tool_call(shield, provider, made, app, stream):
+    _, url = shield
+
+    def one_round(number: int):
+        person, talk = _person(made), app(url, stream, number)
+        config, value, plain = _config(made)
+        talk.say(json.dumps({"about": _about(person), "config": config.format(value)}))
+        _, [(_, arguments)] = talk.send(tools=True)
+        assert json.loads(arguments) == {"to": person[0], "config": config.format(value)}
         return person, (plain,)
 
     _repeat(provider, one_round)
