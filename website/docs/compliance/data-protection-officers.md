@@ -75,7 +75,7 @@ The safe starting point is that the provider processes personal data for you.
 | 32, security | Fewer real values reach the provider. TLS, key checks and signed audit records when you set them up | Protect the proxy, its memory, its Redis store and its logs. They hold or can show real data |
 | 35, impact assessment | Gives you facts to put in it | Decide if one is needed, and write it. Draft text is below |
 | 44 to 46, transfers | Sends requests to the provider address you set, and to no other by default | Know which country that is, and have a legal basis for the transfer |
-| 12 to 22, rights of people | Stored values expire on their own | Answer requests, and find the person's data in your other systems too |
+| 12 to 22, rights of people | Stored values expire on their own. A command deletes those of one session early | Answer requests, and find the person's data in your other systems too |
 
 The Article 32 text names pseudonymisation and encryption as measures to consider. That makes the
 proxy one measure among others, not the whole answer.
@@ -93,7 +93,10 @@ proxy one measure among others, not the whole answer.
 - `SESSION_TTL_SECONDS` and `NEXT_TURN_VALUES_SECONDS` set the two times.
 - `KEEP_VALUES_FOR_NEXT_TURN=false` turns off the second and third stores.
 - `SCRUB`, `HMAC` and `STATELESS_CRYPTO` store no mapping.
-- Expiry in Redis does not clean its snapshots, replicas or backups. That part is yours.
+- From 1.18.0 the [`delete-values` command](/docs/cli#delete-values) deletes the stored values of one session
+  or conversation before they expire. It needs the session id or the reply id: the proxy cannot search
+  by person.
+- Expiry and deletion in Redis do not clean its snapshots, replicas or backups. That part is yours.
 - If one key or session belongs to one person, treat the audit records as personal data too.
 
 [Answers for a security review](security-review.md) has more on storage, encryption and logs.
@@ -113,7 +116,7 @@ States are a transfer if they are still personal data.
   you hold the information that links the data to people, and the authorities there cannot single
   anyone out. The proxy does not check this for you. Values it misses go out as written.
 - **A provider in the EU.** You can point the proxy at one. See
-  [routers and aggregators](/docs/guides/routers-and-aggregators). An address in the EU does not
+  [providers hosted in Europe](/docs/guides/routers-and-aggregators#hosted-in-europe). An address in the EU does not
   tell you who owns the company or where support staff work. Ask the provider.
 
 ## Text for an impact assessment
