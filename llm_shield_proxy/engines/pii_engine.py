@@ -1023,8 +1023,8 @@ def _script(character: str) -> Optional[str]:
 
 def _email_name_start(text: str, at: int) -> int:
     """Where the name before the "@" at `at` starts. A letter of another script that stands against a name in
-    ASCII is the word before ("לnancy@example.com"), and so is one of a script without spaces between words.
-    After a dot or an underscore, and in a name with other letters, the script may change: a part of the name
+    ASCII is the word before ("לnancy@example.com"). After a dot or an underscore the script may change, but not
+    to one without spaces between words. In a name with other letters it may change anywhere: a part of the name
     that is left out would be sent."""
     index = at
     script = ""
@@ -1034,17 +1034,25 @@ def _email_name_start(text: str, at: int) -> int:
             other = _script(character)
             if other is None:
                 break
-            if other and script and other != script:
-                if _NO_SPACES in (other, script) or (text[index] not in "._" and text[index:at].isascii()):
+            if other and script and other != script and text[index:at].isascii():
+                if text[index] not in "._" or other == _NO_SPACES:
                     break
             script = other or script
         index -= 1
     return index
 
 
+def _label_goes_on(text: str, index: int, limit: int) -> bool:
+    """Whether the letters and digits from `index` on lead to a dot and another letter or digit."""
+    while index < limit and (text[index] == "-" or _script(text[index]) not in (None, _NO_SPACES)):
+        index += 1
+    return index < limit and text[index] == "." and _script(text[index + 1 : index + 2] or " ") not in (None, _NO_SPACES)
+
+
 def _email_domain_end(text: str, start: int) -> int:
     """The end of the domain that starts at `start`, or -1: labels with a dot between them, the last one of
-    two letters or more, or in its ASCII form ("xn--p1ai"). A letter of another script ends a label."""
+    two letters or more, or in its ASCII form ("xn--p1ai"). A letter of another script is the word after the
+    domain ("nancy@example.comи"), unless its label goes on to another dot."""
     index = start
     script = ""
     limit = min(len(text), start + _EMAIL_DOMAIN_MAX_CHARS)
@@ -1054,7 +1062,9 @@ def _email_domain_end(text: str, start: int) -> int:
             script = ""
         else:
             other = _script(character)
-            if other is None or other == _NO_SPACES or (other and script and other != script):
+            if other is None or other == _NO_SPACES:
+                break
+            if other and script and other != script and not _label_goes_on(text, index, limit):
                 break
             script = other or script
         index += 1

@@ -192,6 +192,15 @@ def test_the_letter_changes_nothing_else(text):
         ("to \u0391\u0411@example.com now", "to [EMAIL_1] now"),
         ("to \u0430nna\u00e9@example.com now", "to [EMAIL_1] now"),
         ("to \u0430lex\u0430ndr@m\u00fcller.de now", "to [EMAIL_1] now"),
+        ("to \u0391\u0411\u4e2d@example.com now", "to [EMAIL_1] now"),
+        ("to \u0391\u0411\u4e2d\u0414@example.com now", "to [EMAIL_1] now"),
+        ("to jos\u00e9\u4e2d\u6587@example.com now", "to [EMAIL_1] now"),
+        ("to nancy@ex\u0430mple.com now", "to [EMAIL_1] now"),
+        ("to nancy@mail.ex\u0430mple.com now", "to [EMAIL_1] now"),
+        ("to info@m\u00fcller\u0411.de\u0438 now", "to [EMAIL_1]\u0438 now"),
+        ("nancy@example.com\u0438 bob", "[EMAIL_1]\u0438 bob"),
+        # Stated in LIMITATIONS.md: the word before such a name goes with it.
+        ("\u8bf7\u5199\u4fe1\u7ed9jos\u00e9@example.com", "[EMAIL_1]"),
         # Stated in LIMITATIONS.md: a domain in such a script is not found.
         ("\u7528\u6237@\u4f8b\u5b50.\u4e2d\u56fd", "\u7528\u6237@\u4f8b\u5b50.\u4e2d\u56fd"),
     ],

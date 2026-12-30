@@ -80,8 +80,8 @@ reports may add narrower constraints; none should imply a broader assurance than
 - An email address with letters outside ASCII is found whole, in the name (`müller@example.com`) and in the
   domain (`info@müller.de`). Two forms are not. A domain in a script that writes no spaces between words
   (Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese, Tibetan) is sent as written, with the name before it. And
-  when a word in such a script stands directly before a name in the same script, the word is replaced with the
-  address. A letter of another script right before a name in ASCII (a Cyrillic letter, then `nancy@example.com`)
+  when a word in such a script stands directly before a name that has letters outside ASCII, the word is replaced
+  with the address. A letter of another script right before a name in ASCII (a Cyrillic letter, then `nancy@example.com`)
   is read as the word before it and is sent. An accent sent as a character of its own comes back joined to its
   letter (see the NFKC item below).
 - Since 1.13.0, in request text, some numbers that only look like a detected type are sent
