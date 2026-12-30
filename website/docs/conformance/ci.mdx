@@ -208,7 +208,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
 
-      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
+      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.1
         with:
           target-base-url: http://127.0.0.1:4000/v1
           start-command: ./scripts/start-test-gateway.sh
@@ -310,7 +310,7 @@ one of the scored checks and never changes the verdict or the exit code. This ne
 pii-leak-benchmark 0.9.0 or later, which the Action pinned below installs.
 
 ```yaml
-      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
+      - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.1
         with:
           target-base-url: http://127.0.0.1:4000/v1
           start-command: ./scripts/start-test-gateway.sh
@@ -321,7 +321,7 @@ pii-leak-benchmark 0.9.0 or later, which the Action pinned below installs.
 ### Run the response-split profile as well
 
 The Action above has no `profiles` input. The input belongs to the nested research Action,
-`ninadphalak/LLM-Shield-Proxy/.github/actions/pii-leak-benchmark@benchmark-v0.9.0`, which does
+`ninadphalak/LLM-Shield-Proxy/.github/actions/pii-leak-benchmark@benchmark-v0.9.1`, which does
 not start your gateway: start it in an earlier step.
 
 On that Action, `profiles: operator` is the default and checks the request path.
@@ -437,7 +437,7 @@ runner builds both versions; the old one needs no permanent deployment.
     ref: ${{ github.event.pull_request.base.sha }}
     path: baseline
 # Build both versions here in separate environments or container images.
-- uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
+- uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.1
   with:
     target-base-url: http://127.0.0.1:4000/v1
     start-command: cd candidate && ./scripts/start-test-gateway.sh --port 4000
@@ -469,7 +469,7 @@ steps:
     run: |
       id=$(gh run list --workflow pii-leak-check.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
       gh run download "$id" --name pii-leak-benchmark --dir baseline || echo "no baseline yet"
-  - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0
+  - uses: ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.1
     with:
       target-base-url: http://127.0.0.1:4000/v1
       start-command: ./scripts/start-test-gateway.sh
@@ -535,7 +535,7 @@ fresh `--out` directory each time.
 To pin the Git source instead of the PyPI package:
 
 ```bash
-pip install "pii-leak-benchmark @ git+https://github.com/ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.0#subdirectory=pii-leak-benchmark"
+pip install "pii-leak-benchmark @ git+https://github.com/ninadphalak/LLM-Shield-Proxy@benchmark-v0.9.1#subdirectory=pii-leak-benchmark"
 ```
 
 </details>
