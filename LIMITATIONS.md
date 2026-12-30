@@ -298,7 +298,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   inside an attached base64 file is not such other text: a password with no label there is sent,
   also when a label elsewhere in the same request gives it away.
 - A date of birth is found only right after a label that says what it is (`DOB:`, `date of
-  birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`). A date before its label
+  birth`, `birthdate`, `born on`, type `DATE_OF_BIRTH`), in English and, from 1.18.0, in German, French,
+  Italian, Spanish, Dutch and Polish; in other languages it is NOT found, nor after a word for "birthday" in
+  French, Italian, Spanish, Dutch or Polish. Its synthetic stand-in is written the US way
+  (`04/25/1970`) or as an ISO date, whatever the language. A label that starts a line in JSON text that is
+  itself inside JSON text (`\\nDOB: 03/12/1980`) is not read. A date before its label
   (`1980-03-12 (DOB)`), on the line after it, in a table cell under a `DOB` heading, or as the
   value of a JSON field named `dob` that is not itself inside text is NOT found, nor are other dates
   about a person (admission, discharge, death). A labelled date that is not a date of birth
