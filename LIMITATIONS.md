@@ -242,7 +242,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   `(hunter2:` are replaced. Other brackets in code are still replaced: a name alone in brackets
   (`resetPassword = (email) =>`), a name before `or` (`password = (user or guest)`), and a list taken
   apart (`resetPassword = ([first, second]) =>`). A value
-  in YAML's `'it''s'` form is cut at the doubled quote. A password must be 3 to 256 characters, a key 8 to 256. The label
+  in YAML's `'it''s'` form is cut at the doubled quote. A value in quotes ends at the first quote that is not
+  escaped. A letter, a digit or `_` right after that quote is read as more of the value. After a space or
+  another sign, the rest of the line is not, and is sent. A password must be 3 to 256 characters, a key 8 to 256. The label
   of a JSON field (`{"password": "..."}` as an object, not as text) is read in requests, not in
   replies, and not in JSON keys, headers, identifiers or decoded text. With
   `ENABLE_RESPONSE_PII_REDACTION` on, a streamed reply is read with the 128 characters before a value
