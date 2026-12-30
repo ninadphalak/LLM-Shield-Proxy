@@ -4,9 +4,12 @@ Checked on what the provider receives and what the client gets, on each route, s
 masking mode. The addresses are made up. Letters are written as escapes so no editor can change their form.
 """
 
+import base64
 import itertools
 import json
+import random
 import re
+import string
 import time
 import unicodedata
 from urllib.parse import quote
@@ -17,7 +20,13 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import _EmailFinder, pii_engine
+from llm_shield_proxy.engines.pii_engine import (
+    _decode_base64_candidate,
+    _EmailFinder,
+    _found_in_decoded,
+    _is_utf8,
+    pii_engine,
+)
 from llm_shield_proxy.engines.vault import Vault
 
 client = TestClient(app)
@@ -204,8 +213,32 @@ def test_in_a_key_and_in_encoded_text(email):
     read = pii_engine.redact_payload({"input": {email: "x"}}, Vault(synthetic=False))
     assert read["input"] == {"[EMAIL_1]": "x"}
     entities = "".join(f"&#{ord(one)};" if ord(one) > 127 else one for one in email)
-    for encoded in (quote(email), entities):
-        assert re.fullmatch(r"\[[A-Z_]+_1\]", pii_engine.redact_text(encoded, Vault(synthetic=False))), encoded
+    coded = base64.b64encode(f"Write to {email}".encode()).decode()
+    for encoded in (quote(email), entities, coded, coded.rstrip("=")):
+        assert re.fullmatch(r"\[[A-Z0-9_]+_1\]", pii_engine.redact_text(encoded, Vault(synthetic=False))), encoded
+
+
+def test_a_random_id_is_not_read_as_an_address():
+    """Its base64 form decodes to noise: this one to an "@" with a letter and a dot after it."""
+    assert not pii_engine.detect_spans("ek_iQFmgLsS50kYiemZkSTAfIWiDbDHOa3d8KkYjD3O", entropy_tier=False)
+    noise = random.Random(1)
+    letters = string.ascii_letters + string.digits + "-_"
+    ids = ["".join(noise.choices(letters, k=noise.randrange(16, 200))) for _ in range(20_000)]
+    read_by_the_finder = [
+        one for one in ids
+        if (raw := _decode_base64_candidate(one)) and _found_in_decoded(raw.decode("utf-8", "ignore"), [("EMAIL", _EmailFinder())], _is_utf8(raw))
+    ]  # fmt: skip
+    assert read_by_the_finder == []
+
+
+def test_encoded_text_cut_inside_a_letter():
+    """Of a long run only the edges are decoded, and an edge can fall inside a letter."""
+    padding = "\u00e9" * 6_000
+    for text in (f"a{EMAILS['in-both']} {padding}", f"{padding} {EMAILS['in-both']}"):
+        for pad in ("", "x", "xx"):
+            coded = base64.b64encode((pad + text).encode()).decode()
+            found = pii_engine.detect_spans(f"see {coded} here", entropy_tier=False)
+            assert [span[2] for span in found] == ["BASE64_OBFUSCATED_PII"]
 
 
 @pytest.mark.parametrize(

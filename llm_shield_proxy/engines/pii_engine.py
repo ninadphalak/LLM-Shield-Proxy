@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Optional, Set, Tuple
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_to_bytes
 
 import yaml
 from pydantic import BaseModel
@@ -779,8 +779,12 @@ def _after_an_escape(pattern: Any) -> Any:
     return _AFTER_AN_ESCAPE_FORMS[pattern]
 
 
-def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> bool:
+def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]], is_text: bool = True) -> bool:
     """Whether one of `patterns` matches the text a decoder produced (base64, percent, HTML entity).
+
+    `is_text` is False where the decoded bytes are not valid UTF-8. A random id or a key is such
+    noise, and now and then it holds an "@" with letters of any script around it. So an address
+    outside ASCII (_EmailFinder) is looked for only in valid text without control characters.
 
     The patterns as written are searched first, as they always were, so nothing they find is
     lost. Text without a backslash stops there. In text with one, a value right after a JSON
@@ -791,6 +795,8 @@ def _found_in_decoded(decoded_text: str, patterns: List[Tuple[str, Any]]) -> boo
     whole text. The forms that match from the backslash (_on_an_escape) are not needed: they
     match only where a pattern as written does.
     """
+    if not is_text or _NOT_IN_TEXT.search(decoded_text):
+        patterns = [entry for entry in patterns if not isinstance(entry[1], _EmailFinder)]
     if any(pattern.search(decoded_text) for _entity_type, pattern in patterns):
         return True
     if "\\" not in decoded_text:
@@ -2128,6 +2134,19 @@ def _decode_base64_candidate(token: str) -> Optional[bytes]:
         except Exception:  # noqa: BLE001  # nosec B112 - see above
             continue
     return None
+
+
+def _is_utf8(decoded: bytes) -> bool:
+    """Whether the bytes are UTF-8 text. Up to three at each end may belong to a letter that the edge of
+    a window cut in two (BASE64_BOUNDARY_SCAN_CHARS, PERCENT_BOUNDARY_SCAN_CHARS)."""
+    start = 0
+    while start < min(3, len(decoded)) and decoded[start] & 0xC0 == 0x80:
+        start += 1
+    try:
+        decoded[start:].decode("utf-8")
+    except UnicodeDecodeError as error:
+        return error.reason == "unexpected end of data"
+    return True
 
 
 def normalize_and_desmuggle(text: str) -> str:
@@ -4496,7 +4515,7 @@ class PIIEngine:
                 if len(decoded_text) < 6:
                     break
 
-                if _found_in_decoded(decoded_text, patterns_of_1_8):
+                if _found_in_decoded(decoded_text, patterns_of_1_8, _is_utf8(decoded_bytes)):
                     # The span stays the whole source run, as it was.
                     raw_spans.append((start, end, "BASE64_OBFUSCATED_PII", token))
                     break
@@ -4530,7 +4549,7 @@ class PIIEngine:
                 # Nothing actually decoded, so Tier 1 already saw this text as-is.
                 if decoded_text == probe or len(decoded_text) < 6:
                     continue
-                if _found_in_decoded(decoded_text, patterns_of_1_8):
+                if _found_in_decoded(decoded_text, patterns_of_1_8, _is_utf8(unquote_to_bytes(probe.encode("utf-8", "replace")))):
                     raw_spans.append((start, end, "PERCENT_OBFUSCATED_PII", token))
                     break
 
