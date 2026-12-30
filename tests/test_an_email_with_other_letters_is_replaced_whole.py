@@ -188,6 +188,10 @@ def test_the_letter_changes_nothing_else(text):
         ("\u05dcnancy@example.com", "\u05dc[EMAIL_1]"),
         ("\u043f\u043e\u0447\u0442\u0430:nancy@example.com", "\u043f\u043e\u0447\u0442\u0430:[EMAIL_1]"),
         ("\u0438\u0432\u0430\u043d.petrov@example.com", "[EMAIL_1]"),
+        # Letters of two scripts in one name: no part of it stays.
+        ("to \u0391\u0411@example.com now", "to [EMAIL_1] now"),
+        ("to \u0430nna\u00e9@example.com now", "to [EMAIL_1] now"),
+        ("to \u0430lex\u0430ndr@m\u00fcller.de now", "to [EMAIL_1] now"),
         # Stated in LIMITATIONS.md: a domain in such a script is not found.
         ("\u7528\u6237@\u4f8b\u5b50.\u4e2d\u56fd", "\u7528\u6237@\u4f8b\u5b50.\u4e2d\u56fd"),
     ],
@@ -216,6 +220,31 @@ def test_in_a_key_and_in_encoded_text(email):
     coded = base64.b64encode(f"Write to {email}".encode()).decode()
     for encoded in (quote(email), entities, coded, coded.rstrip("=")):
         assert re.fullmatch(r"\[[A-Z0-9_]+_1\]", pii_engine.redact_text(encoded, Vault(synthetic=False))), encoded
+
+
+@pytest.mark.parametrize("user", ["u1234", "u12345678", "u04611234"])
+@pytest.mark.parametrize("before", ["CORP" + BS, "H:" + BS, BS + BS + "share" + BS])
+def test_a_user_name_after_a_path_is_no_letter_written_in_json(before, user):
+    """JSON writes the backslash twice, and "\\\\u1234" in JSON inside JSON would be one letter."""
+    text = json.dumps({"note": "login " + before + user + "@corp.example.com now"})
+    masked = pii_engine.redact_text(text, Vault(synthetic=False))
+    assert json.loads(masked) == {"note": "login " + before + "[EMAIL_1] now"}
+
+
+def test_a_user_name_after_a_domain_in_plain_text_and_in_json_inside_json():
+    text = "login CORP" + BS + "u1234@corp.example.com"
+    assert pii_engine.redact_text(text, Vault(synthetic=False)) == "login CORP[EMAIL_1]"
+    nested = json.dumps({"body": json.dumps({"note": text})})
+    masked = pii_engine.redact_text(nested, Vault(synthetic=False))
+    assert "corp.example" not in masked and "u1234" not in masked
+    json.loads(json.loads(masked)["body"])
+
+
+@pytest.mark.parametrize("name", ["\u00e9mile", "\u00e9", "\u043c\u0430\u0448\u0430"])
+def test_a_letter_at_the_start_in_json_inside_json(name):
+    text = json.dumps({"body": json.dumps({"to": name + "@example.com", "port": 5})})
+    masked = pii_engine.redact_text(text, Vault(synthetic=False))
+    assert json.loads(json.loads(masked)["body"]) == {"to": "[EMAIL_1]", "port": 5}
 
 
 def test_a_random_id_is_not_read_as_an_address():

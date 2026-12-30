@@ -38,7 +38,7 @@ _ANY_ESCAPE = re.compile(
 )
 
 
-def _is_json(text: str) -> bool:
+def is_json(text: str) -> bool:
     """Whether `text` is a JSON object or array. A lone JSON string does not count: "C:\\temp\\nancy"
     in quotes is also how plain text writes a path."""
     if _JSON_START.match(text) is None:
@@ -59,7 +59,7 @@ def run_in_json(delimiters: str) -> "re.Pattern[str]":
 
 def runs_in_json(text: str, runs: "re.Pattern[str]") -> Optional[Iterator[Tuple[int, int]]]:
     """Start and end of the `runs` (run_in_json) of `text`, or None when it is no JSON object or array."""
-    if "\\" not in text or not _is_json(text):
+    if "\\" not in text or not is_json(text):
         return None
     return (run.span(1) for run in runs.finditer(text) if run[1])
 
@@ -75,10 +75,10 @@ def written_in_json(text: str, values: List[str]) -> List[str]:
     JSON object or array, and the value reads as (part of) a JSON string. In a text that only holds
     JSON (lines of it, a part of it, JSON after a sentence) those with a character written as \\uXXXX."""
     values = [value for value in values if "\\" in value]
-    if values and not _is_json(text):
+    if values and not is_json(text):
         inside = _JSON_INSIDE.search(text) is not None
         values = [value for value in values if inside and any(map(_spelled, _ANY_ESCAPE.finditer(value)))]
-    return [value for value in values if _is_json(f'["{value}"]')]
+    return [value for value in values if is_json(f'["{value}"]')]
 
 
 def only_spells_characters(value: str) -> bool:
@@ -134,7 +134,7 @@ class DecodedCopy:
 def decoded_copy(written: str, normalized: Callable[[str], str]) -> Optional[DecodedCopy]:
     """`written`, a JSON text or any other, with each \\uXXXX of _spelled as its character, `normalized` as
     the detectors read it, and in a JSON object or array each \\/ as "/". None when it holds none."""
-    slashes = "\\/" in written and _is_json(written)
+    slashes = "\\/" in written and is_json(written)
     if not slashes and "\\u" not in written:
         return None
     read: Dict[str, str] = {}
@@ -256,7 +256,7 @@ def keep_escapes(text: str, spans: List[Span]) -> List[Span]:
     if "\\" not in text:
         return spans
     starts = [_past_escapes(text, start, end) for start, end, _entity_type, _value in spans]
-    if all(start == span[0] for start, span in zip(starts, spans)) or not _is_json(text):
+    if all(start == span[0] for start, span in zip(starts, spans)) or not is_json(text):
         return spans
     return [
         span if start == span[0] else (start, span[1], span[2], text[start : span[1]])
@@ -276,7 +276,7 @@ def keep_json(text: str, spans: List[Span], tokens: List[str]) -> Tuple[List[Spa
             alone = not index or spans[index - 1][1] <= start
             if alone and text[max(0, start - 40) : start].rstrip()[-1:] in (":", ",", "["):
                 numbers.append((index, start))
-    if not numbers or not _is_json(text):
+    if not numbers or not is_json(text):
         return spans, tokens
     strings = [string.span() for string in _JSON_STRING.finditer(text)]
     spans, tokens = list(spans), list(tokens)

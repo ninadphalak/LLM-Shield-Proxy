@@ -81,7 +81,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   domain (`info@müller.de`). Two forms are not. A domain in a script that writes no spaces between words
   (Chinese, Japanese, Korean, Thai, Lao, Khmer, Burmese, Tibetan) is sent as written, with the name before it. And
   when a word in such a script stands directly before a name in the same script, the word is replaced with the
-  address. An accent sent as a character of its own comes back joined to its letter (see the NFKC item below).
+  address. A letter of another script right before a name in ASCII (a Cyrillic letter, then `nancy@example.com`)
+  is read as the word before it and is sent. An accent sent as a character of its own comes back joined to its
+  letter (see the NFKC item below).
 - Since 1.13.0, in request text, some numbers that only look like a detected type are sent
   unchanged unless a word near them on their line says what they are (`REDACT_LOOKALIKES=false`,
   the default): an ordinary number of 7 to 13 digits (`1204500`, `200 1534`, `Order 857436502`),

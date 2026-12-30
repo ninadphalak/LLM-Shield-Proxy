@@ -45,6 +45,7 @@ from llm_shield_proxy.engines.json_text import (
     DecodedCopy,
     before_an_escaped_quote,
     decoded_copy,
+    is_json,
     joined,
     keep_escapes,
     keep_json,
@@ -1021,8 +1022,10 @@ def _script(character: str) -> Optional[str]:
 
 
 def _email_name_start(text: str, at: int) -> int:
-    """Where the name before the "@" at `at` starts. The letters of a name are of one script: another one
-    glued to them is the word before ("לnancy@example.com"), and after a dot or an underscore it may change."""
+    """Where the name before the "@" at `at` starts. A letter of another script that stands against a name in
+    ASCII is the word before ("לnancy@example.com"), and so is one of a script without spaces between words.
+    After a dot or an underscore, and in a name with other letters, the script may change: a part of the name
+    that is left out would be sent."""
     index = at
     script = ""
     while index > max(0, at - _EMAIL_NAME_MAX_CHARS):
@@ -1031,8 +1034,9 @@ def _email_name_start(text: str, at: int) -> int:
             other = _script(character)
             if other is None:
                 break
-            if other and script and other != script and (_NO_SPACES in (other, script) or text[index] not in "._"):
-                break
+            if other and script and other != script:
+                if _NO_SPACES in (other, script) or (text[index] not in "._" and text[index:at].isascii()):
+                    break
             script = other or script
         index -= 1
     return index
@@ -1079,6 +1083,33 @@ def _emails_with_other_letters(text: str) -> Iterator[Tuple[int, int]]:
                 yield start, end
                 past = end
         at = text.find("@", max(at + 1, past))
+
+
+_PATH_AND_USER = re.compile(r"([!-\[\]-~]*)(\\+)u([0-9A-Fa-f]{4})[!-\[\]-~]*")
+
+
+def _without_users_after_a_path(text: str, spans: List[_Span], read: List[_Span]) -> List[_Span]:
+    """`read`, the spans of the characters that `text` spells, without each user name after the backslash of a
+    path or a domain ("CORP\\u1234@corp.example.com", with two backslashes in JSON). `spans` are those of the text
+    as it is written. An address with a letter written as \\uXXXX stays: in JSON, in JSON inside JSON, and where
+    the letter is Latin, as the others are. No span goes unless the address after the backslashes is in `spans`."""
+    names = [_PATH_AND_USER.fullmatch(value) if kind == "EMAIL" else None for _, _, kind, value in read]
+    if not any(names):
+        return read
+    as_written = {(start, end) for start, end, kind, _ in spans if kind == "EMAIL"}
+    in_json, nested = is_json(text), '\\"' in text  # JSON inside JSON has escaped quotes
+    kept = []
+    for span, name in zip(read, names):
+        after_a_path = False
+        if name is not None:
+            other = _script(chr(int(name[3], 16))) != "LATIN"
+            if len(name[2]) % 2:  # its backslash is part of the span, as _on_an_escape has it
+                after_a_path = bool(name[1]) and other and not in_json and (span[0] + name.end(1), span[1]) in as_written
+            elif (span[0] + name.end(2), span[1]) in as_written:
+                after_a_path = other and not nested if name[1] else other or not nested
+        if not after_a_path:
+            kept.append(span)
+    return kept
 
 
 class _EmailFinder:
@@ -4864,7 +4895,7 @@ class PIIEngine:
         budget.spent -= len(decoded.text)  # the second scan charges it again
         found = self._scanned_spans(decoded.text, active_profile, None if left is None else [])
         budget.allowed = before + ((once - before) | (budget.allowed - once))
-        return joined(text, spans, decoded.spans(found))
+        return joined(text, spans, _without_users_after_a_path(text, spans, decoded.spans(found)))
 
     def _scanned_spans(
         self, text: str, active_profile: Optional[CompiledProfile], left: Optional[List[_Span]] = None
