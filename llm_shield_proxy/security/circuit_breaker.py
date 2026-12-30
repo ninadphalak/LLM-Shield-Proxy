@@ -50,6 +50,7 @@ from cachetools import TTLCache
 
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines.stored_values import digest_secret
 from llm_shield_proxy.engines.vault import RedisVaultStore, vault_store
 
 logger = logging.getLogger("llm_shield")
@@ -163,14 +164,18 @@ def _local_digest_key() -> bytes:
 async def _shared_digest_key(client: Any) -> bytes:
     """The digest key every replica sharing one Redis uses.
 
-    Derived from SHIELD_ENCRYPTION_KEY when it is set. Otherwise one random key is created
-    in Redis on first use (SET NX) and read back, so replicas agree without configuration.
-    Anyone who can read that Redis can already read the session vaults, which hold the
-    values themselves, so keeping the key there gives a Redis reader nothing new.
+    Derived from SHIELD_ENCRYPTION_KEY when it is set, or from the key that encrypts the
+    stored values. Otherwise one random key is created in Redis on first use (SET NX) and
+    read back, so replicas agree without configuration. Anyone who can read that Redis can
+    then read the session vaults too, which hold the values themselves, so keeping the key
+    there gives a Redis reader nothing new.
     """
     global _redis_digest_key
     if settings.SHIELD_ENCRYPTION_KEY:
         return _local_digest_key()
+    derived = digest_secret("agent-breaker/v1")
+    if derived is not None:
+        return derived
     if _redis_digest_key is None:
         await client.set(_REDIS_DIGEST_KEY_NAME, os.urandom(32).hex(), nx=True)
         stored = await client.get(_REDIS_DIGEST_KEY_NAME)

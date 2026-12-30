@@ -180,7 +180,7 @@ VALUES = [
 ]  # fmt: skip
 
 
-NOT_IN_A_ROLE = {"ALLOWED_ISSUERS", "SHIELD_PROFILE", "EXTRA_PROVIDERS"}
+NOT_IN_A_ROLE = {"ALLOWED_ISSUERS", "SHIELD_PROFILE", "EXTRA_PROVIDERS", "STORED_VALUES_ENCRYPTION_KEYS"}
 NAMES = sorted(name for name in Settings.model_fields if name not in {*NOT_IN_A_ROLE, *_LISTS} and not _words(name))
 # On, these need other settings too, which is another rule than the type of the value.
 NEED_OTHERS = {"AIR_GAPPED_MODE", "ENABLE_CANARY_TRIPWIRE", "ENABLE_MTLS", "ENABLE_WATERMARKING"}

@@ -8,7 +8,7 @@ with the copy. The new reply's id then holds the old values and the new ones.
 A copy belongs to the key and the role that made the request; for anyone else, and for a caller
 without a key, there is none. Copies live for NEXT_TURN_VALUES_SECONDS after their last use: in
 Redis when REDIS_URL is set, else in this process, at most MAX_SESSION_VAULTS of them and
-MEMORY_LIMIT_BYTES in all.
+MEMORY_LIMIT_BYTES in all. In Redis they are encrypted when STORED_VALUES_ENCRYPTION_KEYS is set.
 
 A copy names the copy its turn started with (`earlier`, a hash), so that `Turn.delete` can remove
 the turns of one conversation from the last one back.
@@ -39,6 +39,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.request_scan import RequestRefused
 from llm_shield_proxy.engines.request_walk import request_format
 from llm_shield_proxy.engines.scan_cache import state_digest
+from llm_shield_proxy.engines.stored_values import Place, warn_unreadable
 from llm_shield_proxy.engines.vault import _POOL_BUCKET, Vault, VaultStore
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,8 @@ logger = logging.getLogger(__name__)
 UNKNOWN = {"X-Shield-Previous-Response": "unknown"}
 _REDIS_PREFIX = "vault:reply:v1:"
 _REDIS_MARKER_PREFIX = "vault:turn-marker:v1:"
+# In an encrypted copy, between it and the name of the copy before it. Base64 has no such character.
+_BEFORE_EARLIER = b"|"
 _STORE_WAIT_SECONDS = 1.0
 # After a failure of the store, no call to it for this long.
 _PAUSE_SECONDS = 10.0
@@ -213,6 +216,10 @@ def _refusal() -> RequestRefused:
     }})  # fmt: skip
 
 
+async def _off_loop_if_large(work: Callable[..., Any], data: bytes, *args: Any) -> Any:
+    return work(data, *args) if len(data) <= _INLINE_BYTES else await asyncio.to_thread(work, data, *args)
+
+
 async def _parsed(data: bytes) -> Any:
     try:
         return jsonio.loads(data) if len(data) <= _INLINE_BYTES else await asyncio.to_thread(jsonio.loads, data)
@@ -257,7 +264,9 @@ class Turn:
         if not isinstance(previous, str) or self._key_id == "anonymous":
             return
         try:
-            stored = await self._call(self._read, self._name(previous))
+            name = self._name(previous)
+            raw = await self._call(self._read, name)
+            stored = await _off_loop_if_large(self._opened, raw, name) if raw else None
             if not stored:
                 self._expired = await self._call(self._marked, self._marker_name(previous))
                 self._complete = not self._expired
@@ -269,6 +278,8 @@ class Turn:
             self._vault.load_state(state)
             self._vault.own_urls.add(state["own_urls"])
             self._found, self._complete = previous, state["complete"]
+            if self._redis is not None:
+                await self._encrypt_again(name, raw, stored, state.get("earlier"))
         except StorePaused:
             self._store_failed = True
         except Exception as exc:  # noqa: BLE001  # the header and the warning of `scanned` follow
@@ -317,7 +328,8 @@ class Turn:
                 await self._call(self._mark, self._marker_name(reply_id))
             earlier = self._name(self._found) if self._found else None
             copy = await _written(Vault() if self._in_session else self._vault, self._complete, earlier)
-            await self._call(self._write, self._name(reply_id), copy)
+            name = self._name(reply_id)
+            await self._call(self._write, name, await _off_loop_if_large(self._sealed, copy, name, earlier))
         except StorePaused:
             pass  # logged once for the pause
         except Exception as exc:  # noqa: BLE001  # the next turn is then told that it is not known
@@ -367,6 +379,36 @@ class Turn:
             stored, _ = await pipe.execute()
         return stored.encode() if stored else None
 
+    def _place(self, name: str) -> Place:
+        return Place(_REDIS_PREFIX + name)
+
+    def _sealed(self, copy: bytes, name: str, earlier: Optional[str]) -> bytes:
+        """`copy` as it is stored. Encrypted, the name of the copy before it stands behind it, for `delete`."""
+        place = self._place(name)
+        if self._redis is None or place.keys.writes is None:
+            return copy
+        return place.seal(copy.decode(), earlier or "").encode() + _BEFORE_EARLIER + (earlier or "").encode()
+
+    def _opened(self, stored: bytes, name: str) -> Optional[bytes]:
+        """The copy, or None when it cannot be decrypted: then its turn counts as one that is gone."""
+        if self._redis is None or stored.startswith(b"{"):
+            return stored
+        encrypted, _, earlier = stored.decode().partition(_BEFORE_EARLIER.decode())
+        copy = self._place(name).open(encrypted, earlier)
+        if copy is None or copy is encrypted:
+            warn_unreadable()
+            return None
+        return copy.encode()
+
+    async def _encrypt_again(self, name: str, stored: bytes, copy: bytes, earlier: Optional[str]) -> None:
+        """Writes a copy that is in clear text, or under an older key, again under the key that encrypts."""
+        if not self._place(name).is_current(stored.decode()):
+            await self._call(self._replace, name, await _off_loop_if_large(self._sealed, copy, name, earlier))
+
+    async def _replace(self, name: str, copy: bytes) -> None:
+        """Only while there is one, so that a copy deleted meanwhile does not come back."""
+        await self._redis.set(_REDIS_PREFIX + name, copy.decode(), xx=True, ex=settings.NEXT_TURN_VALUES_SECONDS)
+
     async def _write(self, name: str, copy: bytes) -> None:
         if self._redis is None:
             memory_store.put(name, self._key_id, copy)
@@ -390,6 +432,10 @@ class Turn:
             if stored is None:
                 break
             names.append(name)
+            if not stored.startswith(b"{"):
+                # Encrypted. This part is in clear, so a conversation is followed also without its key.
+                name = stored.partition(_BEFORE_EARLIER)[2].decode() or None
+                continue
             state = await _parsed(stored)
             name = state.get("earlier") if isinstance(state, dict) else None
         count = 0

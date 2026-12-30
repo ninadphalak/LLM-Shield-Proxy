@@ -130,7 +130,7 @@ your choice.
 A request without a session id stores nothing for later requests, with one exception that is on by
 default. For an OpenAI Responses API request the proxy keeps the real values with their stand-ins, so that
 the next turn of the conversation can have them restored. They are kept in the same place as those of a
-session, for `NEXT_TURN_VALUES_SECONDS` after their last use, 28800 seconds (8 hours) by default, in clear text: `SHIELD_ENCRYPTION_KEY` does not encrypt them. Nothing is
+session, for `NEXT_TURN_VALUES_SECONDS` after their last use, 28800 seconds (8 hours) by default. Nothing is
 kept when the request has `"store": false` or the caller sends no key.
 
 For such a reply the proxy also keeps a marker for 30 days (`EXPIRED_TURN_MARKER_SECONDS`), in the same place. It is a hash of the
@@ -150,9 +150,12 @@ and your Redis snapshots and backups.
 
 ### Is data encrypted at rest?
 
-You set this up. The proxy stores values in Redis as plain text, so use a Redis service that
-encrypts its disks, or turn off saving to disk. The project's Terraform module for Amazon
-ElastiCache turns encryption on. The masking modes `SCRUB` and `STATELESS_CRYPTO` keep no stored
+You set this up. By default the proxy stores values in Redis as plain text. From 1.18.0 it
+encrypts them with your own key (AES-256-GCM) when you set
+[`STORED_VALUES_ENCRYPTION_KEYS`](/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#encrypt-the-stored-values).
+Stand-ins, counts, lengths and session ids stay readable. `SHIELD_ENCRYPTION_KEY` does not encrypt stored
+values. Also use a Redis service that encrypts its disks, or turn off saving to disk. The project's
+Terraform module for Amazon ElastiCache turns encryption on. The masking modes `SCRUB` and `STATELESS_CRYPTO` keep no stored
 values. Encrypt the disk that holds the audit files.
 
 ### Is data encrypted in transit?

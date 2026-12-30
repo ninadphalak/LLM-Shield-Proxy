@@ -595,6 +595,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if refusal:
             raise StartupRefusal(refusal)
 
+    # Checked again here for a list that came from Vault. One in the settings was checked when it was read.
+    from llm_shield_proxy.engines import stored_values
+
+    if refusal := stored_values.refusal():
+        raise StartupRefusal(refusal)
+
     # A published or trivial SHIELD_ENCRYPTION_KEY stops startup (after Vault secrets load,
     # which can supply the key).
     from llm_shield_proxy.engines.crypto_vault import enforce_encryption_key_policy

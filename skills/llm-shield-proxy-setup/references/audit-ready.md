@@ -58,7 +58,9 @@ that the file holds no key. Check the file with `llm-shield-proxy check-policies
 
 Only if the plan has Redis. It holds the real values in plain text for as long as a session lasts (`SESSION_TTL_SECONDS`
 after the last use), so use TLS and a password: `rediss://:<password>@<host>:6379/0`. The whole URL is a secret.
-`SHIELD_ENCRYPTION_KEY` does not encrypt these values.
+`SHIELD_ENCRYPTION_KEY` does not encrypt these values. From 1.18.0 `STORED_VALUES_ENCRYPTION_KEYS` does: the person makes a
+key of its own for it and puts it with the other keys. With more than one copy, or to change the key, follow the order in
+[encrypt the stored values](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#encrypt-the-stored-values).
 
 Values of an OpenAI Responses request without a session id are kept there too, for `NEXT_TURN_VALUES_SECONDS` after the
 last use (8 hours by default), so that the next turn gets them back. Without Redis they are in the proxy's memory. A hash that such a reply had values stays for 30 days

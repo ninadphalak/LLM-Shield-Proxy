@@ -9,7 +9,7 @@ The proxy can retrieve its provider keys and its encryption key from HashiCorp V
 Rather than mounting static, plaintext credentials (like Kubernetes ConfigMaps) that can be easily copied, the proxy fetches secrets dynamically.
 
 1. **Vault Authentication:** At startup, the proxy authenticates to HashiCorp Vault using a Kubernetes Service Account Token or Vault AppRole.
-2. **In-Memory Hydration:** Retrieved secrets are kept in process memory and used as the provider keys (such as `OPENAI_API_KEY` or `UPSTREAM_API_KEY`) and as `SHIELD_ENCRYPTION_KEY`. Other settings, `REDIS_URL` included, are not read from Vault. They are not intentionally written to disk.
+2. **In-Memory Hydration:** Retrieved secrets are kept in process memory and used as the provider keys (such as `OPENAI_API_KEY` or `UPSTREAM_API_KEY`) and as `SHIELD_ENCRYPTION_KEY` and, from 1.18.0, `STORED_VALUES_ENCRYPTION_KEYS`. Other settings, `REDIS_URL` included, are not read from Vault. They are not intentionally written to disk.
 3. **mTLS Transport:** With `OUTBOUND_CLIENT_CERT` and `OUTBOUND_CLIENT_KEY`, the proxy presents a client certificate on its calls to the LLM provider. The two files come from disk, not from Vault. There is no setting for a client certificate to Redis. See [TLS and mTLS](tls-mtls-support.md).
 
 ```mermaid
