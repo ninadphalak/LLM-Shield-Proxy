@@ -170,6 +170,7 @@ For example:
 ```text
 Provider and product:     OpenAI API (platform account, not ChatGPT)
 Organization / project:   acme-prod / support-assistant
+Services in between:      None. The app calls OpenAI directly
 Models in use:            (exact names from the production config)
 Endpoints and features:   Responses API; no files, no hosted tools
 Data we send:             ticket text; may include names, emails, order numbers
@@ -182,6 +183,10 @@ Contract:                 DPA accepted on (date), by (name)
 Source pages read on:     (date)
 Next check:               When the model or a feature changes, or in 3 months
 ```
+
+If your calls go through another company first, such as a gateway or a cloud marketplace, write
+that down too. It sees the same data and has its own rules for how long it keeps it. If it can
+switch to a second model when the first one fails, check that one as well.
 
 Look these three up in your own systems:
 
