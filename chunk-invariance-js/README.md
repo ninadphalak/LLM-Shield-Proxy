@@ -90,6 +90,51 @@ twoPartSplits("abcd").length;              // undefined: a generator, not an arr
 
 A generator can be read once. Call the function again for a second pass.
 
+### Testing a `TransformStream`
+
+Pass a factory to `fromTransformStream` so each split gets a fresh stream, and pair it with
+`assertChunkInvariantAsync`:
+
+```ts
+import { test } from "node:test";
+import {
+  assertChunkInvariantAsync,
+  fromTransformStream,
+  twoPartSplits,
+} from "chunk-invariance";
+
+const redact = (text: string) => text.replaceAll("sk-AbCd1234", "[KEY]");
+
+function createRedactTransform(): TransformStream<string, string> {
+  let buffered = "";
+  return new TransformStream({
+    transform(chunk) {
+      buffered += chunk;
+    },
+    flush(controller) {
+      controller.enqueue(redact(buffered));
+    },
+  });
+}
+
+test("TransformStream redaction", async () => {
+  const input = "use sk-AbCd1234 now";
+  // `splits` defaults to "all-two-part" (whole input plus every single cut).
+  // Spread a generator when you also need a count or want to reuse the list.
+  const splits = [...twoPartSplits(input)];
+  await assertChunkInvariantAsync(
+    fromTransformStream(() => createRedactTransform()),
+    redact,
+    input,
+    { splits },
+  );
+});
+```
+
+This example buffers until `flush`, so it has no split boundary to leak across. Replace
+`createRedactTransform` with your streaming transform to test whether incremental output matches
+`redact` across every split.
+
 ## Background
 
 The invariant and the two wrong designs are described in Phalak, N. (2026), *Split-Boundary
