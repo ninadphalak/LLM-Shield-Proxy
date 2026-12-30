@@ -1231,9 +1231,29 @@ def _quoted_value(text: str, start: int, quote: str) -> Optional[int]:
     """The end of a value that starts at `start`, after `quote`, before the closing quote."""
     if quote.startswith("\\"):
         end = _escaped_quote_end(text, start, len(quote) - 1)
-        return None if end < 0 or "\n" in text[start:end] else end
-    body = _QUOTED_BODIES[quote].match(text, start)
-    return None if body is None else body.end()
+        end = None if end < 0 or "\n" in text[start:end] else end
+    else:
+        body = _QUOTED_BODIES[quote].match(text, start)
+        end = None if body is None else body.end()
+    return None if end is None else _with_glued_text(text, start, end, quote)
+
+
+def _with_glued_text(text: str, start: int, end: int, quote: str) -> int:
+    """`end`, or the end of the text that stands against the closing quote with no space between. No JSON and
+    no list has a letter or a digit there, so the quote stood inside the value ("ab"cd") or a shell joins the
+    two ("ab"cd). Text that names the next field ("ab"token:"cd") is left to its own label."""
+    limit = start + _LABELED_VALUE_MAX_CHARS
+    while end < limit:
+        after = end + len(quote)
+        if not (text[after : after + 1].isalnum() or text[after : after + 1] == "_"):
+            break
+        glued = _unquoted_value(text, after)
+        if glued is None or glued < 0 or glued > limit or text[glued - 1] in ":=":
+            break
+        end = glued
+        if not text.startswith(quote, end):
+            break
+    return end
 
 
 _VALUE_STOP = re.compile(r"[\s\"'`<>&;]")

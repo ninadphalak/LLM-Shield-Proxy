@@ -192,3 +192,25 @@ def test_the_search_for_the_closing_quote_stops_at_the_longest_secret():
     sent = pii_engine.redact_text(text, vault)
     assert "Tr0ub4dor" not in sent
     assert max(map(len, vault.token_to_original.values())) <= _LABELED_VALUE_MAX_CHARS
+
+
+@pytest.mark.parametrize("quote", ['"', BS + '"', BS * 3 + '"', "'"])
+@pytest.mark.parametrize("label", ["password:", "password: ", "password="])
+def test_text_against_the_closing_quote_goes_with_the_value(label, quote):
+    """A quote that nobody escaped inside the value, or two parts that a shell joins."""
+    for tail in (f"part2B9{quote}", f"part2B9{quote}part3C7{quote}", "part2B9 next"):
+        text = f"{label}{quote}part1A8{quote}{tail}"
+        masked = pii_engine.redact_text(text, Vault(synthetic=False))
+        assert not [part for part in ("part1A8", "part2B9", "part3C7") if part in masked], masked
+
+
+@pytest.mark.parametrize("quote", ['"', BS + '"'])
+def test_a_field_name_against_the_closing_quote_keeps_its_own_value(quote):
+    text = f"password:{quote}first1A8{quote}token:{quote}second2B9{quote}"
+    masked = pii_engine.redact_text(text, Vault(synthetic=False))
+    assert "first1A8" not in masked and "second2B9" not in masked
+
+
+def test_what_follows_a_quoted_value_in_code_stays():
+    text = 'connect(password="part1A8").run(), 5'
+    assert pii_engine.redact_text(text, Vault(synthetic=False)) == 'connect(password="[PASSWORD_1]").run(), 5'
