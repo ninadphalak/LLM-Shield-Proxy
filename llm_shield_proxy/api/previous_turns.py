@@ -10,6 +10,9 @@ without a key, there is none. Copies live for NEXT_TURN_VALUES_SECONDS after the
 Redis when REDIS_URL is set, else in this process, at most MAX_SESSION_VAULTS of them and
 MEMORY_LIMIT_BYTES in all.
 
+A copy names the copy its turn started with (`earlier`, a hash), so that `Turn.delete` can remove
+the turns of one conversation from the last one back.
+
 A turn that held values also leaves a marker, a hash without a value, that outlives its copy
 (EXPIRED_TURN_MARKER_SECONDS). A request that names a turn whose marker is there and whose copy is
 gone is refused (EXPIRED_TURN_POLICY): the reply could show a stand-in as if it were a real value.
@@ -118,6 +121,14 @@ class ReplyCopies(VaultStore):
         with self._lock:
             return self._copies.get(f"{virtual_key_id}:{name}")
 
+    def take(self, name: str, virtual_key_id: str) -> Optional[bytes]:
+        """Removes a copy and returns it."""
+        place = f"{virtual_key_id}:{name}"
+        with self._lock:
+            copy = self._copies.get(place)
+            self._drop(place)
+            return copy
+
     def _evict_expired(self) -> None:
         super()._evict_expired()
         self.markers.sweep()
@@ -156,7 +167,7 @@ def applies_to(path: str) -> bool:
     return request_format(path) == "openai responses"
 
 
-def _copy_of(vault: Vault, complete: bool) -> bytes:
+def _copy_of(vault: Vault, complete: bool, earlier: Optional[str] = None) -> bytes:
     known = vault.known_values
     found_with = state_digest(known.state) if known.state is not None else ""
     return jsonio.dumps({
@@ -164,6 +175,7 @@ def _copy_of(vault: Vault, complete: bool) -> bytes:
         "stored_known": {value: f"{found_with}:{kind}" for value, kind in list(known.values.items())},
         "own_urls": vault.own_urls.listed(),
         "complete": complete,
+        "earlier": earlier,
     })
 
 
@@ -181,8 +193,10 @@ def _is_large(vault: Vault) -> bool:
     return total > _INLINE_BYTES
 
 
-async def _written(vault: Vault, complete: bool) -> bytes:
-    return await asyncio.to_thread(_copy_of, vault, complete) if _is_large(vault) else _copy_of(vault, complete)
+async def _written(vault: Vault, complete: bool, earlier: Optional[str]) -> bytes:
+    if _is_large(vault):
+        return await asyncio.to_thread(_copy_of, vault, complete, earlier)
+    return _copy_of(vault, complete, earlier)
 
 
 def _refusal() -> RequestRefused:
@@ -301,7 +315,8 @@ class Turn:
         try:
             if self._vault.token_to_original and not self._in_session:
                 await self._call(self._mark, self._marker_name(reply_id))
-            copy = await _written(Vault() if self._in_session else self._vault, self._complete)
+            earlier = self._name(self._found) if self._found else None
+            copy = await _written(Vault() if self._in_session else self._vault, self._complete, earlier)
             await self._call(self._write, self._name(reply_id), copy)
         except StorePaused:
             pass  # logged once for the pause
@@ -357,6 +372,27 @@ class Turn:
             memory_store.put(name, self._key_id, copy)
         else:
             await self._redis.setex(_REDIS_PREFIX + name, settings.NEXT_TURN_VALUES_SECONDS, copy.decode())
+
+    async def _take(self, name: str) -> Optional[bytes]:
+        if self._redis is None:
+            return memory_store.take(name, self._key_id)
+        key = _REDIS_PREFIX + name
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.get(key)
+            pipe.delete(key)
+            stored, _ = await pipe.execute()
+        return stored.encode() if stored else None
+
+    async def delete(self, reply_id: str) -> int:
+        """Removes the copy under `reply_id` and those of the turns before it. How many there were.
+        The markers stay: a request that names a deleted turn is refused, as after its time is up."""
+        name: Any = self._name(reply_id)
+        count = 0
+        while isinstance(name, str) and (stored := await self._take(name)) is not None:
+            count += 1
+            state = await _parsed(stored)
+            name = state.get("earlier") if isinstance(state, dict) else None
+        return count
 
     async def _marked(self, name: str) -> bool:
         if self._redis is None:
