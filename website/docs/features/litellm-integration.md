@@ -286,7 +286,7 @@ repository.
 | Guardrails dashboard card | yes | no | no |
 | Listed in LiteLLM's docs | yes | no | no |
 | Streaming restoration | yes | yes | yes, opt-in on both sides |
-| Tool-call arguments | redacted and restored | redacted and restored | request blocked when they hold a value to redact (see below); not restored in the reply |
+| Tool-call arguments | redacted and restored | redacted and restored in OpenAI format; the `input` of earlier Claude tool calls is not checked, see [Known limits](#known-limits) | request blocked when they hold a value to redact (see below); not restored in the reply |
 
 ## In-process guardrail
 
@@ -397,13 +397,16 @@ mapping and that the naive single-call version really does reproduce that defect
   text value of their `input` without its field name: an email address, a key in a known format
   or a `NAME=value` line is replaced, and a value that only its field name gives away, such as
   one in a field called `password`, is not. The in-process guardrail does not check the `input`
-  of earlier tool calls. For such conversations use the built-in guardrail, or point the client
-  at the Shield directly, where field names are seen.
+  of earlier tool calls, so with it an email address, a key or a password there reaches the
+  provider as written. The built-in guardrail helps for a value with a recognisable form. For a
+  value that only its field name gives away, only pointing the client at the Shield directly
+  helps, because field names are seen there.
 - **A request with more than 4096 texts, or more than 8,000,000 characters, is blocked.** The
   built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
-  one batch: every message, tool argument and tool result. System prompts and tool
-  definitions go in a second batch. The Shield answers `HTTP 413` and the guardrail blocks the
-  request with this message: `LLM Shield Proxy returned 413; blocking the request.` The
+  one batch: every message, tool argument and tool result. System prompts go in a second
+  batch, and with the built-in guardrail tool definitions too. The in-process guardrail does not
+  check tool definitions or the text of `document` blocks. The Shield answers `HTTP 413` and the
+  guardrail blocks the request with this message: `LLM Shield Proxy returned 413; blocking the request.` The
   Shield's 413 message and one WARNING line in its log name the limit, the setting that raises
   it and its current value. Raise `GUARD_MAX_TEXTS_PER_REQUEST` or `GUARD_MAX_TOTAL_TEXT_CHARS`
   on the Shield and restart it. The Guard API table in [Deployment Configuration](/docs/deployment)

@@ -184,6 +184,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`) is found as `SECRET_KEY`. Only the value is
   replaced. A password in prose ("my password is hunter2"), in Oracle's `user/password@host`
   form, or after a label that is not a password or key word (`DB_CRED=`, `login:`) is NOT found.
+  A secret that is known only by its field name (such as `password` or `api_key`) is also NOT found
+  when the JSON stands as a string inside other JSON and is written without a space after the colon,
+  as JavaScript's `JSON.stringify` writes it. With a space after the colon, and in JSON that is not
+  inside other JSON, it is found. An email address there is replaced either way.
   After a label, a value is left alone when it is a variable or a call in code
   (`password = user_password`, `connect(password=pw)`, `settings.DB_PASSWORD`, `os.getenv(`), a
   template or placeholder (`${DB_PASS}`, `{{ pw }}`, `<your-password>`, `your_token_here`,
