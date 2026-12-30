@@ -209,6 +209,20 @@ def _parse_same_shape(sent: object, redacted: str) -> object:
         return None
 
 
+def _with_sent_numbers(sent: object, redacted: object) -> object:
+    """`redacted`, of the shape of `sent`, with every number as it was sent.
+
+    A number in a tool input is mostly an id, a size or an amount, and a ten-digit id reads
+    as a phone number. A changed one would make the tool act on another record.
+    """
+    if isinstance(sent, dict) and isinstance(redacted, dict):
+        pairs: Final = zip(sent.values(), redacted.items())
+        return {key: _with_sent_numbers(value, new) for value, (key, new) in pairs}
+    if isinstance(sent, (list, tuple)) and isinstance(redacted, list):
+        return [_with_sent_numbers(value, new) for value, new in zip(sent, redacted)]
+    return sent if isinstance(sent, (int, float)) else redacted
+
+
 class _ToolInputMisfit(ValueError):
     """The redacted text of `part["input"]` cannot be put back as an object."""
 
@@ -224,11 +238,18 @@ def _write_tool_input(part: MutableRequest, sent: str, redacted: str) -> None:
     parsed: Final = _parse_same_shape(part["input"], redacted)
     if parsed is None:
         raise _ToolInputMisfit(part)
-    part["input"] = parsed
+    part["input"] = _with_sent_numbers(part["input"], parsed)
+
+
+def _write_restored_input(block: MutableRequest, sent: str, restored: str) -> None:
+    """Puts a reply's restored `input` back, unless its JSON text no longer fits."""
+    parsed: Final = _parse_same_shape(block["input"], restored) if restored != sent else None
+    if parsed is not None:
+        block["input"] = parsed
 
 
 def _walk_tool_input(tool_input: object) -> tuple[Sequence[str], Sequence[tuple]]:
-    """Every key name, and every text and number as (container, key, nearest field name, value).
+    """Every key name, and every text as (container, key, nearest field name, text).
 
     Unlike `_collect_json_leaves` it has no depth bound: what a bound skips would go out as
     written. The input was already written as JSON once, so its depth is limited.
@@ -246,7 +267,7 @@ def _walk_tool_input(tool_input: object) -> tuple[Sequence[str], Sequence[tuple]
         for key, name, value in entries:
             if isinstance(value, (dict, list)):
                 pending.append((value, name))
-            elif value is not None and not isinstance(value, bool):
+            elif isinstance(value, str):
                 leaves.append((node, key, name, value))
     return tuple(names), tuple(leaves)
 
@@ -327,6 +348,16 @@ def _collect_system(data: MutableRequest, slots: _SlotSink) -> None:
     for part in system if isinstance(system, list) else ():
         if isinstance(part, dict):
             _collect(part, "text", slots)
+
+
+def _collect_tool_descriptions(data: MutableRequest, slots: _SlotSink) -> None:
+    """A tool's `description` is free text. Its name and its parameter schema go as sent."""
+    for key in ("tools", "functions"):
+        tools = data.get(key)
+        for tool in tools if isinstance(tools, list) else ():
+            for holder in (tool, tool.get("function")) if isinstance(tool, dict) else ():
+                if isinstance(holder, dict):
+                    _collect(holder, "description", slots)
 
 
 def _collect_responses_fields(data: MutableRequest, slots: _SlotSink, privileged: _SlotSink) -> None:
@@ -959,7 +990,7 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
 
         The split exists because the response is restored against one vault only.
         Server-authored spans -- system and developer turns, Anthropic's top-level
-        `system`, the Responses API `instructions` -- go into a vault nothing is
+        `system`, the Responses API `instructions`, tool descriptions -- go into a vault nothing is
         ever restored against, so a caller who gets the model to echo one of their
         placeholders back receives the placeholder, not the value behind it.
         """
@@ -974,6 +1005,7 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
         _collect_responses_fields(data, slots, privileged)
         _collect_prompt(data, slots)
         _collect_system(data, privileged)
+        _collect_tool_descriptions(data, privileged)
         return tuple(slots), tuple(privileged)
 
     # --- hooks --------------------------------------------------------------------
@@ -1031,7 +1063,7 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
         walked: Final = tuple(_walk_tool_input(tool_input) for tool_input in inputs)
         names: Final = tuple(dict.fromkeys(name for found, _ in walked for name in found))
         leaves: Final = tuple(leaf for _, found in walked for leaf in found)
-        alone: Final = tuple(value if isinstance(value, str) else json.dumps(value) for *_, value in leaves)
+        alone: Final = tuple(value for *_, value in leaves)
         fields: Final = tuple(json.dumps({name: value}, ensure_ascii=False) for *_, name, value in leaves)
         redacted: Final = await self._redact((*names, *alone, *fields), session_id)
         if tuple(redacted[: len(names)]) != names:
@@ -1154,7 +1186,12 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
             if kind == "text" and isinstance(block.get("text"), str) and block["text"]:
                 slots.append((block["text"], lambda new, b=block: b.__setitem__("text", new)))
             elif kind in _TOOL_USE_BLOCKS and isinstance(block.get("input"), dict):
+                # Each text alone, then the whole input as JSON text, which wins if it fits:
+                # a value the request held in JSON text is stored with its JSON escapes, and
+                # only there do they come back as the characters they stand for.
                 _collect_json_leaves(block["input"], slots)
+                whole = json.dumps(block["input"], ensure_ascii=False)
+                slots.append((whole, functools.partial(_write_restored_input, block, whole)))
         if not slots:
             return response
 

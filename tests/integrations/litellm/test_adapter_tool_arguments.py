@@ -281,7 +281,9 @@ async def test_anthropic_tool_use_input_leaves_are_restored(harness):
     assert tool_input["cc"] == [PLAIN]
     assert tool_input["attempts"] == 3
     assert tool_input["dryrun"] is False
-    assert _batch(calls) == ["Sending to <EMAIL_ADDRESS>", "<EMAIL_ADDRESS>", "<EMAIL_ADDRESS>"]
+    # The leaves, then the whole input as JSON text, in the same call.
+    whole = '{"to": "<EMAIL_ADDRESS>", "cc": ["<EMAIL_ADDRESS>"], "attempts": 3, "dryrun": false}'
+    assert _batch(calls) == ["Sending to <EMAIL_ADDRESS>", "<EMAIL_ADDRESS>", "<EMAIL_ADDRESS>", whole]
 
 
 @pytest.mark.asyncio

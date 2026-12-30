@@ -227,13 +227,13 @@ async def test_the_fallback_checks_each_value_with_its_field_name_in_one_more_ca
     deep: dict = {"contact": NESTED_EMAIL}
     for _ in range(12):  # deeper than the bound of the reply walk
         deep = {"in": deep}
-    tool_input = {**TOOL_INPUT, "account": deep, "phone": 4155550132}
+    tool_input = {**TOOL_INPUT, "account": deep, "id": 5668231464}
     data = await _forwarded(guardrail, _anthropic_request(tool_input=tool_input))
 
     sent = data["messages"][1]["content"][1]["input"]
     text = json.dumps(sent, ensure_ascii=False)
-    assert [value for value in (*REAL_VALUES, "4155550132") if value in text] == []
-    assert (sent["attempts"], sent["ratio"], sent["cc"][1]) == (3, 0.5, TOOL_INPUT["cc"][1])
+    assert [value for value in REAL_VALUES if value in text] == []
+    assert (sent["attempts"], sent["id"], sent["cc"][1]) == (3, 5668231464, TOOL_INPUT["cc"][1])
     assert [path for path, _ in calls] == ["/v1/guard/redact"] * 2
 
 
@@ -262,3 +262,91 @@ async def test_the_input_is_redacted_in_the_modes_that_store_nothing(shielded, m
         assert await _reply_with(guardrail, data) == (sent if mode == "HMAC" else TOOL_INPUT)
     finally:
         zeroize_crypto_material()
+
+
+NUMBERS = {
+    "id": 5668231464,
+    "ids": [4155550132, 2125550187, 9841867543],
+    "file": {"size": 3104558821, "price": 4155.550132, "ratio": 0.4155550132},
+    "offset": -4155550132,
+    "small": 1e-07,
+    "large": 4.155550132e20,
+    "card": 4111111111111111,
+}
+
+
+async def _streamed_input(guardrail, data: dict, sent: dict, cut: int) -> dict:
+    """The tool input a client puts together from a streamed reply."""
+    text = json.dumps(sent)
+
+    async def source():
+        for piece in (text[at : at + cut] for at in range(0, len(text), cut)):
+            delta = {"type": "input_json_delta", "partial_json": piece}
+            yield _harness._sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta})
+        yield _harness._sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+
+    frames = "".join([frame async for frame in guardrail.async_post_call_streaming_iterator_hook(None, source(), data)])
+    events = [json.loads(line[5:]) for line in frames.splitlines() if line.startswith("data:")]
+    return json.loads("".join(event["delta"]["partial_json"] for event in events if "delta" in event))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True], ids=["main", "fallback"])
+async def test_numbers_go_out_and_come_back_as_sent(shielded, monkeypatch, fallback):
+    _, guardrail, calls = shielded
+    if fallback:
+        _breaks_json(monkeypatch, guardrail)
+    tool_input = {"to": EMAIL, "password": FIELD_VALUE, **NUMBERS}
+    data = await _forwarded(guardrail, _anthropic_request(tool_input=tool_input))
+
+    sent = data["messages"][1]["content"][1]["input"]
+    assert len(calls) == (2 if fallback else 1)
+    assert repr({name: sent[name] for name in NUMBERS}) == repr(NUMBERS)
+    assert [value for value in (EMAIL, FIELD_VALUE) if value in json.dumps(sent)] == []
+    for cut in (7, 1000):
+        assert await _streamed_input(guardrail, data, sent, cut) == tool_input
+    assert repr(await _reply_with(guardrail, data)) == repr(tool_input)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("character", ['"', chr(92), "\n", "\t", "/", "\u00fc"], ids=ascii)
+async def test_a_password_comes_back_with_its_characters(shielded, character):
+    _, guardrail, _ = shielded
+    tool_input = {"password": f"Row{character}boat-maple51", "note": 'say "hi"'}
+    data = await _forwarded(guardrail, _anthropic_request(tool_input=tool_input))
+
+    sent = data["messages"][1]["content"][1]["input"]
+    assert "maple51" not in json.dumps(sent)
+    assert await _reply_with(guardrail, data) == tool_input
+
+
+@pytest.mark.asyncio
+async def test_a_number_replaced_in_a_text_comes_back_in_the_tool_call(shielded):
+    """The user's text holds JSON; the model calls a tool with the stand-in it got, as a number."""
+    _, guardrail, _ = shielded
+    request = {"messages": [{"role": "user", "content": '{"customer_id": 9841867543, "phone": 4155550132}'}]}
+    data = await _forwarded(guardrail, request)
+    given = json.loads(data["messages"][0]["content"])
+    assert 4155550132 not in given.values()
+
+    reply = {"type": "message", "content": [{"type": "tool_use", "id": "toolu_1", "name": "find", "input": given}]}
+    restored = await guardrail.async_post_call_success_hook(data, None, reply)
+    assert restored["content"][0]["input"] == {"customer_id": 9841867543, "phone": 4155550132}
+
+
+@pytest.mark.asyncio
+async def test_a_tool_description_is_redacted_and_not_restorable(shielded):
+    _, guardrail, _ = shielded
+    text = f"Ask {EMAIL} first."
+    tools = [
+        {"name": "find", "description": text, "input_schema": {"type": "object"}},
+        {"type": "function", "function": {"name": "find", "description": text}},
+    ]
+    data = await _forwarded(
+        guardrail, {"messages": [{"role": "user", "content": "hi"}], "tools": tools, "functions": [{"name": "f", "description": text}]}
+    )
+
+    assert EMAIL not in json.dumps(data)
+    assert data["tools"][0]["name"] == "find"
+    reply = {"type": "message", "content": [{"type": "text", "text": data["tools"][0]["description"]}]}
+    assert EMAIL not in json.dumps(await guardrail.async_post_call_success_hook(data, None, reply))

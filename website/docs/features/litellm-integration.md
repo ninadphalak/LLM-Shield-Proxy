@@ -395,7 +395,7 @@ mapping and that the naive single-call version really does reproduce that defect
 - **A request with more than 4096 texts, or more than 8,000,000 characters, is blocked.** The
   built-in and in-process guardrails send the texts of one request to `/v1/guard/redact` in
   one batch: every message, tool argument and tool result. System prompts and tool
-  definitions go in a second batch. The Shield answers `HTTP 413` and the guardrail blocks the
+  descriptions go in a second batch. The Shield answers `HTTP 413` and the guardrail blocks the
   request with this message: `LLM Shield Proxy returned 413; blocking the request.` The
   Shield's 413 message and one WARNING line in its log name the limit, the setting that raises
   it and its current value. Raise `GUARD_MAX_TEXTS_PER_REQUEST` or `GUARD_MAX_TOTAL_TEXT_CHARS`
@@ -410,7 +410,9 @@ mapping and that the naive single-call version really does reproduce that defect
   `LLM Shield returned 413; blocking the request.`
 - **Input of an earlier tool call, Anthropic format.** A conversation sent to `/v1/messages`
   holds the model's earlier tool calls as `tool_use` blocks. The in-process guardrail checks
-  their `input` with its field names, so a value in a field called `password` is replaced too.
+  their `input` with its field names, so a text in a field called `password` is replaced too.
+  Numbers in the input go to the provider as they were sent, so an id or a size stays the same.
+  This also holds for a card or phone number written as a JSON number.
   If the redacted input cannot be read back as JSON of the same shape, it checks each value of
   that input on its own, in a second call. If that cannot be put back either, it blocks the request with
   `LLM Shield Proxy could not redact the input of an earlier tool call; blocking the request.`
@@ -418,6 +420,14 @@ mapping and that the naive single-call version really does reproduce that defect
   known format or a `NAME=value` line is replaced, and a value that only its field name gives
   away, such as one in a field called `password`, is not. For such conversations use the
   [in-process guardrail](#in-process-guardrail) or point the client at the Shield directly.
+- **What the in-process guardrail does not replace.** These go to the provider as written:
+  - in the input of an earlier tool call, a value in a list under a field called `password`
+    (`{"password": ["..."]}`) that only the field name gives away
+  - in the same place, a `Basic` value in a field called `Authorization`, and a `Bearer` token there
+    unless it is long (about 40 random characters) or in a known key format. In a command line,
+    such as `curl -H 'Authorization: Basic ...'`, both are replaced
+  - the text of a `document` block
+  - a tool's parameter schema. The tool's own description is checked
 - **Do not set `scan_raw_request` or `run_in_parallel` on the `llm_shield_proxy` guardrail.**
   With `scan_raw_request: true`, LiteLLM throws the redaction away and sends the original
   request to the provider. It logs only a WARNING line. With `run_in_parallel: true`, the
