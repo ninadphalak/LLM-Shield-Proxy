@@ -272,11 +272,16 @@ def test_a_line_break_in_json_inside_json_is_replaced_with_the_value_as_before(g
     """Only the outer JSON is read: there the "n" follows an escaped backslash."""
     text = json.dumps({"inner": json.dumps({"n": "one\n" + EMAIL})})
 
-    [redacted], _ = _both(guard, text)
+    [redacted], [restored] = _both(guard, text)
 
+    # The made-up address is random and may start with "n" too, so the first letter after the backslash says nothing.
+    inner = json.loads(redacted)["inner"]
+    head, tail = '{"n": "one' + BS, '"}'
+    assert inner.startswith(head) and inner.endswith(tail)
+    stand_in = inner[len(head) : -len(tail)]
     assert EMAIL not in redacted
-    assert json.loads(redacted)["inner"].startswith('{"n": "one' + BS)
-    assert not json.loads(redacted)["inner"].startswith('{"n": "one' + BS + "n")
+    assert guard("rehydrate", {"texts": [stand_in]})["texts"] == ["n" + EMAIL]
+    assert restored == text
 
 
 def _provider_headers() -> dict:
