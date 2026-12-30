@@ -6,7 +6,7 @@ route traffic through the passthrough proxy mounted at ``/{path:path}``. Those
 gateways call out twice per request: once before dispatch to redact, once on the
 way back to rehydrate.
 
-Three endpoints:
+Four endpoints:
 
 ``POST /v1/guard/redact``
     Batch of texts in, redacted texts out. Registers tokens in the session vault.
@@ -21,6 +21,10 @@ Three endpoints:
     :class:`~llm_shield_proxy.streaming.streaming.SSERehydrationBuffer`: a
     placeholder straddling a chunk boundary is held back rather than emitted in
     fragments.
+
+``POST /v1/guard/delete``
+    Deletes the stored values of one session of the caller, or of the turns of one
+    Responses API conversation, before their time is up.
 
 Security posture. ``/v1/guard/rehydrate`` converts placeholders back into
 plaintext PII, which makes it an exfiltration oracle if exposed weakly. It is
@@ -41,13 +45,13 @@ import functools
 import logging
 import time
 import weakref
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.convertors import Convertor, register_url_convertor
 
-from llm_shield_proxy.api import session_vaults
+from llm_shield_proxy.api import previous_turns, session_vaults
 from llm_shield_proxy.api.cors import allowed_origins, preflight_response, route_path
 from llm_shield_proxy.api.upstream_credential import KEY_HEADERS, VIRTUAL_KEY_HEADER
 from llm_shield_proxy.core import jsonio
@@ -247,6 +251,24 @@ def _note_restore_without_vault(route: str) -> None:
     )
 
 
+def _sent_key(request: Request) -> Tuple[str, str]:
+    """The key the caller sent ("" for none) and the header it came in."""
+    headers = request.headers
+    client_auth = headers.get(VIRTUAL_KEY_HEADER, "").strip()
+    key_header = VIRTUAL_KEY_HEADER
+    if not client_auth:
+        client_auth = headers.get("authorization", "").strip()
+        key_header = KEY_HEADERS[0]
+        if client_auth.lower().startswith("bearer "):
+            client_auth = client_auth[7:].strip()
+    for name in KEY_HEADERS[1:]:
+        if client_auth:
+            break
+        client_auth = headers.get(name, "").strip()
+        key_header = name
+    return client_auth, key_header
+
+
 async def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Optional[str], Optional[JSONResponse]]:
     """Resolves the caller to a virtual key id, fail-closed.
 
@@ -263,20 +285,7 @@ async def _authenticate(request: Request, route: str) -> Tuple[Optional[str], Op
         presented (None under OVERRIDE_CLIENT_AUTH); it is only used for the policy
         lookup and never logged.
     """
-    headers = request.headers
-    client_auth = headers.get(VIRTUAL_KEY_HEADER, "").strip()
-    key_header = VIRTUAL_KEY_HEADER
-    if not client_auth:
-        client_auth = headers.get("authorization", "").strip()
-        key_header = KEY_HEADERS[0]
-        if client_auth.lower().startswith("bearer "):
-            client_auth = client_auth[7:].strip()
-    for name in KEY_HEADERS[1:]:
-        if client_auth:
-            break
-        client_auth = headers.get(name, "").strip()
-        key_header = name
-
+    client_auth, key_header = _sent_key(request)
     valid_keys = settings.valid_virtual_keys_set
 
     matched = match_configured_key(client_auth, valid_keys) if valid_keys else None
@@ -556,9 +565,8 @@ async def _audit_redaction(
     """Writes the PII_REDACTION_EVENT of a completed redact, which also counts
     llm_shield_pii_redacted_total. Counts by entity type only, never a value.
 
-    Returns the 500 to send when a durable audit mode could not write the record: the
-    redacted text is then not handed back, as a provider request fails on an unwritten
-    record.
+    Returns the 500 to send when it could not be written: the redacted text is then not
+    handed back, as a provider request fails on an unwritten record.
     """
     from llm_shield_proxy.observability.audit import AuditLogger
 
@@ -572,6 +580,13 @@ async def _audit_redaction(
         getattr(request.state, "request_id", None),
         applied_role_name=getattr(request.state, "applied_role_name", "global_env"),
     )
+    return await _audit_error(write, "guard.redact", "Audit record could not be written")
+
+
+async def _audit_error(write: Callable[[], None], what: str, message: str) -> Optional[Response]:
+    """Writes one audit record. The 500 to send when a durable audit mode could not write it."""
+    from llm_shield_proxy.observability.audit import AuditLogger
+
     try:
         if AuditLogger._durability == "best_effort":
             # Never blocks: the record is queued, or dropped and counted when the queue is full.
@@ -581,8 +596,8 @@ async def _audit_redaction(
             await asyncio.to_thread(write)
     except Exception as exc:
         # Type name only: a sink error can quote the record or the path it writes to.
-        logger.error("guard.redact: audit record not written (%s)", type(exc).__name__)
-        return _error(500, "Audit record could not be written", "audit_error")
+        logger.error("%s: audit record not written (%s)", what, type(exc).__name__)
+        return _error(500, message, "audit_error")
     return None
 
 
@@ -753,16 +768,81 @@ async def guard_rehydrate_stream(
     return JSONResponse(content={"text": emitted, "carry": kept})
 
 
+@guard_router.post("/v1/guard/delete")
+async def guard_delete(request: Request, x_session_id: Optional[str] = Header(None, alias="X-Session-ID")) -> Response:
+    """Deletes what the proxy stores to restore values: of the session in ``X-Session-ID``, and of the
+    Responses API turn in ``response_id`` with the turns before it. Only what the caller's own key
+    stored. Asking again, or for an id that nothing is stored under, is answered with false and 0.
+    """
+    route = "/v1/guard/delete"
+    virtual_key_id, auth_error = await _authorize(request, route)
+    if auth_error is not None:
+        return auth_error
+    assert virtual_key_id is not None
+
+    payload, parse_error = await _read_json(request, route)
+    if parse_error is not None:
+        return parse_error
+    assert payload is not None
+    response_id = payload.get("response_id")
+    if response_id is not None and (not isinstance(response_id, str) or not response_id):
+        return _error(400, "'response_id' must be the id of a reply", "invalid_request_error")
+    if not x_session_id and response_id is None:
+        return _error(400, "Send X-Session-ID, or 'response_id' in the body, or both", "invalid_request_error")
+
+    # With OVERRIDE_CLIENT_AUTH the provider routes store under the key a caller sent, if it sent one.
+    owners = [virtual_key_id]
+    sent_key, key_header = _sent_key(request)
+    if virtual_key_id == "anonymous" and sent_key and key_header != VIRTUAL_KEY_HEADER:
+        from llm_shield_proxy.api.main import get_virtual_key_id
+
+        owners.append(get_virtual_key_id(sent_key))
+    role = getattr(request.state, "applied_role_name", "global_env")
+    session_deleted, turns_deleted = False, 0
+    try:
+        for owner in owners:
+            if x_session_id:
+                session_deleted |= await vault_store.clear_session_async(x_session_id, owner)
+            if response_id is not None:
+                turns_deleted += await previous_turns.Turn(vault_store, owner, role, Vault()).delete(response_id)
+    except (previous_turns.StorePaused, *session_vaults.store_errors()) as store_error:
+        # Type name only in the log. Part may be deleted: the caller asks again.
+        logger.error("guard.delete: session store failed (%s)", type(store_error).__name__)
+        return _error(503, DELETE_STORE_UNAVAILABLE_MESSAGE, "session_store_unavailable")
+
+    from llm_shield_proxy.observability.audit import AuditLogger
+
+    write = functools.partial(
+        AuditLogger.log_values_deleted,
+        x_session_id,
+        session_deleted,
+        turns_deleted,
+        "v1/guard/delete",
+        virtual_key_id,
+        getattr(request.state, "request_id", None),
+        applied_role_name=role,
+    )
+    audit_error = await _audit_error(
+        write, "guard.delete", "The values were deleted, but the audit record of it could not be written"
+    )
+    if audit_error is not None:
+        return audit_error
+    return JSONResponse(content={"session_deleted": session_deleted, "turns_deleted": turns_deleted})
+
+
 # The real guard routes. Any other path under /v1/guard/, or one that ends in a guard
 # route behind a prefix (a gateway whose base URL wrongly ends in /v1 calls
 # /v1/v1/guard/redact), with a doubled slash or in another letter case, is answered
 # here and never reaches the provider catch-all, which would forward the guard body
 # upstream or fail with a confusing 500.
-_GUARD_ROUTES = frozenset({"/v1/guard/redact", "/v1/guard/rehydrate", "/v1/guard/rehydrate/stream"})
+_GUARD_ROUTES = frozenset(
+    {"/v1/guard/redact", "/v1/guard/rehydrate", "/v1/guard/rehydrate/stream", "/v1/guard/delete"}
+)
 _ALL_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
+DELETE_STORE_UNAVAILABLE_MESSAGE = "The session store is unavailable, so not everything was deleted. Send the request again."
 WRONG_GUARD_PATH_MESSAGE = (
-    "No guard route at this path. The guard API is at /v1/guard/redact, /v1/guard/rehydrate "
-    "and /v1/guard/rehydrate/stream. Set the gateway's base URL (api_base) to the proxy's "
+    "No guard route at this path. The guard API is at /v1/guard/redact, /v1/guard/rehydrate, "
+    "/v1/guard/rehydrate/stream and /v1/guard/delete. Set the gateway's base URL (api_base) to the proxy's "
     "root URL, without /v1."
 )
 

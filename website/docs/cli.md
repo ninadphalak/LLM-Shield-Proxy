@@ -115,6 +115,27 @@ A role with `DOCUMENT_SCAN` on needs the PDF reader. If it is not installed wher
 a line says so, and the exit status stays 0. The other start-up checks, such as provider URLs and
 certificates, are not part of this command.
 
+## delete-values
+
+```bash
+export LLM_SHIELD_PROXY_API_KEY=sk-my-client-key
+llm-shield-proxy delete-values --session-id chat-42
+llm-shield-proxy delete-values --response-id resp_abc123
+```
+
+From 1.18.0. Asks a running proxy to delete the real values that it stores to restore replies, before their
+time is up. `--session-id` is the `X-Session-ID` that the application sent. `--response-id` is the id
+of the last reply of an OpenAI Responses conversation without a session id: the values of the turns
+before it go too. You can give both. [What is deleted and what is
+not](features/data-protection-pii-redaction/stateless-redis-ttl-vault.md#delete-stored-values-early)
+has the detail.
+
+- The proxy deletes only what the same client key stored. The command reads the key from
+  `LLM_SHIELD_PROXY_API_KEY`, or from the variable that you name with `--key-env`.
+- `--url` is the proxy's address, `http://127.0.0.1:8000` by default. `--json` prints the answer as JSON.
+- Exit status 0: deleted. 1: nothing was stored under an id you gave. 2: the proxy refused or did
+  not answer.
+
 ## Other subcommands
 
 | Subcommand | What it does | More |

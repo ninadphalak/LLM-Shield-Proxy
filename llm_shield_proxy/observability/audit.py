@@ -532,6 +532,34 @@ class AuditLogger:
             audit_logger.debug("Metrics recording exception: %s", type(exc).__name__)
 
     @staticmethod
+    def log_values_deleted(
+        session_id: Optional[str],
+        session_deleted: bool,
+        turns_deleted: int,
+        path: str,
+        virtual_key_id: str,
+        request_id: Optional[str] = None,
+        applied_role_name: str = "global_env",
+    ) -> None:
+        """Emits a structured JSON audit event: a caller had the stored values of a session, or of the
+        turns of a conversation, deleted. Neither the values nor the ids are in it."""
+        log_entry: Dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "STORED_VALUES_DELETED",
+            "service": "LLM-Shield",
+            "instance_id": AuditLogger._instance_id,
+            "process_id": os.getpid(),
+            "request_id": request_id or "n/a",
+            "virtual_key_id": virtual_key_id,
+            "session_id": _session_field(session_id),
+            "path": path,
+            "applied_role_name": applied_role_name,
+            "session_deleted": session_deleted,
+            "turns_deleted": turns_deleted,
+        }
+        AuditLogger._enqueue_log("INFO", log_entry)
+
+    @staticmethod
     def log_proxy_event(
         session_id: Optional[str],
         path: str,

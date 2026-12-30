@@ -143,8 +143,9 @@ To turn both off for all requests, set
 
 ### How is data deleted, for example at the end of a contract?
 
-This is your job. Stored values expire after the times above. There is no request that deletes one
-session early. To remove everything, delete the proxy's data in Redis, its logs and audit files,
+This is your job. Stored values expire after the times above. From 1.18.0 the
+[`delete-values` command](/docs/cli#delete-values) deletes those of one session or conversation
+early, and leaves an audit record. To remove everything, delete the proxy's data in Redis, its logs and audit files,
 and your Redis snapshots and backups.
 
 ### Is data encrypted at rest?
