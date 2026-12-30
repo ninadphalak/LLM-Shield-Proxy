@@ -155,6 +155,12 @@ reports may add narrower constraints; none should imply a broader assurance than
 
   `REDACT_LOOKALIKES=true` replaces what 1.12.0 replaced. For a card with its groups joined
   in one of these other ways, that can be a part of the card or nothing.
+- A French social security number (`FR_NIR`, from 1.18.0) is found with no label only when it has its key
+  and the key is right. NOT found: one with no key or with a mistyped digit that no label right before it,
+  heading, JSON field name or question names, one written as a JSON number, and one in a single run of
+  digits whose first digit is not 1 or 2 or whose month is over 12 when no label is near it. The formula of
+  the key is the one in wide use; we found no official text that states it. A number of 15 digits that
+  starts with 34 or 37 and passes the card check is read as a card.
 - Since 1.13.0 `SYNTAX_HASHES` defaults to `keep`: a hash written in its own syntax
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written
