@@ -312,14 +312,6 @@ def _collect_content(container: MutableRequest, slots: _SlotSink) -> None:
             # Image and audio parts have no text and fall through untouched.
             _collect(part, "text", slots)
             _collect_tool_input(part, slots)
-            source = part.get("source")
-            if part.get("type") == "document" and isinstance(source, dict):
-                _collect(part, "title", slots)
-                _collect(part, "context", slots)
-                if source.get("type") == "text":
-                    _collect(source, "data", slots)
-                elif source.get("type") == "content":
-                    pending.append((source, depth + 1))
             if "content" in part:
                 pending.append((part, depth + 1))
 
