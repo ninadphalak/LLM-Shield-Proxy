@@ -313,6 +313,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   PO box. Other countries' orders, a street with no house number, a misspelt street type, and a
   city, state or ZIP code on its own are NOT found. A title-case phrase with an address's shape
   (`Page 3 Section Lane`, `the 4 Main St matches`) is replaced.
+- A VAT number (type `VAT_NUMBER`, from 1.18.0) is found for Germany, France, Italy, Spain, the
+  Netherlands and Poland only. NOT found: a number with no country code that no label, heading, JSON field
+  name or question names (`Acme, 01234567890`), a German, French, Italian or Polish number with a mistyped
+  digit that nothing names, a number in small letters that nothing names, and a number written as a JSON
+  number. When the label is not right before the number (`the VAT number of Acme is 01234567890`), the check
+  digit has to be right here too. France and Spain do not publish the check rule of their VAT numbers, so of
+  a French number only the SIREN is checked and of a Spanish company's number only the shape. A part number
+  that is written like one (`DE` and nine digits) is replaced in about one case in ten, where the check digit
+  is right by chance. In synthetic mode the provider sees the country and gets a number with a wrong check
+  digit.
 - The Tier 1 formats added in 1.9.0 are found in text values. JSON object keys, request
   headers, session ids, MCP tool names and JSON paths are read with the 1.8.0 formats. The
   identifiers, type tags, model names, signatures and media fields of a request body are read

@@ -1175,6 +1175,15 @@ class Settings(BaseSettings):
             "alone. False sends dates of birth unchanged, as earlier versions did."
         ),
     )
+    DETECT_VAT_NUMBERS: bool = Field(
+        default=True,
+        description=(
+            "Replace as VAT_NUMBER a VAT number of Germany, France, Italy, Spain, the Netherlands or "
+            "Poland, in text values and replies: written with its country code (DE111111125), or right "
+            "after a label that says what it is (USt-IdNr., N\u00b0 TVA, P. IVA, NIF-IVA, btw-id, VAT "
+            "number). The label stays. False sends VAT numbers unchanged, as earlier versions did."
+        ),
+    )
     DETECT_POSTAL_ADDRESSES: bool = Field(
         default=True,
         description=(

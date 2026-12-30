@@ -56,7 +56,21 @@ from llm_shield_proxy.engines.json_text import (
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
 from llm_shield_proxy.engines.reply_urls import note_own_urls
-from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault
+from llm_shield_proxy.engines.vat_numbers import (
+    VAT_AFTER_LABEL,
+    VAT_ANY,
+    VAT_COUNTRIES,
+    VAT_GATE,
+    VAT_LABEL,
+    VAT_LABEL_PARTS,
+    VAT_NAME,
+    VAT_WITH_COUNTRY_CODE,
+    vat_after_label,
+    vat_check_ok,
+    vat_stand_in,
+    vat_with_country_code,
+)
+from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault, made_up_by
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
 
@@ -636,6 +650,60 @@ class _Checked(_Gated):
     def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
         found = self.search(text)
         return found if found is not None and found.span() == (0, len(text)) else None
+
+
+class _WholeNumber(_Checked):
+    """A _Checked pattern of a number whose length is fixed: a match is the whole number, so its span
+    never grows over the digits after it ("DE111111125 500 EUR", see _resolve_overlaps). `stand_in` makes
+    the synthetic stand-in of a value of its type from the value and a seed."""
+
+    __slots__ = ("stand_in",)
+
+    def __init__(
+        self,
+        regex: re.Pattern[str],
+        needs: Tuple[str, ...],
+        check: Callable[[str], Optional[Tuple[int, int]]],
+        gate: re.Pattern[str],
+        stand_in: Callable[[str, int], str],
+    ) -> None:
+        super().__init__(regex, needs, check, gate)
+        self.stand_in = stand_in
+
+
+class _LabeledNumber(_WholeNumber):
+    """A _WholeNumber after its label, in any letter case, or named by the heading of its column, by the name
+    of its JSON field or by the question it answers (_named_elsewhere).
+
+    `parts`: what a label holds, in lower case, one of them at least. `label`: the start of a label, in lower
+    case too: searching the text in lower case is some four times faster than ignoring the case. `name`: a
+    whole label. `number`: the number in a cell, a field or an answer. `valid`: whether the check digit of
+    such a number is right. `setting`: what turns the type off.
+    """
+
+    __slots__ = ("label", "name", "number", "valid", "setting")
+
+    def __init__(
+        self,
+        regex: re.Pattern[str],
+        check: Callable[[str], Optional[Tuple[int, int]]],
+        stand_in: Callable[[str, int], str],
+        *,
+        parts: Tuple[str, ...],
+        label: str,
+        name: re.Pattern[str],
+        number: re.Pattern[str],
+        valid: Callable[[str], bool],
+        setting: str,
+    ) -> None:
+        # A digit has to come soon after the label: prose that only names the tax is not scanned.
+        super().__init__(regex, parts, check, re.compile(label + "[^0-9]{0,48}[0-9]"), stand_in)
+        self.label, self.name, self.number = re.compile(label), name, number
+        self.valid, self.setting = valid, setting
+
+    def _possible(self, text: str) -> bool:
+        lowered = text.lower()
+        return any(part in lowered for part in self.needs) and self.gate.search(lowered) is not None
 
 
 def _patterns_that_can_match(patterns: List[Tuple[str, Any]], text: str) -> List[Tuple[str, Any]]:
@@ -1730,6 +1798,19 @@ _FIELD_LABEL: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("la
 # names_a_number of the JSON field whose string value the engine is scanning: whether its name says
 # what a bare number is ("phone", "contactMobile", "national_id", "tax"; see _lookalike).
 _FIELD_NAMES_A_NUMBER: contextvars.ContextVar[str] = contextvars.ContextVar("number_field", default="")
+# The _LabeledNumber patterns that the name of that field names ("partita_iva").
+_FIELD_NAMES_TYPES: contextvars.ContextVar[Tuple[Any, ...]] = contextvars.ContextVar("number_field_types", default=())
+_CAMEL_CASE = re.compile("(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _numbers_named(words: str) -> Tuple["_LabeledNumber", ...]:
+    """The _LabeledNumber patterns that `words` name, the name of a JSON field or a question."""
+    lowered = _CAMEL_CASE.sub("_", words).lower()
+    return tuple(
+        number
+        for number in _LABELED_NUMBERS
+        if any(part in lowered for part in number.needs) and number.name.search(lowered) is not None
+    )
 
 
 @contextmanager
@@ -1741,9 +1822,11 @@ def field_label(label: Any) -> Iterator[None]:
         named = names_a_number(label)
         if named:
             number = _FIELD_NAMES_A_NUMBER.set(named)
+            types = _FIELD_NAMES_TYPES.set(_numbers_named(label))
             try:
                 yield
             finally:
+                _FIELD_NAMES_TYPES.reset(types)
                 _FIELD_NAMES_A_NUMBER.reset(number)
         else:
             yield
@@ -2065,6 +2148,12 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     # The password of a URL. Its own type, not SECRET_KEY: REDACTION_ALLOW_VALUES may keep a
     # listed password, but never a key.
     ("PASSWORD", _PasswordFinder(_URL_WITH_USER, ("://", ":\\/\\/"), _url_passwords)),
+    # VAT numbers of six countries, with the country code and after a label (DETECT_VAT_NUMBERS).
+    ("VAT_NUMBER", _WholeNumber(VAT_WITH_COUNTRY_CODE, VAT_COUNTRIES, vat_with_country_code, VAT_GATE, vat_stand_in)),
+    ("VAT_NUMBER", _LabeledNumber(
+        VAT_AFTER_LABEL, vat_after_label, vat_stand_in,
+        parts=VAT_LABEL_PARTS, label=VAT_LABEL, name=VAT_NAME, number=VAT_ANY, valid=vat_check_ok, setting="DETECT_VAT_NUMBERS",
+    )),
     # Provider keys with a prefix of their own. The entropy check reads them only when their
     # characters are random enough, and never in a profile that turns the entropy tier off: a
     # GitLab token is 26 characters, a Hugging Face token holds letters only. A Stripe
@@ -2095,6 +2184,15 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ("POSTAL_ADDRESS", _Checked(_ADDRESS_PATTERN, ("",), lambda value: _address_value(value, _ADDRESS_PATTERN), _ADDRESS_GATE)),
     ("POSTAL_ADDRESS", _Checked(_PO_BOX_PATTERN, ("",), lambda value: _address_value(value, _PO_BOX_PATTERN), _PO_BOX_GATE)),
 ]
+
+# The types of the _WholeNumber patterns, each with the maker of its stand-ins. A label can give one away, so
+# a value of theirs is also replaced where it stands without the label: in the same text (_REPEATED_TYPES)
+# and in others (known_values).
+_MADE_UP_NUMBERS = {name: pattern.stand_in for name, pattern in _TIER1_ADDED_FORMATS if isinstance(pattern, _WholeNumber)}
+_WHOLE_NUMBER_TYPES = frozenset(_MADE_UP_NUMBERS)
+_LABELED_NUMBERS = tuple(pattern for _name, pattern in _TIER1_ADDED_FORMATS if isinstance(pattern, _LabeledNumber))
+made_up_by(_MADE_UP_NUMBERS)
+
 
 def _wide_dash_forms(patterns: List[Tuple[str, Any]]) -> List[Tuple[str, Any]]:
     """A form of each 1.8.0 SSN, PHONE and card pattern that also reads the dash characters
@@ -2316,7 +2414,7 @@ _LOW_CONFIDENCE_KEY_ENTITIES: frozenset[str] = frozenset(
         "DATE_OF_BIRTH", "POSTAL_ADDRESS",
         "BASE64_OBFUSCATED_PII", "PERCENT_OBFUSCATED_PII", "ENTITY_OBFUSCATED_PII",
     }
-)
+) | _WHOLE_NUMBER_TYPES
 
 
 def _high_confidence(spans: List[Tuple[int, int, str, str]]) -> List[Tuple[int, int, str, str]]:
@@ -2664,10 +2762,16 @@ def _near(text: str, start: int, end: int, words: "re.Pattern[str]") -> bool:
 
 def names_a_number(label: Any) -> str:
     """"any" when `label`, the name of a JSON field, names a phone, identity or card number, "nine"
-    when it names one only for nine digits ("tax"), else ""."""
-    if not isinstance(label, str) or len(label) > _LABEL_MAX_CHARS or _WORD_PART.search(label.lower()) is None:
+    when it names one only for nine digits ("tax"), "own" when it names only a number that has a type
+    of its own ("partita_iva", see _numbers_named), else ""."""
+    if not isinstance(label, str) or len(label) > _LABEL_MAX_CHARS:
         return ""
-    return "any" if _says_a_number(label, False) else "nine" if _says_a_number(label, True) else ""
+    if _WORD_PART.search(label.lower()) is not None:
+        if _says_a_number(label, False):
+            return "any"
+        if _says_a_number(label, True):
+            return "nine"
+    return "own" if _numbers_named(label) else ""
 
 
 def _says_a_number(words: str, nine: bool) -> bool:
@@ -2703,13 +2807,13 @@ def _cells(line: str, joint: str) -> List[Tuple[int, int]]:
     return cells
 
 
-def _number_columns(line: str, cells: List[Tuple[int, int]], nine: bool) -> Set[int]:
-    """Which `cells` of `line` are the heading of a column of phone, identity, account or card numbers."""
+def _number_columns(line: str, cells: List[Tuple[int, int]], named: Callable[[str], bool]) -> Set[int]:
+    """Which `cells` of `line` are the heading of a column of the numbers that `named` tells by their words."""
     return {
         at
         for at, (first, last) in enumerate(cells)
         if last - first <= _MAX_HEADING_CHARS
-        and _says_a_number(line[first:last], nine)
+        and named(line[first:last])
         and _HOLDS_A_VALUE.search(line[first:last]) is None
     }
 
@@ -2721,9 +2825,9 @@ def _is_labels(line: str, cells: List[Tuple[int, int]]) -> bool:
     return all(names[1:-1]) and all(any(map(str.isalpha, name)) or not any(map(str.isdigit, name)) for name in names)
 
 
-def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int, int]]:
-    """The parts of `text` under a heading that names a phone, identity, account or card number, in
-    text order. `places`: where a word of one can be. `nine`: for a number of nine digits.
+def _labeled_columns(text: str, places: List[int], named: Callable[[str], bool]) -> List[Tuple[int, int]]:
+    """The parts of `text` under a heading that names a number (a phone, identity, account or card number,
+    a VAT number), in text order. `places`: where a word of one can be. `named`: whether some words name one.
 
     A heading is a cell of a CSV, tab-separated or Markdown row, over the same cell of the rows
     after it, or a short line of its own over the number that starts the next line (with a colon at its
@@ -2746,7 +2850,7 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
         line = text[line_start:line_end]
         joint = next((mark for mark in "\t|" if mark in line), "") or max(",;", key=line.count)
         heading = _cells(line, joint)
-        columns = _number_columns(line, heading, nine)
+        columns = _number_columns(line, heading, named)
         blank_line = False
         number_line = _NAMED_NUMBER_LINE if line.rstrip().endswith(":") else _NUMBER_LINE
         while columns and done < len(text):
@@ -2769,7 +2873,7 @@ def _labeled_columns(text: str, places: List[int], nine: bool) -> List[Tuple[int
                     break
                 at_place = bisect.bisect_left(places, done)
                 if at_place < len(places) and places[at_place] < row_end and _is_labels(row, cells):
-                    columns |= _number_columns(row, cells, nine)
+                    columns |= _number_columns(row, cells, named)
                 found += [(done + cells[at][0], done + cells[at][1]) for at in sorted(columns)]
             done = row_end + 1
     return found
@@ -2825,14 +2929,16 @@ def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
     """Read the (question, answer) `turns` of a request together: a number that is most of a short
     answer is judged by the words of the question too."""
     found: Dict[str, frozenset[Any]] = {}
+    sets: Set[Any]
     for question, answer in turns:
         if sum(len(text.strip()) for text in answer) > _MAX_ANSWER_CHARS or not any(map(_SEVEN_DIGITS.search, answer)):
             continue
         question = normalize_and_desmuggle(question[-_MAX_QUESTION_CHARS:])
-        if _WORD_PART.search(question.lower()) is None:
+        if _WORD_PART.search(question.lower()) is None and not _numbers_named(question):
             continue
         question = _asking(question)
         sets = {words for words in (_PHONE_WORDS, _NUMBER_WORDS, _IDENTITY_WORDS, _CARD_WORDS) if words.search(question)}
+        sets.update(_numbers_named(question))
         for text in map(normalize_and_desmuggle, answer if sets else ()):
             found[text] = found.get(text, frozenset()) | sets
     if not found:
@@ -2883,7 +2989,9 @@ class _WordsAbout:
             return True
         columns = self.columns.get(nine)
         if columns is None:
-            columns = self.columns[nine] = _labeled_columns(self.text, self._places(), nine)
+            columns = self.columns[nine] = _labeled_columns(
+                self.text, self._places(), lambda words: _says_a_number(words, nine)
+            )
         if not columns:
             return False
         at = bisect.bisect_right(columns, (start, len(self.text))) - 1
@@ -3164,9 +3272,44 @@ def _labeled_national_phones(text: str) -> List[_Span]:
     ]
 
 
+def _named_elsewhere(text: str, patterns: List[Tuple[str, Any]]) -> List[_Span]:
+    """The numbers of a _LabeledNumber pattern that a label names from a distance: the heading of their
+    column, the name of their JSON field or the question they answer. What names them is enough, as a label
+    right before them is, so their check digit is not asked for. A label a few words away on the same line
+    names a number only when the check digit is right: other numbers stand there too."""
+    found: List[_Span] = []
+    beside = _FIELD_NAMES_TYPES.get() if len(text) <= _MAX_ANSWER_CHARS else ()
+    asked = _ANSWERS.get().get(text, frozenset())
+    lowered = text.lower()
+    for entity_type, pattern in patterns:
+        if not isinstance(pattern, _LabeledNumber) or not getattr(settings, pattern.setting):
+            continue
+        if pattern in beside or pattern in asked:
+            found += [(*match.span(), entity_type, match.group()) for match in pattern.number.finditer(text)]
+            continue
+        if len(lowered) != len(text) or not any(part in lowered for part in pattern.needs):
+            continue  # a letter that is two in lower case: only a label right before a number is read
+        places = [match.start() for match in pattern.label.finditer(lowered)]
+        if not places:
+            continue
+        name = pattern.name
+        columns = _labeled_columns(text, places, lambda words, name=name: name.search(words.lower()) is not None)
+        for match in pattern.number.finditer(text):
+            start, end = match.span()
+            at = bisect.bisect_right(columns, (start, len(text))) - 1
+            named = at >= 0 and start < columns[at][1]
+            if not named and pattern.valid(match.group()):
+                at = bisect.bisect_left(places, start - _CONTEXT_BEFORE)
+                named = at < len(places) and places[at] < end + _CONTEXT_AFTER and _near(lowered, start, end, name)
+            if named:
+                found.append((start, end, entity_type, match.group()))
+    return found
+
+
 # In the scan cache: a number or a hash that is sent as written.
 _LEFT = "LEFT_AS_WRITTEN"
 _NUMBER_TYPES = frozenset({"PHONE", "SSN", "CREDIT_CARD"})
+_DIGIT_TYPES = _NUMBER_TYPES | {"LONG_DIGIT_RUN"}
 
 
 def _digits(value: str) -> str:
@@ -3235,7 +3378,7 @@ def _left_as_written(text: str, found: List[_Span], kept: List[_Span]) -> List[_
 # Types found by what stands next to the value (a label, "born on", a street word) rather
 # than by the value's own shape. The same value written again without that context is not
 # found by the rule, so it is found as a repeat of the value (_repeats).
-_REPEATED_TYPES = frozenset({"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS"})
+_REPEATED_TYPES = frozenset({"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS"}) | _WHOLE_NUMBER_TYPES
 # Shorter values are left to their context: replacing every "abc12" in a text would change
 # words that only look like the value.
 _REPEAT_MIN_CHARS = 8
@@ -3314,6 +3457,18 @@ def _repeats(text: str, raw_spans: List[_Span], without: Collection[str] = ()) -
             yield from sorted(here, key=order) if len(here) > 1 else here
 
     return one_by_one
+
+
+def _named_by_a_label(raw_spans: List[_Span], disabled: Collection[str]) -> List[_Span]:
+    """`raw_spans`, where a number that a label names ("P. IVA 01234567897") has that type in every place of
+    the text, also where its digits alone read as a phone or a card."""
+    types = _WHOLE_NUMBER_TYPES.difference(disabled)
+    named = {span[3]: span[2] for span in raw_spans if span[2] in types and span[3].isdigit()}
+    if not named:
+        return raw_spans
+    return [
+        (*span[:2], named[span[3]], span[3]) if span[2] in _DIGIT_TYPES and span[3] in named else span for span in raw_spans
+    ]
 
 
 # Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person. The form with
@@ -3411,13 +3566,17 @@ def _resolve_overlaps(
     # character, the SSN goes first. The card pattern allows a dash or a space between
     # any two digits, so SSNs joined that way ("219-09-1000-219-09-1001", 18 digits)
     # were taken in pairs as one CREDIT_CARD. The card's digits past the SSN stay
-    # covered: they are the part past a kept span.
+    # covered: they are the part past a kept span. A number of a fixed length goes before a phone or
+    # card shape that starts with it in the same way.
     #
     # A PASSWORD span goes after a span of another type with the same start and end, so a
     # URL password that is also an address, a number or a key keeps the type it had before.
     ssn_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] == "SSN"}
+    whole_starts = set() if formats_of_1_8 else {span[0] for span in raw_spans if span[2] in _WHOLE_NUMBER_TYPES}
+
     def order(s: _Span) -> Tuple[int, bool, int, bool]:
-        return s[0], s[2] == "CREDIT_CARD" and s[0] in ssn_starts, -(s[1] - s[0]), s[2] == "PASSWORD"
+        later = (s[2] == "CREDIT_CARD" and s[0] in ssn_starts) or (s[2] in _DIGIT_TYPES and s[0] in whole_starts)
+        return s[0], later, -(s[1] - s[0]), s[2] == "PASSWORD"
 
     raw_spans.sort(key=order)
     non_overlapping: List[Tuple[int, int, str, str]] = []
@@ -3429,6 +3588,13 @@ def _resolve_overlaps(
         furthest = past[min(bisect.bisect_left(past, next_start, key=lambda one: one[1]), len(past) - 1)]
         end = min(furthest[1], next_start)
         piece = text[last_end:end]
+        if (
+            furthest[2] in _DIGIT_TYPES
+            and non_overlapping[-1][2] in _WHOLE_NUMBER_TYPES
+            and len(_digits(piece)) < 7
+            and _DIGIT_NEXT_AFTER.match(text, end) is None
+        ):
+            return  # "PL 526-000-12-46 500 EUR": a card shape over both, and 500 alone is no phone or card
         if any(character.isalnum() for character in piece):
             non_overlapping.append((last_end, end, furthest[2], piece))
 
@@ -3450,7 +3616,7 @@ def _resolve_overlaps(
     # custom IP_ADDRESS pattern that ends there still grows, as it did before.
     completed: List[Tuple[int, int, str, str]] = []
     for index, (start, end, entity_type, matched_text) in enumerate(non_overlapping):
-        if end > start and text[end - 1].isdigit() and not (
+        if end > start and text[end - 1].isdigit() and entity_type not in _WHOLE_NUMBER_TYPES and not (
             entity_type == "IP_ADDRESS"
             and ":" in matched_text
             and text[end : end + 1] == "."
@@ -4776,7 +4942,10 @@ class PIIEngine:
                 left += _left_as_written(text, found, raw_spans)
             if any(name == "PHONE" for name, _pattern in tier1_patterns):
                 raw_spans += _labeled_national_phones(text)
+            raw_spans += _named_elsewhere(text, tier1_patterns)
         disabled = choices.disabled if choices is not None else ()
+        if not formats_of_1_8:
+            raw_spans = _named_by_a_label(raw_spans, disabled)
         repeats = (lambda: iter(())) if formats_of_1_8 else _repeats(text, raw_spans, disabled)
         if choices is None:
             return _resolve_overlaps(text, raw_spans, formats_of_1_8, repeats())

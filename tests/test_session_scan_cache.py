@@ -713,6 +713,7 @@ def test_every_setting_the_detectors_read_is_in_the_fingerprint(monkeypatch):
     texts.append("host 2001:db8::1")
     texts.append("redis://:Tr0ub" "4dor&3@cache")
     texts.append("DOB: 03/12/1980 at 742 Evergreen Terrace")
+    texts.append("VAT number DE111111125")
     monkeypatch.setattr(DynamicSettingsProxy, "__getattr__", recording)
     for text in texts:
         pii_engine.detect_spans(text, pii_engine.get_profile(KEY_A))
@@ -725,6 +726,7 @@ def test_every_setting_the_detectors_read_is_in_the_fingerprint(monkeypatch):
         "DETECT_IPV6_ADDRESSES",
         "DETECT_PASSWORDS",
         "DETECT_DATES_OF_BIRTH",
+        "DETECT_VAT_NUMBERS",
         "DETECT_POSTAL_ADDRESSES",
     } <= read, "the corpus missed a branch"
     assert read - {"PAYLOAD_MAX_SCAN_CHARS"} <= set(scan_cache.DETECTOR_SETTINGS)
