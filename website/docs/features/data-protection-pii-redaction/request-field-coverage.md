@@ -319,8 +319,9 @@ only the value is replaced. This holds for the texts of the [guard API](../litel
 tag in a tool call of the model is restored, the value is a JSON string there too. When the
 text writes a value with JSON escapes (`"\u00fcber"` for `"über"`, or `\/` for `/`), the arguments of a tool
 call and a reply that is JSON get the value itself back. A value written with `\/`, `\\` or `\"` keeps that
-spelling in two cases: in the text of a file that a tool call writes, such as a line of a `.env` file, and
-when the JSON in the request stands after other text, such as a sentence. A character that a text writes as
+spelling in three cases: directly after `=` or a quote in a text that a tool call writes, such as a line of a
+`.env` file or `export NAME='...'` in a shell command; when the JSON in the request stands after other text,
+such as a sentence; and when it stands as a string inside other JSON. A character that a text writes as
 `\uXXXX` is read as that character, so the value is found and replaced whole.
 
 In a request body, a number is left as sent only at the places the request format of the route defines. The
