@@ -10,6 +10,7 @@ downloads or mentions elsewhere. If the table below is empty, nobody has added t
 <!-- adopters:start -->
 | Name | Link | How it is used | Stage |
 |---|---|---|---|
+| llm-stream-guardrails | https://github.com/roshcompanylabs/llm-stream-guardrails | chunk-invariance in the test suite (11 bodies, narrowed policy, and a naive per-chunk control test). | testing |
 <!-- adopters:end -->
 
 ## Add yourself
