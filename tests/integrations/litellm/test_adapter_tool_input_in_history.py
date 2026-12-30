@@ -233,7 +233,9 @@ async def test_the_fallback_checks_each_value_with_its_field_name_in_one_more_ca
     sent = data["messages"][1]["content"][1]["input"]
     text = json.dumps(sent, ensure_ascii=False)
     assert [value for value in REAL_VALUES if value in text] == []
-    assert (sent["attempts"], sent["id"], sent["cc"][1]) == (3, 5668231464, TOOL_INPUT["cc"][1])
+    assert (sent["attempts"], sent["cc"][1]) == (3, TOOL_INPUT["cc"][1])
+    assert isinstance(sent["id"], int)
+    assert sent["id"] != 5668231464
     assert [path for path, _ in calls] == ["/v1/guard/redact"] * 2
 
 
@@ -271,8 +273,9 @@ NUMBERS = {
     "offset": -4155550132,
     "small": 1e-07,
     "large": 4.155550132e20,
-    "card": 4111111111111111,
 }
+REPLACED = {"card": 4111111111111111, "phone": 4155550132, "customer_id": 5550132}
+UNTOUCHED = {"attempts": 3, "created": 1767052800, "at_ms": 1767052800123, "lat": 52.520008, "lon": -13.404954}
 
 
 async def _streamed_input(guardrail, data: dict, sent: dict, cut: int) -> dict:
@@ -292,20 +295,58 @@ async def _streamed_input(guardrail, data: dict, sent: dict, cut: int) -> dict:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback", [False, True], ids=["main", "fallback"])
-async def test_numbers_go_out_and_come_back_as_sent(shielded, monkeypatch, fallback):
+async def test_numbers_come_back_as_sent(shielded, monkeypatch, fallback):
     _, guardrail, calls = shielded
     if fallback:
         _breaks_json(monkeypatch, guardrail)
-    tool_input = {"to": EMAIL, "password": FIELD_VALUE, **NUMBERS}
+    tool_input = {"to": EMAIL, "password": FIELD_VALUE, **NUMBERS, **REPLACED, **UNTOUCHED}
     data = await _forwarded(guardrail, _anthropic_request(tool_input=tool_input))
 
     sent = data["messages"][1]["content"][1]["input"]
     assert len(calls) == (2 if fallback else 1)
-    assert repr({name: sent[name] for name in NUMBERS}) == repr(NUMBERS)
+    assert repr({name: sent[name] for name in UNTOUCHED}) == repr(UNTOUCHED)
+    for name, number in REPLACED.items():
+        assert isinstance(sent[name], int)
+        assert sent[name] != number
     assert [value for value in (EMAIL, FIELD_VALUE) if value in json.dumps(sent)] == []
     for cut in (7, 1000):
-        assert await _streamed_input(guardrail, data, sent, cut) == tool_input
+        assert repr(await _streamed_input(guardrail, data, sent, cut)) == repr(tool_input)
     assert repr(await _reply_with(guardrail, data)) == repr(tool_input)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True], ids=["main", "fallback"])
+async def test_a_stand_in_that_would_lose_its_last_zero_is_not_used(shielded, monkeypatch, fallback):
+    """The Shield restores by text: `772965.3810` parsed is `772965.381`, which it does not know."""
+    _, guardrail, _ = shielded
+
+    async def call_shield(_path, _session_id, payload):
+        texts = [text.replace("415555.0132", "772965.3810").replace("212555.0187", "772965.3812") for text in payload["texts"]]
+        return {"texts": [text[:-1] if fallback and '"other"' in text and '"price"' in text else text for text in texts]}
+
+    monkeypatch.setattr(guardrail, "_call_shield", call_shield)
+    data = await _forwarded(guardrail, _anthropic_request(tool_input={"price": 415555.0132, "other": [212555.0187]}))
+    assert data["messages"][1]["content"][1]["input"] == {"price": 415555.0132, "other": [772965.3812]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["STRUCTURAL_TAG", "SCRUB", "HMAC", "STATELESS_CRYPTO"])
+async def test_a_mode_that_writes_marks_never_gives_another_number_back(shielded, monkeypatch, mode):
+    """The mark is a text. Where it can be restored, the client gets the digits as a text."""
+    _, guardrail, _ = shielded
+    monkeypatch.setattr(settings, "SHIELD_DEFAULT_MASKING_MODE", mode)
+    monkeypatch.setattr(settings, "SHIELD_WATERMARK_SECRET", secrets.token_hex(32))
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", secrets.token_hex(32))
+    zeroize_crypto_material()
+    try:
+        data = await _forwarded(guardrail, _anthropic_request(tool_input={"id": 5668231464, "attempts": 3}))
+        sent = data["messages"][1]["content"][1]["input"]
+        assert isinstance(sent["id"], str)
+        assert "5668231464" not in sent["id"]
+        expected = sent["id"] if mode in ("SCRUB", "HMAC") else "5668231464"
+        assert await _reply_with(guardrail, data) == {"id": expected, "attempts": 3}
+    finally:
+        zeroize_crypto_material()
 
 
 @pytest.mark.asyncio

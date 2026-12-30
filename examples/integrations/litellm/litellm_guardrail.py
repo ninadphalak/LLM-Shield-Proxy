@@ -200,27 +200,35 @@ def _same_shape(sent: object, returned: object) -> bool:
     return isinstance(returned, str)
 
 
+class _ShortenedNumber(float):
+    """A number whose text is not kept by parsing it, such as `772965.3810`: the last zero goes."""
+
+
+def _parse_float(text: str) -> float:
+    value: Final = float(text)
+    return value if json.dumps(value) == text else _ShortenedNumber(text)
+
+
+def _restorable(sent: object, redacted: object) -> object:
+    """`redacted`, of the shape of `sent`, with each shortened number as it was sent.
+
+    The Shield restores a stand-in by its text. Without its last zero it would not be found in
+    the reply, and the client would get another number than the one it sent.
+    """
+    if isinstance(redacted, dict) and isinstance(sent, dict):
+        return {key: _restorable(value, new) for value, (key, new) in zip(sent.values(), redacted.items())}
+    if isinstance(redacted, list) and isinstance(sent, (list, tuple)):
+        return [_restorable(value, new) for value, new in zip(sent, redacted)]
+    return sent if isinstance(redacted, _ShortenedNumber) else redacted
+
+
 def _parse_same_shape(sent: object, redacted: str) -> object:
     """The redacted JSON text as an object, or None if it is no JSON of the shape of `sent`."""
     try:
-        parsed: Final = json.loads(redacted)
+        parsed: Final = json.loads(redacted, parse_float=_parse_float)
         return parsed if _same_shape(sent, parsed) else None
     except (ValueError, RecursionError):
         return None
-
-
-def _with_sent_numbers(sent: object, redacted: object) -> object:
-    """`redacted`, of the shape of `sent`, with every number as it was sent.
-
-    A number in a tool input is mostly an id, a size or an amount, and a ten-digit id reads
-    as a phone number. A changed one would make the tool act on another record.
-    """
-    if isinstance(sent, dict) and isinstance(redacted, dict):
-        pairs: Final = zip(sent.values(), redacted.items())
-        return {key: _with_sent_numbers(value, new) for value, (key, new) in pairs}
-    if isinstance(sent, (list, tuple)) and isinstance(redacted, list):
-        return [_with_sent_numbers(value, new) for value, new in zip(sent, redacted)]
-    return sent if isinstance(sent, (int, float)) else redacted
 
 
 class _ToolInputMisfit(ValueError):
@@ -238,7 +246,7 @@ def _write_tool_input(part: MutableRequest, sent: str, redacted: str) -> None:
     parsed: Final = _parse_same_shape(part["input"], redacted)
     if parsed is None:
         raise _ToolInputMisfit(part)
-    part["input"] = _with_sent_numbers(part["input"], parsed)
+    part["input"] = _restorable(part["input"], parsed)
 
 
 def _write_restored_input(block: MutableRequest, sent: str, restored: str) -> None:
@@ -249,7 +257,7 @@ def _write_restored_input(block: MutableRequest, sent: str, restored: str) -> No
 
 
 def _walk_tool_input(tool_input: object) -> tuple[Sequence[str], Sequence[tuple]]:
-    """Every key name, and every text as (container, key, nearest field name, text).
+    """Every key name, and every text and number as (container, key, nearest field name, value).
 
     Unlike `_collect_json_leaves` it has no depth bound: what a bound skips would go out as
     written. The input was already written as JSON once, so its depth is limited.
@@ -267,7 +275,7 @@ def _walk_tool_input(tool_input: object) -> tuple[Sequence[str], Sequence[tuple]
         for key, name, value in entries:
             if isinstance(value, (dict, list)):
                 pending.append((value, name))
-            elif isinstance(value, str):
+            elif value is not None and not isinstance(value, bool):
                 leaves.append((node, key, name, value))
     return tuple(names), tuple(leaves)
 
@@ -1063,7 +1071,7 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
         walked: Final = tuple(_walk_tool_input(tool_input) for tool_input in inputs)
         names: Final = tuple(dict.fromkeys(name for found, _ in walked for name in found))
         leaves: Final = tuple(leaf for _, found in walked for leaf in found)
-        alone: Final = tuple(value for *_, value in leaves)
+        alone: Final = tuple(value if isinstance(value, str) else json.dumps(value) for *_, value in leaves)
         fields: Final = tuple(json.dumps({name: value}, ensure_ascii=False) for *_, name, value in leaves)
         redacted: Final = await self._redact((*names, *alone, *fields), session_id)
         if tuple(redacted[: len(names)]) != names:
@@ -1074,7 +1082,7 @@ class LLMShieldProxyGuardrail(CustomGuardrail):
             if by_field[index] != fields[index]:
                 parsed = _parse_same_shape({name: value}, by_field[index])
                 if isinstance(parsed, dict):
-                    node[key] = next(iter(parsed.values()))
+                    node[key] = _restorable(value, next(iter(parsed.values())))
                     continue
                 if by_value[index] == alone[index]:
                     raise self._unreadable_tool_input()

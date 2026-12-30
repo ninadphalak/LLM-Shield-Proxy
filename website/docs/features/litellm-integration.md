@@ -411,8 +411,11 @@ mapping and that the naive single-call version really does reproduce that defect
 - **Input of an earlier tool call, Anthropic format.** A conversation sent to `/v1/messages`
   holds the model's earlier tool calls as `tool_use` blocks. The in-process guardrail checks
   their `input` with its field names, so a text in a field called `password` is replaced too.
-  Numbers in the input go to the provider as they were sent, so an id or a size stays the same.
-  This also holds for a card or phone number written as a JSON number.
+  Numbers are checked like text, and a ten-digit id can be taken for a phone number. In the default
+  masking mode a replaced number goes out as another number and comes back as the number the
+  client sent. `STRUCTURAL_TAG` and `STATELESS_CRYPTO` give the digits back as text, and `SCRUB` and
+  `HMAC` keep the mark. A decimal whose stand-in ends in a zero goes out as sent, because that
+  stand-in could not be restored.
   If the redacted input cannot be read back as JSON of the same shape, it checks each value of
   that input on its own, in a second call. If that cannot be put back either, it blocks the request with
   `LLM Shield Proxy could not redact the input of an earlier tool call; blocking the request.`
