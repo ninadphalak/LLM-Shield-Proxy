@@ -243,6 +243,29 @@ def test_ordinary_text_holds_no_vat_number(text):
 BY_CHANCE = {"BG": 0.13, "CZ": 0.11, "IE": 0.06, "CY": 0.05, "LU": 0.02, "BE": 0.02, "MT": 0.04, "LT": 0.02}
 
 
+def _part_numbers(rng):
+    """Every country code with one to fifteen digits, with and without the letters that some state writes."""
+    for country in (*others.OTHER_VAT_COUNTRIES, "DE", "ES", "FR", "IT", "NL", "PL"):
+        for size in range(1, 16):
+            for form in ("{}", "{}A", "{}WA", "{}B01", *(["U{}"] if country == "AT" else [])):
+                yield from (country + form.format("".join(rng.choices("0123456789", k=size))) for _ in range(12))
+
+
+def test_a_part_number_of_any_length_never_stops_the_scan():
+    """"BG12345678" has the length of no Bulgarian number, and the check of one read a digit that is not there:
+    the whole request was refused."""
+    vault = Vault()
+    assert pii_engine.redact_text("Part BG12345678 is in stock.", vault) == "Part BG12345678 is in stock."
+    for number in _part_numbers(random.Random(8)):
+        assert pii_engine.redact_text(f"Part {number}, VAT no. {number}", vault).startswith("Part ")
+
+
+def test_the_pattern_and_the_check_agree_on_the_length_of_a_number():
+    for number in _part_numbers(random.Random(9)):
+        if others.OTHER_VAT_WITH_COUNTRY_CODE.fullmatch(number):
+            assert others._COMPACT_SHAPES[number[:2]].fullmatch(number[2:]), number
+
+
 @pytest.mark.parametrize("country", MAKERS)
 def test_a_part_number_of_the_same_shape_is_replaced_only_when_the_check_digit_is_right(country):
     rng = random.Random(country)
