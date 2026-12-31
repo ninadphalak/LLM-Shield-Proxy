@@ -11,6 +11,8 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 const sidebars: SidebarsConfig = {
   proxySidebar: [
     'proxy',
+    'proxy.de',
+    'proxy.fr',
     'what-is-tested',
     'deployment',
     'cli',

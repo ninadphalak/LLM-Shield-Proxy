@@ -38,6 +38,13 @@ the site once a day. If a run fails, the live site stays as it is and the next r
 
 A file that waits for its date can already be read in this public repository.
 
+## Pages in other languages
+
+The quick start, `docs/proxy.md`, has a German copy, `docs/proxy.de.md`, and a French one, `docs/proxy.fr.md`. The rest
+of the site is in English, so the site has one locale and no language menu. After a change to the English page, make the
+same change in the other two. `tests/test_translated_quick_start.py` fails when a command, an output block, a setting, a
+link or a section differs. It cannot see that a sentence is out of date.
+
 ## Deployment
 
 Using SSH:

@@ -12,6 +12,8 @@ import TabItem from '@theme/TabItem';
 
 # LLM-Shield-Proxy
 
+This page in other languages: [Deutsch](proxy.de.md), [français](proxy.fr.md).
+
 LLM-Shield-Proxy is a self-hosted HTTP proxy for LLM APIs. It replaces the personal data and
 secrets it detects (emails, card numbers, SSNs, API keys and more) before a request goes to the
 model provider, and puts the original values back into the reply, streamed or not, before your
