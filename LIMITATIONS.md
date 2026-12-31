@@ -376,6 +376,15 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
   keys mapped to it, and `PAYLOAD_PROTECTED_KEYS` can exempt a field.
+- The VAT numbers of the other 21 EU member states (type `VAT_NUMBER`, from 1.18.0) are found with their country
+  code when the check digit is right, and after a label. Of 105 everyday texts written by someone who had not seen
+  the patterns, 94 had the number replaced as `VAT_NUMBER` and 2 more as `PHONE` (3 of 105 were found before this
+  version, as another type), and none of 100 texts with other numbers was changed. NOT found: a number with a
+  mistyped digit or in small letters that nothing names, one with no country code that nothing names, one named only
+  by a word that is not in the list (`tax registration number`), a Romanian number of fewer than six digits that
+  nothing names, and one written as a JSON number. We found no official text with the check rule of Bulgaria, Cyprus,
+  the Czech Republic, Greece, Latvia, Malta and Romania. The rules in wide use are applied there, so a real number
+  that they refuse is found only after a label.
 - Custom rules inherit the quality and scope of the supplied patterns.
 - Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
   as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced
