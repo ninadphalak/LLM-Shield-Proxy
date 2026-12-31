@@ -35,6 +35,7 @@ from urllib.parse import unquote, unquote_plus
 
 from faker import Faker
 
+import llm_shield_proxy.engines.european_addresses as european_addresses
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
@@ -556,7 +557,8 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
     a number keeps its shape (see `_same_shape`), so a commit hash does not reach the model
     as an AWS key id or a build number as a phone number. A phone number is written as the
     original is (see `_same_phone`), an IBAN keeps its country (see `_same_iban`) and a token
-    with a known prefix keeps that prefix (see `_same_token`)."""
+    with a known prefix keeps that prefix (see `_same_token`). A European address gets another one of
+    its country (see `european_addresses.stand_in`)."""
     if entity_type == "IP_ADDRESS" and is_public_ip(_LEADING_JSON_ESCAPES.sub("", original)):
         return _public_ip_stand_in(fake, ipv6=":" in original)
     if entity_type == "IP_ADDRESS" and ":" in original:
@@ -567,6 +569,8 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         return iban
     if entity_type in _TOKEN_TYPES and (token := _same_token(original, seed)):
         return token
+    if entity_type == "POSTAL_ADDRESS" and (address := european_addresses.stand_in(_LEADING_JSON_ESCAPES.sub("", original), seed)):
+        return address
     shape = _KEPT_SHAPE.get(entity_type)
     if shape:
         shaped = _same_shape(original, seed, shape)

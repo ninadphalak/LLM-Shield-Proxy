@@ -35,6 +35,7 @@ from urllib.parse import unquote, unquote_to_bytes
 import yaml
 from pydantic import BaseModel
 
+import llm_shield_proxy.engines.european_addresses as european_addresses
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAULT_PROTECTED_PAYLOAD_KEYS
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
@@ -1946,6 +1947,31 @@ def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, 
     return 0, end
 
 
+class _EuropeanAddresses(_Gated):
+    """The addresses that `european_addresses` reads, for the calls the engine makes of a pattern. It reads
+    text with JSON escapes itself, so there is no form of it for them (_escape_aware)."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        super().__init__(re.compile(r"[1-9]"), ("",))
+        self.regex = self  # type: ignore[assignment]  # scanned through finditer below
+
+    def _possible(self, text: str) -> bool:
+        return european_addresses.wanted(text)
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
+        for start, end in european_addresses.find(text):
+            yield _Found(text, start, end)
+
+    def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        return next(self.finditer(text), None)
+
+    def fullmatch(self, text: str) -> Optional[_Found]:  # type: ignore[override]
+        found = self.search(text)
+        return found if found is not None and found.span() == (0, len(text)) else None
+
+
 # Formats added since 1.8.0, each a pattern of its own next to the 1.8.0 pattern for its type.
 _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     # Before the 1.8.0 pattern, so it is the one that counts where both start at one place.
@@ -2093,6 +2119,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     # DETECT_POSTAL_ADDRESSES). Two HIPAA Safe Harbor identifiers with no fixed digit shape.
     ("DATE_OF_BIRTH", _Checked(_DOB_PATTERN, ("",), _dob_value, _DOB_GATE)),
     ("POSTAL_ADDRESS", _Checked(_ADDRESS_PATTERN, ("",), lambda value: _address_value(value, _ADDRESS_PATTERN), _ADDRESS_GATE)),
+    ("POSTAL_ADDRESS", _EuropeanAddresses()),
     ("POSTAL_ADDRESS", _Checked(_PO_BOX_PATTERN, ("",), lambda value: _address_value(value, _PO_BOX_PATTERN), _PO_BOX_GATE)),
 ]
 
@@ -4964,7 +4991,8 @@ class PIIEngine:
         scope = scan_cache.current()
         # The value of a field named like a password or a phone is read with its label, and an answer
         # with its question, which the key of a cached scan does not hold.
-        if _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get() or text in _ANSWERS.get():
+        named = _FIELD_LABEL.get() is not None or _FIELD_NAMES_A_NUMBER.get() or european_addresses.in_an_address_field()
+        if named or text in _ANSWERS.get():
             return self.detect_spans(text, active_profile, left=left)
         if scope is None or active_profile is not scope.profile or len(text) < scan_cache.MIN_CHARS:
             return self.detect_spans(text, active_profile, left=left)

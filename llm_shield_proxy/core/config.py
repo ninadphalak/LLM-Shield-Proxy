@@ -1184,6 +1184,15 @@ class Settings(BaseSettings):
             "earlier versions did."
         ),
     )
+    DETECT_EUROPEAN_ADDRESSES: bool = Field(
+        default=True,
+        description=(
+            "Replace as POSTAL_ADDRESS also a street and house number as they are written in Germany, "
+            "France, Italy, Spain, the Netherlands and Poland, with the flat, the postcode and the town when "
+            "they follow. False sends them unchanged, as earlier versions did, and keeps the US form "
+            "replaced. DETECT_POSTAL_ADDRESSES=false turns off both."
+        ),
+    )
     REDACTION_ALLOW_VALUES: str | list[str] = Field(
         default="",
         description=(

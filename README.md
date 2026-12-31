@@ -344,7 +344,7 @@ Read these before you rely on it:
   `DB_PASS=` or `password:` (`DETECT_LABELED_SECRETS`, on by default). A password in prose, such
   as "my password is hunter2", is not found.
 - Dates of birth are found only after a label such as `DOB:` or `date of birth`. Postal addresses
-  are found only in the street-address and post-office-box shapes listed in
+  are found only in the US and European (six countries) shapes listed in
   [supported types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md).
 - PDF and Word documents in a request are read only with `DOCUMENT_SCAN` on (off by default), and
   then text in their pictures is not read. Images, other binary attachments and large base64

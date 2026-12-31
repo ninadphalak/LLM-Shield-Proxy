@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
+from llm_shield_proxy.engines import european_addresses as addresses
 from llm_shield_proxy.engines import json_text, query_scan, reply_urls, request_walk, url_scan, vault
 from llm_shield_proxy.engines import pii_engine as pe
 from llm_shield_proxy.observability import metrics
@@ -41,6 +42,8 @@ FROM_ONE_PLACE = {
         json_text._AFTER_NUMBER, vault._TRUNK_IN_BRACKETS,
         metrics._MODEL_NAME, reply_urls._AFTER_HOST, request_walk.GEMINI_PART, *pe._QUOTED_BODIES.values(), *query_scan._SHAPES.values(),
         pe._PATH_AND_USER,
+        addresses._REST, addresses._FIELD_NAME, addresses._NO_STREETS, addresses._LABELED, addresses._AFTER_LABELED, addresses._US_FORM,
+        addresses._DE_HOUSE, addresses._NL_HOUSE, *addresses._NAME_THEN_NUMBER.values(),
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,
