@@ -133,7 +133,8 @@ reports may add narrower constraints; none should imply a broader assurance than
 
   With such a word, a national number in groups is found too when it starts with 0 and has 9 to 12
   digits (`Tel: 01 42 68 53 07`, `Tel. 030 901820`, `Mobile: 0412 345 678`). In groups of other
-  sizes than a US number's it is sent when no word goes with it.
+  sizes than a US number's it is sent when no word goes with it, but for the forms of six
+  European countries (see the entry on national phone numbers below).
 
   In the other direction, these ordinary numbers are still replaced: a bare number of 10 digits that
   fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
@@ -342,6 +343,16 @@ reports may add narrower constraints; none should imply a broader assurance than
   letter of another script both are restored: `для Peterа`, `คุณPeterครับ`. So a word that mixes Latin and
   another script and starts or ends with a stand-in name (`Peterетинг`) gets the real name in that place.
   A key stand-in that happens to hold no digit (about 5 in 1,000) is read as a plain word.
+- Phone numbers written the national way in Germany, France, Italy, Spain, the Netherlands and Poland (from 1.18.0)
+  are found by their groups when these are rare elsewhere (`06 12 34 56 78`, `612 34 56 78`, `(030) 901820`), and
+  otherwise only with a word near them that says it is a phone number. Of 120 texts written by someone who had not
+  seen the patterns, 105 had the number replaced whole (53 before this version): 85 of 90 with such a word near the
+  number, 20 of 30 with none. Of 150 texts with other numbers, 11 had one replaced as a phone, 10 before. NOT found:
+  nine digits in threes or in one run with no such word (`Dani 649 123 456`: usual in Spain and Poland), a German or
+  Italian landline with none (`0228 123456`), short service numbers (`0900-1234`), and a word that is not in the
+  lists. Other countries' national forms are not read. A line that holds only five pairs of digits, the first with a
+  0, or four groups of three, two, two and two digits, is replaced. In a reply (`ENABLE_RESPONSE_PII_REDACTION`) only
+  the first kind is found, and a word before it that says it is another number is not read.
 - A synthetic stand-in for a phone number is written like the number, so the provider sees that form:
   the number of digits in each group, the brackets and a `+`, which can tell the country. A country
   code of one digit after a `+` or before a separator is drawn from the only two there are, `1` and
