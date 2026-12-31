@@ -74,6 +74,9 @@ from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault, made_up_by
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
 
+# isort: split
+from llm_shield_proxy.engines import id_documents
+
 try:
     import re2  # type: ignore
 except ImportError:
@@ -2115,6 +2118,17 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
             ("gho_", "ghu_", "ghs_", "ghr_"),
         ),
     ),
+    # The number of a passport or an identity card after its label (DETECT_ID_DOCUMENTS).
+    ("PASSPORT_NUMBER", _LabeledNumber(
+        id_documents.PASSPORT_AFTER_LABEL, id_documents.passport_after_label, id_documents.document_stand_in,
+        parts=id_documents.PASSPORT_PARTS, label=id_documents.PASSPORT_LABEL, name=id_documents.PASSPORT_NAME,
+        number=id_documents.DOCUMENT_NUMBER, valid=id_documents.looks_like_a_document, setting="DETECT_ID_DOCUMENTS",
+    )),
+    ("ID_CARD_NUMBER", _LabeledNumber(
+        id_documents.CARD_AFTER_LABEL, id_documents.card_after_label, id_documents.document_stand_in,
+        parts=id_documents.CARD_PARTS, label=id_documents.CARD_LABEL, name=id_documents.CARD_NAME,
+        number=id_documents.DOCUMENT_NUMBER, valid=id_documents.looks_like_a_document, setting="DETECT_ID_DOCUMENTS",
+    )),
     (
         # The whole key, not just its first line. A complete block runs from BEGIN to the
         # matching END line; the body may hold base64, the encrypted-PEM header lines and

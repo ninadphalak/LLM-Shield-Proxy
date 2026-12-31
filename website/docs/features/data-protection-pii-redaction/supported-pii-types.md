@@ -47,6 +47,16 @@ When two detections overlap, the one that starts first is kept whole, with its t
 > [!TIP]
 > You can easily add your own Tier 1 detectors using the [Bring Your Own Regex (BYOR)](bring-your-own-regex-byor-custom-rules.md) feature via `policies.yaml`.
 
+### Passport and identity card numbers
+From 1.18.0, two types for the numbers of travel and identity documents: **`PASSPORT_NUMBER`** and **`ID_CARD_NUMBER`**. They are replaced only where a word says what they are, in any letter case:
+
+- **Passport**: `passport no.`, `Reisepass-Nr.`, `Passnummer`, `passeport n°`, `passaporto n.`, `pasaporte`, `paspoortnummer`, `numer paszportu`.
+- **Identity card**: `ID card no.`, `national ID`, `Personalausweis-Nr.`, `Ausweisnummer`, `carte nationale d'identité`, `CNI`, `carta d'identità n.`, `CIE`, `número de soporte` (the number of the card, not the DNI), `identiteitskaart`, `ID-kaart`, `dowód osobisty`, `nr dowodu`.
+
+The number can have the forms used in Germany (`C01X00T47`, old cards `1234567890D`), France (`12AB34567`, twelve digits), Italy (`YA1234567`, `CA12345AA`), Spain (`AAA123456`), the Netherlands (`SPECI2014`) and Poland (`AA1234567`, `ABC 123456`), with a space between the groups or none. Those forms cover many other countries' documents too, and nine digits are read as well (`passport no. 123456789`), which were a `PHONE` before. The heading of a column, the name of a JSON field (`passport_number`), a question and, for a number with letters and digits, a label a few words away on the same line name such a number too. In a form, the label can stand on the line above (`Pasaporte`, then `Número: ...`).
+
+No check digit is asked for. In synthetic mode the stand-in has a letter for each letter and a digit for each digit, and it can by chance be the number of a real document. `DETECT_ID_DOCUMENTS=false` turns both types off, and `REDACTION_DISABLED_TYPES` turns off one.
+
 ---
 
 ## 🧠 Tier 2: Shannon Entropy (Unstructured Secrets & Cryptography)

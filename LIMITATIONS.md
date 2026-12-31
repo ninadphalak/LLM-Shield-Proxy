@@ -362,6 +362,14 @@ reports may add narrower constraints; none should imply a broader assurance than
   country code in one run and no `+` (`919876543210`) gets other digits at random. The reply gets the
   number back, but the detector may not read that stand-in as a phone number when a client sends it.
   A number such as `49 151 50211750` is read as a card number and gets a card stand-in.
+- The number of a passport or a national identity card (types `PASSPORT_NUMBER` and `ID_CARD_NUMBER`, from 1.18.0)
+  is found only where a word names it, in English, German, French, Italian, Spanish, Dutch or Polish. Of 90 texts
+  written by someone who had not seen the patterns, 82 had the number replaced, and 2 of 100 texts with no such number
+  were changed (both held the Spanish word `soporte`, which now needs `número de` or a colon). NOT found: a number
+  with no label, one named only by `document number` or `ID number`, one whose label is more than 48 characters away,
+  one in groups other than the usual ones, and, a few words from its label, one that is digits only. Driving licences
+  and residence permits are not covered. We found no official text with the form of the numbers of France, Italy and
+  Poland; the forms in wide use are read there.
 - A synthetic stand-in for an IBAN shows the provider the country and which characters are letters.
   Its check digits are valid, but a bank code or a check digit inside the national part is not. It is
   written without spaces, and a model that writes it in groups of four changes it, so it is not

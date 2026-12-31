@@ -1228,6 +1228,14 @@ class Settings(BaseSettings):
             "password. Settable per role."
         ),
     )
+    DETECT_ID_DOCUMENTS: bool = Field(
+        default=True,
+        description=(
+            "Replace the number of a passport (PASSPORT_NUMBER) and of a national identity card (ID_CARD_NUMBER) "
+            "after a label that says what it is, in English, German, French, Italian, Spanish, Dutch or Polish, "
+            "in text values and replies. The label stays. False sends them as earlier versions did."
+        ),
+    )
     REDACTION_DISABLED_TYPES: str | list[str] = Field(
         default="",
         description=(
