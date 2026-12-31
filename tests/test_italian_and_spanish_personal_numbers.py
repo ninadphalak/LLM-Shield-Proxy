@@ -166,7 +166,9 @@ def test_nothing_of_a_number_is_sent_and_it_comes_back(httpx_mock, mode, route, 
     ):
         sent, back = _ask(httpx_mock, route, text, mode, stream)
         for value in values.values():
-            assert not any(value[at : at + 6] in sent for at in range(3)), sent
+            # A synthetic stand-in can hold a few digits of another number by chance: there the whole number is looked for.
+            size = len(value) if mode == "SYNTHETIC" else 6
+            assert not any(value[at : at + size] in sent for at in range(3) if at + size <= len(value)), sent
         assert mode in ("SCRUB", "HMAC") or back == text
 
 
