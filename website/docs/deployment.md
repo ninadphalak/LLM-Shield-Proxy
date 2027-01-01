@@ -591,6 +591,13 @@ settings against each other rather than as an end-to-end latency figure.
 | `FALLBACK_BASE_URL` | `None` | Secondary provider URL for automatic failover. The request is not converted for it, so it must take the same API format as the first provider. With `AIR_GAPPED_MODE` on it is used only when it has the scheme, host and port of `EGRESS_GATEWAY_URL`. |
 | `ENABLE_RETRY_FAILOVER` | `True` | On, a provider call is retried up to `MAX_RETRIES` times and may fail over to `FALLBACK_BASE_URL`. Off, there is no retry and no failover. |
 
+**What the proxy remembers of a chat.** So that earlier messages go out the same way on every turn, the proxy
+keeps hashes of them for `NEXT_TURN_VALUES_SECONDS` after their last use: in Redis when `REDIS_URL` is set,
+under keys that start with `vault:turns:v1:`, else in memory (at most 32 MiB). For a signed thinking block it
+also keeps where its text differs for your client, with the stand-ins that stood there. No text and no real
+value is kept. With `SHIELD_ENCRYPTION_KEY` set, the hashes are made with it. Several processes need Redis
+for this.
+
 ### Time and size limits
 These settings bound how long a request can wait and how much the proxy reads. When one is
 reached, the client gets an error in the API shape it called: an OpenAI error body, or on

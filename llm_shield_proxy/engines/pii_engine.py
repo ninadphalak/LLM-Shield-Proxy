@@ -13,6 +13,7 @@ import base64
 import bisect
 import codecs
 import contextvars
+import dataclasses
 import difflib
 import functools
 import html
@@ -2501,6 +2502,12 @@ def _known_values(vault: Any) -> KnownValues:
     return known
 
 
+def _note_own_spans(text: str, spans: List[_Span]) -> None:
+    """Keeps a text as the client wrote it and its own spans, for the text that is next on budget.texts."""
+    if (budget := _scan_budget.get()) is not None:
+        budget.own_spans[len(budget.texts)] = (text, spans)
+
+
 def _find_known(known: KnownValues, text: str, decoded: Optional[DecodedCopy]) -> List[_Span]:
     """Where the known values stand in `text`, spelled as they are or with escapes."""
     spans = known.find(text)
@@ -4039,7 +4046,7 @@ class _ScanBudget:
     PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
     """
 
-    __slots__ = ("_limit", "spent", "allowed", "known", "known_before", "texts")
+    __slots__ = ("_limit", "spent", "allowed", "known", "known_before", "texts", "own_spans", "only")
 
     def __init__(self) -> None:
         self._limit: Optional[int] = None
@@ -4048,6 +4055,10 @@ class _ScanBudget:
         self.known = KnownValues()  # for a vault that keeps no values
         self.texts: List[_ReadText] = []  # the request's texts, for replace_values_found_later
         self.known_before = 0  # how many values were known when the first of them had been read
+        # By the number of a text: as the client wrote it, and what the detectors found in it, before the
+        # values known from others. And the values to look for in place of those found later.
+        self.own_spans: Dict[int, Tuple[str, List[_Span]]] = {}
+        self.only: Optional[KnownValues] = None
 
     @property
     def limit(self) -> int:
@@ -4859,6 +4870,7 @@ class PIIEngine:
         spans = keep_escapes(working_text, spans)
         known = _known_values(vault) if metered else None
         if known is not None:
+            _note_own_spans(text, spans)
             for _start, _end, entity_type, matched_text in spans:
                 spelled = decoded_copy(matched_text, normalize_and_desmuggle) if decoded is not None else None
                 known.add(matched_text if spelled is None else spelled.text, entity_type)
@@ -4900,13 +4912,13 @@ class PIIEngine:
         known = _known_values(vault)
         if isinstance(vault, Vault) and known.state is not None:
             vault.save_known(known.values, known.state)
-        later = known.since(budget.known_before)
+        later = budget.only or known.since(budget.known_before)
         if (sent_as_written := sent_values.current()) is not None:
             sent_as_written.discard(later.values)
         rebuilt: Dict[int, str] = {}
-        for text in texts if later.values else ():
+        for text in texts if later.values or budget.only else ():
             spans = keep_escapes(text.working, with_known(text.working, text.spans, _find_known(later, text.working, text.decoded)))
-            if spans == text.spans:
+            if spans == text.spans and len(spans) == len(text.tokens):
                 continue
             minted = {span[:2]: token for span, token in zip(text.spans, text.tokens)}
             mint = _token_minter(vault, text.restorable)
@@ -4924,7 +4936,69 @@ class PIIEngine:
                         node[key] = rebuilt[id(value)]
                 elif isinstance(value, (dict, list)):
                     nodes.append(value)
+        from llm_shield_proxy.engines import sent_turns
+
+        if known.values and budget.only is None and (turns := sent_turns.current.get()) is not None:
+            self._send_as_before(holder[0], turns, known, texts, rebuilt, vault)
         return holder[0]
+
+    def _send_as_before(
+        self,
+        body: Any,
+        turns: Any,  # sent_turns.SentTurns
+        known: KnownValues,
+        texts: List[_ReadText],
+        rebuilt: Dict[int, str],
+        vault: Any,
+    ) -> None:
+        """Gives each part of `body` that went out before, and reads otherwise now, the text it had
+        then: without the values that a later message gave away. Only when that is the text that was
+        sent, by its hash (sent_turns)."""
+        from llm_shield_proxy.engines.sent_turns import with_strings
+
+        budget = _scan_budget.get()
+        changed = turns.changed(body)
+        if budget is None or not changed:
+            return
+        turn_of: Dict[int, int] = {}
+        for string, turn in turns.strings(body):
+            turn_of[id(string)] = max(turn, turn_of.get(id(string), 0))
+        # The number of a text, by the string object that stands for it in `body`; and the first turn
+        # in which the detectors found a value.
+        number_of: Dict[int, int] = {}
+        found_in: Dict[str, int] = {}
+        for number, text in enumerate(texts):
+            string_id = id(rebuilt.get(id(text.sent), text.sent))
+            number_of[string_id] = number
+            if string_id not in turn_of or number not in budget.own_spans:
+                continue
+            for _start, _end, _type, value in budget.own_spans[number][1]:
+                spelled = decoded_copy(value, normalize_and_desmuggle) if text.decoded is not None else None
+                value = value if spelled is None else spelled.text
+                found_in[value] = min(turn_of[string_id], found_in.get(value, turn_of[string_id]))
+        known_in: Dict[int, KnownValues] = {}
+        for part in changed:
+            if part.turn not in known_in:
+                known_in[part.turn] = KnownValues()
+                for value, entity_type in list(known.values.items()):
+                    if found_in.get(value, 0) <= part.turn:
+                        known_in[part.turn].add(value, entity_type)
+            again: Dict[int, str] = {}
+            for string, _turn in turns.strings({"part": part.holder[part.key]}):
+                number = number_of.get(id(string), -1)
+                if number in budget.own_spans and id(string) not in again:
+                    text, (written, own) = texts[number], budget.own_spans[number]
+                    again[id(string)] = sent = _as_written(written, text.working)
+                    own = _spans_for_vault(own, text.working, vault)
+                    budget.texts.append(dataclasses.replace(text, sent=sent, spans=own, tokens=[]))
+            as_sent = with_strings(part.holder[part.key], again)
+            budget.only = known_in[part.turn]
+            try:
+                as_sent = self.replace_values_found_later(as_sent, vault)
+            finally:
+                budget.only, budget.texts = None, []
+            if turns.digest(as_sent) == part.digest:
+                part.holder[part.key] = as_sent
 
     def _request_text_spans(
         self,
