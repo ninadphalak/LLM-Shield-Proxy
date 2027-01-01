@@ -3033,12 +3033,12 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
 def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
-    if about is None:
-        about = _WordsAbout(text)
     if entity_type in ("PHONE", "LONG_DIGIT_RUN") and _a_fraction(text, start, matched):
         return True
     if entity_type == "CREDIT_CARD" and _a_fraction(text, start, matched.split(" ")[0]):
         return True  # a card in the groups after it is still found (_card_inside)
+    if about is None:
+        about = _WordsAbout(text)
     if entity_type == "PHONE":
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"

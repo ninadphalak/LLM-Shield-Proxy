@@ -94,8 +94,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   digits, `555 0132`, a Hong Kong or Singapore local number (`2345 6789`), an international number
   in one run with no `+` (`31612345678`), and a mistyped store card. Mobile numbers in one run with
   the country code of India, the United Kingdom, Germany (12 digits), France, Spain, Italy or China
-  are replaced with no word. Digits right after the point of a decimal number (`0.4111111111111111`) are sent
-  too, whatever they look like, unless they are a valid card with a card word near it.
+  are replaced with no word.
 
   Where a word counts, for a number that is not two groups of four digits:
   - near it: on the same line, in the 48 characters before it or the 24 after it;
@@ -363,6 +362,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   prefix and not the length: it is 20 characters long (`sk-ant-api03-...` gets `sk-ant-...`). A JWT, a private
   key and a key with no known prefix that is not plain hex still get a stand-in that looks like an AWS access
   key id.
+- The digits right after the point of a decimal number (`0.4111111111111111`) are sent, whatever they look like,
+  unless they are a valid card with a card word near it. `REDACT_LOOKALIKES=true` replaces them.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
