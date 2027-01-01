@@ -376,7 +376,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off
   this format alone; a policy profile without `PHONE` stops every phone format for the client
   keys mapped to it, and `PAYLOAD_PROTECTED_KEYS` can exempt a field.
-- The VAT numbers of the other 21 EU member states (type `VAT_NUMBER`, from 1.18.0) are found with their country
+- The entry above on the VAT numbers of six countries is about those six only. The numbers of the other 21 EU
+  member states (type `VAT_NUMBER`, from 1.18.0) are found too, with their country
   code when the check digit is right, and after a label. Of 105 everyday texts written by someone who had not seen
   the patterns, 94 had the number replaced as `VAT_NUMBER` and 2 more as `PHONE` (3 of 105 were found before this
   version, as another type), and none of 100 texts with other numbers was changed. NOT found: a number with a
