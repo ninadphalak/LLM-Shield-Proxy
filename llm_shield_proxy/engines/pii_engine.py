@@ -3011,9 +3011,8 @@ def _a_range_of_years(text: str, start: int, matched: str) -> bool:
     years = _YEARS.fullmatch(matched)
     if years is None or years[1] > years[2]:
         return False
-    before = text[max(0, start - 16) : start]
-    label = before.rstrip(" .:#(")
-    return not any(word.end() == len(label) for word in _PHONE_WORDS.finditer(before))
+    words = text[max(0, start - 20) : start].rstrip(" .:#(").split()
+    return not words or _PHONE_WORDS.search(words[-1]) is None
 
 
 def _wrapped(text: str, span: _Span, gap: str) -> bool:
