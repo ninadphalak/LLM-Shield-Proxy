@@ -1337,7 +1337,7 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
     if _is_placeholder(value):
         return False  # "your_password", "YOUR-API-KEY", "enter-token"
     if quoted:
-        return True
+        return settings.REDACT_LOOKALIKES or not _is_quoted_code(value)
     dotted = _is_dotted_name(value)
     if _is_code_call(value) or (dotted and _is_code_reference(value, kind, code)):
         return False  # "os.getenv(", "env[", "settings.DB_PASSWORD", "process.env.TOKEN"
@@ -1669,11 +1669,34 @@ _LABELED_MEMO: contextvars.ContextVar[Optional[Tuple[str, List[Tuple[int, int, s
 )
 
 
+def _is_quoted_code(value: str) -> bool:
+    from llm_shield_proxy.security.texts_and_code import is_quoted_code
+
+    return is_quoted_code(value)
+
+
+def _without_texts_and_code(text: str, found: List[Tuple[int, int, str]]) -> List[Tuple[int, int, str]]:
+    """`found` without the texts for people and the code that stand after the name of a secret (texts_and_code.py)."""
+    if not found or settings.REDACT_LOOKALIKES:
+        return found
+    from llm_shield_proxy.security.texts_and_code import Texts, what_is_secret
+
+    texts = Texts(text)
+    left = []
+    for start, end, kind in found:
+        span = what_is_secret(text, start, end, kind, texts)
+        inside = span is not None and span != (start, end)  # Hash::make('Summer2024x')
+        if span is None or (inside and not _labeled_value(text[slice(*span)], kind, quoted=True, code=False, colon=False, line_ends=True)):
+            continue
+        left.append((*span, kind))
+    return left
+
+
 def _labeled_secrets_of(text: str) -> List[Tuple[int, int, str]]:
     memo = _LABELED_MEMO.get()
     if memo is not None and memo[0] is text:
         return memo[1]
-    found = _labeled_secrets(text)
+    found = _without_texts_and_code(text, _labeled_secrets(text))
     _LABELED_MEMO.set((text, found))
     return found
 
@@ -1790,6 +1813,11 @@ def _field_label_span(text: str, patterns: List[Tuple[str, Any]]) -> Optional[_S
     value = text[start:]
     if not _labeled_value(value, kind, quoted=True, code=False, colon=False, line_ends=True):
         return None
+    if not settings.REDACT_LOOKALIKES:
+        from llm_shield_proxy.security.texts_and_code import is_a_text
+
+        if is_a_text(value, kind):
+            return None
     return start, len(text), kind, value
 
 
