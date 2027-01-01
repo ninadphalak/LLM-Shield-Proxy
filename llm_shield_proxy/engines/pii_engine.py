@@ -107,6 +107,9 @@ _JOINED_LETTERS = "\u0620-\u065f\u066e-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u
 _WRITTEN_JOINER: re.Pattern[str] = re.compile(
     f"(?<=[{_EMOJI}])\u200d(?=[{_EMOJI}])"
     f"|(?<=[{_JOINED_LETTERS}])[\u200c\u200d](?=[{_JOINED_LETTERS}])"
+    # The mark at the start of a file, which Visual Studio writes, at the start of its first line as an agent shows it: an edit
+    # of a file without it does not fit. One alone hides no text.
+    + "|(?:\\A|(?<=[\n\t\u2192+\"]))\ufeff(?=[\x20-\x7e])"
 )
 
 # Candidate base64 patterns for obfuscated PII smuggling.

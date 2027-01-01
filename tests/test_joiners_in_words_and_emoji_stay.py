@@ -56,3 +56,36 @@ def test_a_value_with_a_joiner_in_it_is_still_found(joiner):
     for value in (f"an{joiner}a@example.com", f"4111{joiner}111111111111", f"123-45{joiner}-6789"):
         sent = Shield().redact(f"card ssn mail {value}")
         assert value.replace(joiner, "") not in sent.replace(joiner, "")
+
+
+BOM = "\ufeff"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{BOM}using System;\n\nnamespace Shop;\n",
+        f"     1\t{BOM}using System;\n     2\t\n",
+        f"     1\u2192{BOM}<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+        f"Output:\n{BOM}# title\r\n",
+        f"*** Begin Patch\n*** Add File: a.cs\n+{BOM}using System;\n*** End Patch\n",
+        f'const t = "{BOM}using System;";',
+    ],
+)
+def test_the_mark_at_the_start_of_a_file_stays(text):
+    assert Shield().redact(text) == text
+    shield = Shield()
+    sent = shield.redact(f"{text}// {EMAIL}")
+    assert EMAIL not in sent and sent.startswith(text) and shield.restore(sent) == f"{text}// {EMAIL}"
+
+
+@pytest.mark.parametrize("text", [f"{BOM}{BOM}using", f"us{BOM}ing", f"a {BOM}b", f"using{BOM}\n", f"{BOM}\u200busing"])
+def test_such_a_mark_in_any_other_place_is_removed(text):
+    assert Shield().redact(text) == INVISIBLE_CHARS_PATTERN.sub("", text)
+
+
+@pytest.mark.parametrize("value", ["ana@example.com", "4111111111111111", "415-555-0132"])
+def test_a_value_right_after_the_mark_is_replaced(value):
+    shield = Shield()
+    sent = shield.redact(f"{BOM}{value}\n")
+    assert value not in sent and shield.restore(sent) == f"{BOM}{value}\n"
