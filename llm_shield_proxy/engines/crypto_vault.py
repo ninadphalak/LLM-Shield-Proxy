@@ -254,15 +254,15 @@ class StatelessCryptoVault:
         last = len(preceding)
         for token in self.TOKEN_REGEX.finditer(text, last):
             url = urls.around(token.start())
-            if url and (self.json_text or self.tool_input) and not urls.in_a_link and self.own_urls.holds_line(text, url[0], *token.span()):
-                url = None
+            in_code = url and (self.json_text or self.tool_input) and self.own_urls.in_source_code(text, urls, url[0], *token.span())
+            url = None if in_code else url
             value = decrypt_from_token(token[0], self._context, self._cipher)
             address, host = "", None
             if url:
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
                 host = address_is_host(text, url, token.span(), value)
             waits = url and more and url[1] == len(text) and (host is None or self.own_urls.may_hold(address, token.end() - url[0]))
-            if token.end() > stop or waits:
+            if token.end() > stop or waits or (in_code is None and url and more):
                 stop = min(stop, token.start())
                 break
             if not url or host is not False or self.own_urls.holds(address, token.end() - url[0]):

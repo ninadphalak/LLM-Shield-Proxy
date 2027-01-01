@@ -394,7 +394,8 @@ class ReplyUrls:
         places += links
         self._values = sorted({place.value for place in places if place.value}, reverse=True)  # the first one last
         self._open_values: List[Tuple[int, int, int]] = []
-        self.in_a_link = False  # whether the last answer of `around` is an address that a reader can open
+        # The address of a link or a tag that the last place of `around` is in, which a reader can open.
+        self.link: Optional[Tuple[int, int]] = None
 
     def around(self, place: int) -> Optional[Tuple[int, int]]:
         """The start and end of the URL that `place` is in, after its first character. A tag after
@@ -408,7 +409,7 @@ class ReplyUrls:
         self._open_values = [*open_values.values()][-3:]
         start = end = 0
         inside = [value for value in self._open_values if value[0] < place or place not in self._first]
-        self.in_a_link = bool(inside)
+        self.link = inside[-1][:2] if inside else None
         if inside:
             # In a title, or with two readings of the text, it is not a URL the caller sent.
             start, end, _ = inside[-1]
@@ -662,6 +663,19 @@ class OwnUrls:
             if start - line <= MAX_OWN_URL and (url := _WEB_ADDRESS.search(text, line, start)):
                 lines[_after_a_url(text, url.start(), start, end)] = None
         return self.add(lines)
+
+    def in_source_code(self, text: str, urls: "ReplyUrls", url: int, value: int, end: int) -> Optional[bool]:
+        """Whether the value at `value` to `end`, in the URL that starts at `url`, is in a string of source code and no
+        part of the URL: the caller sent its line so, or the address of the link it is in, in a line after the URL. None: the end of the link says it, and is to come."""
+        if urls.link is None:
+            return self.holds_line(text, url, value, end)
+        start, stop = urls.link
+        if start <= url or _WRITTEN_BREAK.search(text, max(url, start - 4 * _MAX_LINE), start) is None:
+            return False
+        address = text[start : min(stop, start + MAX_OWN_URL + 1)]
+        if stop == len(text):
+            return None if self.may_hold(address, end - start) else False
+        return self.holds(address, end - start)
 
     def holds_line(self, text: str, url: int, value: int, end: int) -> bool:
         """Whether the value at `value` to `end` is in a line after the URL that starts at `url`, and the caller sent a line

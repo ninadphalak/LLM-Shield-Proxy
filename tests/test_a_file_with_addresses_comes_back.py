@@ -222,6 +222,7 @@ def test_a_long_file_keeps_its_addresses_and_its_lines(httpx_mock):
 STARTS = [
     f"https://a.example {MAIL}\nhttps://b.example/x?y=1  {MAIL} {KEY}\n",
     f"[![ci](https://a.example/b.svg)](https://a.example)\n<img src=\"/img/{MAIL}.png\"> <a href='/u/{MAIL}'>a</a>\n",
+    f"https://b.example/x\nsee [u](https://a.example/u/{MAIL})\n- [m](mailto:{MAIL}) [s](http://10.1.2.3:8080/)\n<a href='/u/{MAIL}'>a</a>\n",
     f"[section]\nurl = \"/u/{MAIL}\"\n<a href=\"https://a.example/u/{MAIL}\">a</a>\n",
 ]
 
@@ -243,5 +244,19 @@ def test_a_quoted_address_with_something_else_before_the_value(httpx_mock, betwe
         return f'open("https://a.example{between}{sent.split(" ")[1].strip()}")'
 
     _, got = _ask_as(httpx_mock, f"https://a.example {MAIL}\n", reply, False, channel)
+
+    assert MAIL not in got
+
+
+@pytest.mark.parametrize("channel", ["answer", "tool-call", "codex"])
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("link", ["[u](https://a.example/u/%s/v)", "[u](https://a.example/u/%s?x=1)", "[u](https://b.example/u/%s)", "![u](/u/%s)"])
+def test_a_link_that_the_model_made_after_an_address_carries_no_value(httpx_mock, link, stream, channel):
+    text = f"https://b.example/x\nsee [u](https://a.example/u/{MAIL})\n"
+
+    def reply(sent):
+        return json.dumps("https://b.example/x\nsee " + link.replace("%s", sent.split("/u/")[1].split(")")[0]) + "\n")
+
+    _, got = _ask_as(httpx_mock, text, reply, stream, channel)
 
     assert MAIL not in got

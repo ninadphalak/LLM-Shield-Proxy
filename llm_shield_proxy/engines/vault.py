@@ -1386,8 +1386,12 @@ class Vault:
             token = text[pos:match_end]
             original = self._value_at(text, pos, token, tokens)
             url = None if in_urls else urls.around(pos)
-            if url and (self.json_text or self.tool_input) and not urls.in_a_link and self.own_urls.holds_line(text, url[0], pos, match_end):
-                url = None  # in a line after the URL, in source code
+            if url and (self.json_text or self.tool_input):
+                in_code = self.own_urls.in_source_code(text, urls, url[0], pos, match_end)
+                if in_code is None and more:
+                    stop = pos
+                    break
+                url = None if in_code else url
             if url:
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
                 host = address_is_host(text, url, (pos, match_end), original)
