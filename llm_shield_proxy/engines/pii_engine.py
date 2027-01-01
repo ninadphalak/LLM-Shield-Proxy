@@ -1300,6 +1300,8 @@ def _label_kind(label: str) -> Optional[str]:
         return None
     last = words[-1]
     previous = words[-2] if len(words) > 1 else ""
+    if last == "nopasswd":  # "ALL=(ALL) NOPASSWD:ALL" in a sudoers file
+        return None
     if last in _PASSWORD_LABEL_WORDS or last.endswith(_PASSWORD_LABEL_ENDINGS):
         return "PASSWORD"
     if last == "authorization":
@@ -1753,6 +1755,32 @@ def field_label(label: Any) -> Iterator[None]:
         yield
     finally:
         _FIELD_LABEL.reset(reset)
+
+
+_SECRET_IN_A_NAME = _PASSWORD_LABEL_WORDS | {"secret", "token", "key", "auth", "hash", "apikey", "credential", "credentials", "salt"}
+# "distributionBase=GRADLE_USER_HOME", "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "AWS_PROFILE=acme-gbl-admin".
+_PIECE_OF_A_NAME = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_VOWEL = re.compile(r"[aeiouyAEIOUY]")
+
+
+def _a_setting_of_words(token: str, threshold: float) -> bool:
+    """Whether `token`, which looks random, is a setting whose value does not: the letters of its name made it so.
+    A name that says password, token or key is a label, and what stands after it is judged as before."""
+    name, _, value = token.partition("=")
+    letters = (name + value).replace("-", "").replace("_", "")
+    if not (name and value and letters.isascii() and letters.isalpha()) or settings.REDACT_LOOKALIKES:
+        return False
+    words = {word.lower() for word in _LABEL_WORDS.findall(name)}
+    if _label_kind(name) or not words.isdisjoint(_SECRET_IN_A_NAME):
+        return False
+    # Words, and no letters at random: "RelWithDebInfo" has pieces of three letters and more, "KjHwQpLz" of two.
+    for part in (name, value):
+        pieces = _PIECE_OF_A_NAME.findall(part)
+        if sum(map(len, pieces)) < 3 * len(pieces) or any(
+            len(piece) > 14 or (len(piece) > 4 and 7 * len(_VOWEL.findall(piece)) < len(piece)) for piece in pieces
+        ):
+            return False
+    return len(value) < settings.SHANNON_MIN_LENGTH or calculate_shannon_entropy(value) < threshold
 
 
 def _without_labels_in_entropy_spans(text: str, raw_spans: List[_Span], labeled: List[_Span]) -> List[_Span]:
@@ -2554,15 +2582,38 @@ def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: A
     return [span if span[3] else (*span[:3], text[span[0] : span[1]]) for span in joined]
 
 
+_ZEROS_AND_ONES_TYPES = syntax_hashes.ID_EXEMPT_TYPES | {"BASE64_OBFUSCATED_PII"}
+_ISBN_BEFORE = re.compile(r"(?i:\bISBN(?:-?1[03])?)[ :#=\"']{0,4}\Z")
+_ISBN = re.compile(r"97[89][- ]?[0-9](?:[- ]?[0-9]){8}[- ]?[0-9]|[0-9](?:[- ]?[0-9]){8}[- ]?[0-9xX]?")
+
+
+def _no_ones_number(text: str, span: _Span) -> bool:
+    """Whether the number `span` is of zeros and ones only, or the number of a book after "ISBN"."""
+    start, _end, entity_type, matched = span
+    if set(filter(str.isalnum, matched)) <= {"0", "1"}:
+        return True
+    return entity_type != "BASE64_OBFUSCATED_PII" and bool(
+        _ISBN.fullmatch(matched.strip()) and _ISBN_BEFORE.search(text, max(0, start - 16), start)
+    )
+
+
+def _is_card(digits: str) -> bool:
+    return _is_payment_iin(digits) and _luhn_ok(digits)
+
+
 def _without_hashes_and_ids(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans` without what the entropy and digit-run detectors found inside a hash whose
     syntax says it is one ("sha256:<hex>", "commit <hex>", see syntax_hashes) or inside a
     UUID. Only a span wholly inside one is left out. SYNTAX_HASHES=redact keeps the hashes
-    as before."""
+    as before. A number of zeros and ones ("00000000", "10110010 01100111") is no one's, and a number
+    after "ISBN" is a book's."""
     found = {span[2] for span in raw_spans}
     if found & syntax_hashes.ID_EXEMPT_TYPES:
+        as_written = None if settings.REDACT_LOOKALIKES else _is_card
+        if as_written:
+            raw_spans = [span for span in raw_spans if span[2] not in _ZEROS_AND_ONES_TYPES or not _no_ones_number(text, span)]
         raw_spans = syntax_hashes.without_regions(
-            raw_spans, syntax_hashes.uuid_regions(text), syntax_hashes.ID_EXEMPT_TYPES
+            raw_spans, syntax_hashes.uuid_regions(text, as_written), syntax_hashes.ID_EXEMPT_TYPES
         )
     if found & syntax_hashes.HASH_EXEMPT_TYPES and settings.SYNTAX_HASHES == "keep":
         raw_spans = syntax_hashes.without_regions(
@@ -4574,9 +4625,10 @@ class PIIEngine:
                         entropy = calculate_shannon_entropy(token)
                         is_hex = all(c in "0123456789abcdefABCDEF" for c in token)
                         # Standard Base64/alphanumeric secrets (>= 4.5 bits) or high-entropy Hex tokens (>= 3.4 bits on >= 24 chars)
-                        if entropy >= self.entropy_threshold or (
-                            is_hex and len(token) >= 24 and entropy >= 3.4
-                        ):
+                        if (
+                            entropy >= self.entropy_threshold
+                            and (formats_of_1_8 or not _a_setting_of_words(token, self.entropy_threshold))
+                        ) or (is_hex and len(token) >= 24 and entropy >= 3.4):
                             raw_spans.append(
                                 (
                                     offset + match.start(),
