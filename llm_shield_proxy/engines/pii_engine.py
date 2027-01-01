@@ -2587,13 +2587,25 @@ _ISBN_BEFORE = re.compile(r"(?i:\bISBN(?:-?1[03])?)[ :#=\"']{0,4}\Z")
 _ISBN = re.compile(r"97[89][- ]?[0-9](?:[- ]?[0-9]){8}[- ]?[0-9]|[0-9](?:[- ]?[0-9]){8}[- ]?[0-9xX]?")
 
 
+def _isbn_ok(written: str) -> bool:
+    """Whether a number after "ISBN" has the 978 or 979 of a book, or the right check digit of an older, ten-digit
+    one: "ISBN: 4155550123" can be a phone number."""
+    digits = [10 if one in "xX" else int(one) for one in written if one in "0123456789xX"]
+    if digits[:2] == [9, 7] and len(digits) >= 13:
+        return True
+    return len(digits) >= 10 and sum(digit * (10 - place) for place, digit in enumerate(digits[:10])) % 11 == 0
+
+
 def _no_ones_number(text: str, span: _Span) -> bool:
     """Whether the number `span` is of zeros and ones only, or the number of a book after "ISBN"."""
     start, _end, entity_type, matched = span
     if set(filter(str.isalnum, matched)) <= {"0", "1"}:
         return True
-    return entity_type != "BASE64_OBFUSCATED_PII" and bool(
-        _ISBN.fullmatch(matched.strip()) and _ISBN_BEFORE.search(text, max(0, start - 16), start)
+    return (
+        entity_type != "BASE64_OBFUSCATED_PII"
+        and _ISBN.fullmatch(matched.strip()) is not None
+        and _ISBN_BEFORE.search(text, max(0, start - 16), start) is not None
+        and _isbn_ok(matched + text[start + len(matched) : start + len(matched) + 2])
     )
 
 
