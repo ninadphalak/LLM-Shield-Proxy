@@ -19,6 +19,14 @@ Change = Tuple[int, int, str]
 # be read on their own.
 _RUN = re.compile(r"[\x00-\x7f]?[^\x00-\x7f]+")
 
+# A joiner that is part of the writing: in an emoji of several, and in a word of Arabic, Persian, an Indian
+# language, Burmese or Khmer. One between two such characters hides no text, as a run of them could.
+_EMOJI = "\u2190-\u2bff\ufe0f\U0001f000-\U0001faff"
+_LETTERS = "\u0620-\u065f\u066e-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\u0900-\u0dff\u1000-\u109f\u1780-\u17d3"
+WRITTEN_JOINER = re.compile(
+    f"(?<=[{_EMOJI}])\u200d(?=[{_EMOJI}])|(?<=[{_LETTERS}])[\u200c\u200d](?=[{_LETTERS}])"
+)
+
 
 @functools.lru_cache(maxsize=4096)
 def _joins(char: str) -> bool:

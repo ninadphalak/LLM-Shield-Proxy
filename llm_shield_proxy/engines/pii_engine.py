@@ -39,7 +39,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.core.written_text import between, changes
+from llm_shield_proxy.core.written_text import WRITTEN_JOINER, between, changes
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.json_text import (
@@ -2244,12 +2244,16 @@ def _as_written(text: str, normalized: str) -> str:
     """The text less its invisible characters: what is forwarded, but for the values that are replaced.
 
     NFKC is for the detectors only: a full-width comma, a circled digit or a ligature is kept. The invisible characters are still removed (INVISIBLE_CHARS_PATTERN): they
-    can carry a value no detector reads, such as ASCII written in tag characters.
+    can carry a value no detector reads, such as ASCII written in tag characters. A joiner in a word or
+    an emoji is part of the writing and stays (WRITTEN_JOINER).
     `normalized` is normalize_and_desmuggle(text); when it equals `text`, so does the result.
     """
     if normalized == text:
         return text
-    return INVISIBLE_CHARS_PATTERN.sub("", text)
+    joiners = {match.start() for match in WRITTEN_JOINER.finditer(text)}
+    if not joiners:
+        return INVISIBLE_CHARS_PATTERN.sub("", text)
+    return INVISIBLE_CHARS_PATTERN.sub(lambda match: match[0] if match.start() in joiners else "", text)
 
 
 def calculate_shannon_entropy(text: str) -> float:
