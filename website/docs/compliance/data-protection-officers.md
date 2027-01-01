@@ -18,9 +18,11 @@ before you rely on them.
 - It replaces the values it detects before a request goes to the AI provider, and puts the real
   values back in the reply.
 - What the provider receives can still be personal data. Treat it as such.
-- It does not find everything. Names are not found until you set up a name model. National ID
-  and VAT numbers of EU countries have no detector of their own.
-- It keeps the real values for a limited time, in clear text, on your side.
+- It does not find everything. Names are not found until you set up a name model. From 1.18.0 it
+  finds VAT numbers of the EU member states and the national ID numbers of some of them. The
+  [list of types](/docs/features/data-protection-pii-redaction/supported-pii-types) says which.
+- It keeps the real values for a limited time on your side, in clear text unless you turn on
+  [encryption](/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault) for Redis.
 
 ## What the provider receives
 
@@ -85,8 +87,8 @@ proxy one measure among others, not the whole answer.
 | What | Where | How long by default |
 | --- | --- | --- |
 | A request that is being handled | Memory of the proxy | Until it is answered |
-| Values of a session (`X-Session-ID`) | Memory, or Redis if you connect it. Clear text | 1 hour after the last use |
-| Values kept for the next turn of an OpenAI Responses conversation | The same place. Clear text | 8 hours after the last use |
+| Values of a session (`X-Session-ID`) | Memory, or Redis if you connect it. Clear text, in Redis unless you encrypt it | 1 hour after the last use |
+| Values kept for the next turn of an OpenAI Responses conversation | The same place, in the same form | 8 hours after the last use |
 | A marker that such a turn existed. A hash, with no real value | The same place | 30 days |
 | Audit records. No values, but a fingerprint of the caller's key and a session reference | Standard output, or files you choose | Until you delete them |
 
@@ -156,7 +158,8 @@ Change the words in brackets, and check each sentence against your own settings.
    data.
 2. Ask if [name detection](/docs/features/data-protection-pii-redaction/bring-your-own-name-model) is
    on, and which service sees the text for it.
-3. Read what the proxy [does not find](/docs/limitations). For a national ID or customer number, a
+3. Read what the proxy [does not find](/docs/limitations). For a national ID that is not in the
+   [list of types](/docs/features/data-protection-pii-redaction/supported-pii-types), or a customer number, a
    [custom pattern](/docs/features/data-protection-pii-redaction/bring-your-own-regex-byor-custom-rules)
    can be added.
 4. Check that applications cannot reach the provider without the proxy.
