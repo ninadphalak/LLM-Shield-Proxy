@@ -2991,8 +2991,10 @@ async def _proxy_catch_all_internal(
                     attempt_error_body: Optional[bytes] = None
                     try:
                         await _sign_for_bedrock(req, aws_sign)
-                        upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
-                            http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                        upstream_res, attempt_error_body = await chat.sending(
+                            upstream_io.send_stream_bounded(
+                                http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                            )
                         )
                         upstream_res.raise_for_status()
                         break
@@ -3196,11 +3198,13 @@ async def _proxy_catch_all_internal(
                             extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
                         )
                         await _sign_for_bedrock(req, aws_sign)
-                        upstream_res, upstream_body = await upstream_io.send_bounded(
-                            http_client,
-                            req,
-                            _UPSTREAM_ERROR_MAX_BODY_BYTES,
-                            client_receive=request.receive,
+                        upstream_res, upstream_body = await chat.sending(
+                            upstream_io.send_bounded(
+                                http_client,
+                                req,
+                                _UPSTREAM_ERROR_MAX_BODY_BYTES,
+                                client_receive=request.receive,
+                            )
                         )
                         upstream_res.raise_for_status()
                         break

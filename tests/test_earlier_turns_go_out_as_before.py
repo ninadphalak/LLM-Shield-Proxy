@@ -524,6 +524,31 @@ def test_in_a_history_from_elsewhere_the_value_is_hidden_everywhere(echo, sessio
         assert value not in json.dumps(body)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "failure, sent", [(httpx.ConnectError("refused"), False), (httpx.ConnectTimeout("slow"), False), (httpx.ReadError("lost"), True), (500, True)]
+)
+def test_a_message_that_did_not_reach_the_provider_was_not_sent(echo, monkeypatch, httpx_mock, failure, sent, stream):
+    monkeypatch.setattr(settings, "MAX_RETRIES", 0)
+    first, later = GIVEN_AWAY["token"]
+    history = [{"role": "user", "content": first}]
+    httpx_mock.reset()
+
+    def provider(request):
+        if isinstance(failure, Exception):
+            raise failure
+        return httpx.Response(failure, json={})
+
+    httpx_mock.add_callback(provider, is_reusable=True)
+    assert _ask(echo, history, stream=stream).status_code >= 500
+    httpx_mock.reset()
+    httpx_mock.add_callback(lambda request: echo.bodies.append(json.loads(request.content)) or httpx.Response(200, json={}))
+    _ask(echo, history + [{"role": "assistant", "content": "Hm."}, {"role": "user", "content": later}])
+    (body,) = echo.bodies
+    assert (TOKEN in json.dumps(body["messages"][0])) is sent
+    assert TOKEN not in json.dumps(body["messages"][2])
+
+
 def test_a_changed_or_new_message_gets_no_old_text(echo):
     first, later = GIVEN_AWAY["token"]
     said = [{"role": "assistant", "content": "ok"}, {"role": "user", "content": later}]

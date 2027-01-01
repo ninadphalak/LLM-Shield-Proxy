@@ -4,7 +4,7 @@ A chat is sent whole on every turn. When something in it changes, every provider
 again, and Claude's API refuses the request: it signs its thinking, a signed block must come back with
 the text it was written with, and for the newer models so must all that stands before the block.
 
-**What was sent.** For each request the proxy remembers a hash of each message as it went out. When a
+**What was sent.** For each request that reached the provider the proxy remembers a hash of each message as it went out. When a
 later message gives a value away that an earlier one holds ("the token is abcd1234"), the value is
 replaced from there on, and a message that went out before stays as it was sent (engines/sent_turns).
 
@@ -37,13 +37,16 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Tuple, TypeVar
+
+import httpx
 
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import sent_turns
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 _REDIS_PREFIX = "vault:turns:v1:"
 _STORE_WAIT_SECONDS = 1.0
@@ -329,6 +332,7 @@ class Chat:
         self._as_sent: List[str] = []  # hashes of it (_hashes)
         self._ends: List[int] = []
         self._scan_changed = False
+        self._request: Dict[bytes, bytes] = {}  # what to remember of it once it is sent
         self._left_out: List[str] = []  # the signatures of blocks the provider refused
 
     async def look_up(self, body: bytes) -> None:
@@ -360,7 +364,7 @@ class Chat:
             logger.warning("Earlier turns of a chat could not be looked up (%s)", type(exc).__name__)
 
     async def scanned(self, body: bytes, scanned: Any) -> None:
-        """After the scan: remembers how the messages go out, and gives the signed blocks of `scanned`
+        """After the scan: notes how the messages go out (sending), and gives the signed blocks of `scanned`
         the provider's text again."""
         sent_turns.current.set(None)
         try:
@@ -386,7 +390,24 @@ class Chat:
                 if key != name and isinstance(value, (str, dict, list)) and key in self._sent
             },
         })  # fmt: skip
-        await self._write({self._name("request", self._as_sent[number]): jsonio.dumps(entry)})
+        self._request = {self._name("request", self._as_sent[number]): jsonio.dumps(entry)}
+
+    async def sending(self, answer: Awaitable[_T]) -> _T:
+        """`answer`, which sends the request. Its messages count as sent, unless the provider was not reached:
+        a value that only the next request gives away is then replaced in them too."""
+        reached = True
+        try:
+            return await answer
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            reached = False
+            raise
+        finally:
+            if reached and self._request:
+                request, self._request = self._request, {}
+                try:
+                    await self._write(request)
+                except Exception as exc:  # noqa: BLE001  # the next request is then scanned as if it were the first
+                    logger.warning("The messages sent could not be remembered (%s)", type(exc).__name__)
 
     async def _put_back(self, size: int, scanned: Any) -> None:
         sent_runs, scanned_runs = await _run(size, _all_runs, self._sent), await _run(size, _all_runs, scanned)
