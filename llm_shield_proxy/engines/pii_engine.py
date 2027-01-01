@@ -39,7 +39,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
-from llm_shield_proxy.core.written_text import WRITTEN_JOINER, between, changes
+from llm_shield_proxy.core.written_text import between, changes
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
 from llm_shield_proxy.engines.json_text import (
@@ -99,6 +99,14 @@ INVISIBLE_CHARS_PATTERN: re.Pattern[str] = re.compile(
     "\uFFA0"  # halfwidth Hangul filler
     "\U000e0000-\U000e007f"  # tag block, the classic ASCII smuggler
     "]"
+)
+# A joiner that is part of the writing: in an emoji of several, and in a word of Arabic, Persian, an Indian
+# language, Burmese or Khmer. One between two such characters hides no text, as a run of them could.
+_EMOJI = "\u2190-\u2bff\ufe0f\U0001f000-\U0001faff"
+_JOINED_LETTERS = "\u0620-\u065f\u066e-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\u0900-\u0dff\u1000-\u109f\u1780-\u17d3"
+_WRITTEN_JOINER: re.Pattern[str] = re.compile(
+    f"(?<=[{_EMOJI}])\u200d(?=[{_EMOJI}])"
+    f"|(?<=[{_JOINED_LETTERS}])[\u200c\u200d](?=[{_JOINED_LETTERS}])"
 )
 
 # Candidate base64 patterns for obfuscated PII smuggling.
@@ -2244,13 +2252,12 @@ def _as_written(text: str, normalized: str) -> str:
     """The text less its invisible characters: what is forwarded, but for the values that are replaced.
 
     NFKC is for the detectors only: a full-width comma, a circled digit or a ligature is kept. The invisible characters are still removed (INVISIBLE_CHARS_PATTERN): they
-    can carry a value no detector reads, such as ASCII written in tag characters. A joiner in a word or
-    an emoji is part of the writing and stays (WRITTEN_JOINER).
+    can carry a value no detector reads, such as ASCII written in tag characters.
     `normalized` is normalize_and_desmuggle(text); when it equals `text`, so does the result.
     """
     if normalized == text:
         return text
-    joiners = {match.start() for match in WRITTEN_JOINER.finditer(text)}
+    joiners = {match.start() for match in _WRITTEN_JOINER.finditer(text)}
     if not joiners:
         return INVISIBLE_CHARS_PATTERN.sub("", text)
     return INVISIBLE_CHARS_PATTERN.sub(lambda match: match[0] if match.start() in joiners else "", text)

@@ -9,8 +9,7 @@ from __future__ import annotations
 import pytest
 
 from llm_shield_proxy import Shield
-from llm_shield_proxy.core.written_text import WRITTEN_JOINER
-from llm_shield_proxy.engines.pii_engine import INVISIBLE_CHARS_PATTERN
+from llm_shield_proxy.engines.pii_engine import _WRITTEN_JOINER, INVISIBLE_CHARS_PATTERN
 
 ZWNJ, ZWJ, EMAIL = "\u200c", "\u200d", "ana@example.com"
 WRITTEN = {
@@ -48,7 +47,7 @@ def test_it_stays_with_and_without_a_value_in_the_text(text):
     ],
 )
 def test_any_other_invisible_character_is_removed(text):
-    assert WRITTEN_JOINER.search(text) is None
+    assert _WRITTEN_JOINER.search(text) is None
     assert Shield().redact(text) == INVISIBLE_CHARS_PATTERN.sub("", text)
 
 
