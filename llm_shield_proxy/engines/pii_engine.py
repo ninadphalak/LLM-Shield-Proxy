@@ -2164,7 +2164,7 @@ _NO_SPACE_TYPES: frozenset[str] = frozenset(
 
 
 def _extend_span_over_digit_run(
-    text: str, end: int, limit: int, *, spaces: bool = True, whole_words: bool = False
+    text: str, end: int, limit: int, *, spaces: bool = True, whole_words: Optional[bool] = False
 ) -> int:
     """Grow a span rightwards while the digit run it ended in continues.
 
@@ -2172,8 +2172,10 @@ def _extend_span_over_digit_run(
     can never create an overlap or steal a neighbouring identifier. With ``whole_words``,
     a group after a separator is taken only when no letter or digit follows it ("_" does
     not count): a span that ends inside a word ("4bae2c7d83") leaves a stand-in glued to
-    the rest of the word, which the reply cannot restore.
+    the rest of the word, which the reply cannot restore. Else the span takes the whole word:
+    in "v0.0.0-20240606120523-5a60cdf6a761" it ended after the last 5, and the version never came back.
     """
+    grown_from = end
     separators = _DIGIT_RUN_SEPARATORS if spaces else _DIGIT_RUN_SEPARATORS.replace(" ", "")
     while end < limit and text[end].isdigit():
         end += 1
@@ -2184,6 +2186,9 @@ def _extend_span_over_digit_run(
         if whole_words and group_end < limit and text[group_end].isalnum():
             break
         end = group_end
+    if end > grown_from and whole_words is False:
+        while end < limit and _NOT_IN_A_WORD.match(text, end) is None:
+            end += 1
     return end
 
 
@@ -2611,7 +2616,7 @@ _IDENTITY_WORDS = re.compile(
     r"national id|id number|identity|tax|taxes|irs|w-2|w2|(?<![0-9.,])1099(?![0-9]))(?![a-z])"
 )
 _CARD_WORDS = re.compile(
-    r"(?i)(?<![a-z])(?:card|cards|visa|mastercard|amex|discover|cc|ccn|pan|credit|debit|payment|"
+    r"(?i)(?<![a-z])(?:card|cards|visa|mastercard|amex|discover|(?<![0-9])cc(?![0-9])|ccn|pan|credit|debit|payment|"
     r"billing|charge)(?![a-z])"
 )
 # The words that say a bare number is an identity, account or card number whatever its length. Tax
@@ -2925,6 +2930,31 @@ _PHONE_BEFORE = re.compile(
 )
 
 
+# The day, and mostly the time, in the name of a build or a file: "v0.0.0-20240606120523-5a60cdf6a761" (Go),
+# "app:20240205-244401-001909f", "backup-20260101-084410.tar.gz". No card starts with 19 or 20.
+_DAY = r"(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])"
+_DAY_AND_TIME = re.compile(r"(?:[0-9]{1,3}[-.])?" + _DAY + r"(?:-?[0-9]{6,9})(?![0-9])")
+_BUILD_DAY = re.compile(_DAY + r"(?![0-9])")
+_BUILD_BEFORE = re.compile(r"[A-Za-z0-9]")
+
+
+def _a_build_date(text: str, span: _Span, about: "_WordsAbout") -> bool:
+    """Whether a card shape starts with a day and a time, or a phone is a day, also in "1.2.3+20260101"."""
+    start, end, entity_type, matched = span
+    if entity_type == "CREDIT_CARD":
+        if _DAY_AND_TIME.match(matched) is None:
+            return False
+    elif entity_type != "PHONE":
+        return False
+    elif matched[0] == "+" or text[max(0, start - 1) : start] == "+":
+        plus = text.index("+", max(0, start - 1))
+        if not plus or _BUILD_BEFORE.match(text, plus - 1, plus) is None or _BUILD_DAY.match(text, plus + 1) is None:
+            return False
+    elif _BUILD_DAY.fullmatch(matched) is None:
+        return False
+    return not about.near(start, end, _PHONE_WORDS, _CARD_WORDS)
+
+
 def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
     """Whether a phone shape of digits, spaces and dots only has no more of a phone than its length.
 
@@ -3183,7 +3213,7 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
 
     raw_spans = _phones_in_a_cell(text, raw_spans)
     about = _WordsAbout(text)
-    lookalikes = [_lookalike(text, span, about) for span in raw_spans]
+    lookalikes = [_a_build_date(text, span, about) or _lookalike(text, span, about) for span in raw_spans]
     if not any(lookalikes):
         return raw_spans
     # A number that a word gave away is replaced in every place of the text.
@@ -3458,7 +3488,7 @@ def _resolve_overlaps(
         ):
             limit = non_overlapping[index + 1][0] if index + 1 < len(non_overlapping) else len(text)
             if formats_of_1_8:
-                grown = _extend_span_over_digit_run(text, end, limit)
+                grown = _extend_span_over_digit_run(text, end, limit, whole_words=None)
             else:
                 key = entity_type in _NO_SPACE_TYPES
                 grown = _extend_span_over_digit_run(text, end, limit, spaces=not key, whole_words=key)
