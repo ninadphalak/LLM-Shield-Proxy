@@ -80,6 +80,7 @@ from llm_shield_proxy.engines.pii_engine import (
 )
 from llm_shield_proxy.engines.request_scan import CLIENT_SHAPE_ERRORS
 from llm_shield_proxy.engines.vault import VaultStore, vault_store
+from llm_shield_proxy.middleware.fresh_request import FreshRequest
 from llm_shield_proxy.observability.audit import AuditLogger, audit_router, route_rule_ctx, upstream_provider_ctx
 from llm_shield_proxy.observability.hpack_log_guard import silence_hpack_logs
 from llm_shield_proxy.observability.log_safety import (
@@ -841,9 +842,11 @@ async def security_and_tracing_middleware(request: Request, call_next: Any) -> R
                 app_state.shutdown_event.set()
 
 
-# Outermost layer: the access-log filter reads the request's scanned target from its state, and what
+# The access-log filter reads the request's scanned target from its state, and what
 # the request sent as written is kept until its reply, streamed or not, has been sent.
 app.add_middleware(url_scan.LogStateMiddleware)
+# Outermost layer.
+app.add_middleware(FreshRequest)
 
 
 def _route_paths(routes: Any) -> Iterator[str]:

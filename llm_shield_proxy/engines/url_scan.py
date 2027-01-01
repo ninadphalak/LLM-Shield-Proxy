@@ -319,7 +319,7 @@ def logged_target(state: Any, target: str, fixed_paths: frozenset = frozenset())
 
 
 class LogStateMiddleware:
-    """Outermost ASGI layer: makes the request's scope state readable by the access-log
+    """ASGI layer around the routes: makes the request's scope state readable by the access-log
     filter, which uvicorn calls in the request's task when the answer starts. It also opens and
     empties the values the request sent as written (sent_values): the layers inside it that are
     HTTP middlewares return before a streamed reply is sent."""
