@@ -2529,7 +2529,7 @@ def _request_text(text: str, spans: List[_Span], tokens: List[str], vault: Any, 
     """What the provider gets for `text`. `tokens` as the vault gave them: keep_json quotes here only."""
     sent = _with_tokens(text, *keep_json(text, spans, tokens))
     if restorable:
-        note_own_urls(vault, text, sent, tokens)
+        note_own_urls(vault, text, sent)
     return sent
 
 
@@ -5181,7 +5181,7 @@ class PIIEngine:
                 rest = start
             result = working[:rest] + "".join(reversed(pieces))
             if restorable:
-                note_own_urls(vault, working, result, pieces[1::2][::-1])
+                note_own_urls(vault, working, result)
         if memo is not None:
             memo[(value, restorable, url)] = result
         return result

@@ -23,7 +23,8 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
-from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
+from itertools import islice
+from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 # The longest URL of a request that is remembered, and how much of them one session keeps.
 MAX_OWN_URL = 2048
@@ -555,7 +556,7 @@ _WRITTEN_BREAK = re.compile(r"\\+[nrt]")
 _LINE_BREAK = re.compile(r"[\r\n\t]|\\+[nrt]")
 _BLANKS = re.compile(r"[\s\\]+")
 _MAX_LINE = 96  # characters of a line before a value
-_MAX_LINES = 128
+_MAX_LINES = 1024
 _LINE = "\n"  # starts an entry of `OwnUrls` that is the start of a line
 
 
@@ -587,7 +588,8 @@ class OwnUrls:
 
     def __init__(self) -> None:
         self._urls: Dict[str, None] = {}
-        self._characters = 0
+        self._lines: Dict[str, None] = {}  # see `note_lines`
+        self._characters = {False: 0, True: 0}  # of the URLs and of the lines
         self._lock = threading.Lock()
 
     def note(self, before: str, after: str) -> Tuple[List[str], List[str]]:
@@ -606,23 +608,25 @@ class OwnUrls:
         return self.add(changed)
 
     def add(self, urls: Iterable[str]) -> Tuple[List[str], List[str]]:
-        """Remembers `urls`, the newest last."""
+        """Remembers `urls`, the newest last. An entry that starts with `_LINE` is the start of a line."""
         new: List[str] = []
         dropped: List[str] = []
         with self._lock:
             for url in urls:
-                if url in self._urls:
-                    del self._urls[url]  # added again as the newest
+                is_line = url.startswith(_LINE)
+                kept = self._lines if is_line else self._urls
+                if url in kept:
+                    del kept[url]  # added again as the newest
                 else:
-                    self._characters += len(url)
+                    self._characters[is_line] += len(url)
                     new.append(url)
-                self._urls[url] = None
-            lines = [url for url in self._urls if url.startswith(_LINE)] if new and new[-1].startswith(_LINE) else []
-            while len(self._urls) > _MAX_OWN_URLS or self._characters > _MAX_OWN_CHARACTERS or len(lines) > _MAX_LINES:
-                oldest = lines.pop(0) if len(lines) > _MAX_LINES else next(iter(self._urls))
-                del self._urls[oldest]
-                self._characters -= len(oldest)
-                dropped.append(oldest)
+                kept[url] = None
+            for is_line, kept, most in ((False, self._urls, _MAX_OWN_URLS), (True, self._lines, _MAX_LINES)):
+                while len(kept) > most or self._characters[is_line] > _MAX_OWN_CHARACTERS:
+                    oldest = next(iter(kept))
+                    del kept[oldest]
+                    self._characters[is_line] -= len(oldest)
+                    dropped.append(oldest)
         return new, dropped
 
     def listed(self) -> List[str]:
@@ -630,25 +634,23 @@ class OwnUrls:
         with self._lock:
             return list(self._urls)
 
-    def note_lines(self, text: str, tokens: Iterable[str]) -> Tuple[List[str], List[str]]:
-        """Remembers how the lines of `text`, as the provider received it, start up to their stand-ins.
+    def entries(self) -> List[str]:
+        """All that `add` needs to remember the same."""
+        with self._lock:
+            return [*self._urls, *self._lines]
+
+    def note_lines(self, text: str, stand_ins: Iterable[Tuple[int, int]]) -> Tuple[List[str], List[str]]:
+        """Remembers how the lines of `text`, as the provider received it, start up to their `stand_ins`.
 
         In a string of source code a whole file is one run of text, so a URL in it reads on through `\\n` into the next
         lines: `"APP_URL=https://a.example\\nADMIN_EMAIL=<value>"`."""
-        at = 0
-        lines: Dict[str, None] = {}
-        for token in tokens if "://" in text else ():
-            if (start := text.find(token, at)) < 0 or len(lines) == _MAX_LINES // 2:
-                break
-            at = start + len(token)
-            lines[_line_up_to(text, start, at)] = None
-        return self.add(lines)
+        return self.add([_line_up_to(text, start, end) for start, end in islice(stand_ins, _MAX_LINES)])
 
     def holds_line(self, text: str, url: int, value: int, end: int) -> bool:
         """Whether the value at `value` to `end` is in a line after the URL that starts at `url`, and the caller sent a line
         that starts so."""
         after_a_break = _WRITTEN_BREAK.search(text, max(url, value - 4 * _MAX_LINE), value) is not None
-        return after_a_break and _line_up_to(text, value, end) in self._urls
+        return after_a_break and _line_up_to(text, value, end) in self._lines
 
     def holds(self, url: str, value_end: Optional[int] = None) -> bool:
         """Whether `url`, with a value that ends at `value_end`, is one of these."""
@@ -684,10 +686,13 @@ def _urls_of(text: str) -> Iterator[str]:
         url = _url_at(text, url[2], json_text)
 
 
-def note_own_urls(vault: object, before: str, after: str, tokens: Sequence[str] = ()) -> None:
-    """For the request scan: `after` is what the provider gets for `before`, with `tokens` in it, in order."""
+def note_own_urls(vault: object, before: str, after: str) -> None:
+    """For the request scan: `after` is what the provider gets for `before`."""
     urls = getattr(vault, "own_urls", None)
     if urls is not None:
-        for new, dropped in (urls.note(before, after), urls.note_lines(after, tokens)):
+        changes = [urls.note(before, after)]
+        if "://" in after:
+            changes.append(urls.note_lines(after, vault.stand_ins_in(after)))  # type: ignore[attr-defined]
+        for new, dropped in changes:
             if new:
                 vault.own_urls_changed(new, dropped)  # type: ignore[attr-defined]

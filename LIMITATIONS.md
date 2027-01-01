@@ -480,7 +480,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   characters each and 65,536 in all. A reply gets the values back in exactly such a URL, when a space,
   punctuation, an HTML tag or an escape of source code (`\n`) follows it. Source code in a tool call
   can hold a whole file in one string, with `\n` for its line breaks. There a value in a line after a URL
-  is restored when the caller sent a line that starts the same, up to the value: the newest 128 are
+  is restored when the caller sent a line that starts the same, up to the value: the newest 1,024 are
   remembered. In an answer it shows a placeholder, because a link that a client shows can read on over
   the `\n`. In a stream,
   the rest of the reply waits while a URL can still become one of these. The URLs are kept with
