@@ -3052,6 +3052,15 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         # Next to a card word it is still replaced, typo or not.
         # A time in milliseconds passes Luhn one time in ten, and no card of 13 digits starts with 1.
         digits = "".join(character for character in matched if character.isdigit())
+        # The cells of a table: numbers with one space between them, in no groups of a card.
+        cells = matched.split()
+        if "-" not in matched and all(map(str.isdigit, cells)) and not _groups_of_a_card(list(map(len, cells))):
+            return (
+                _LONG_PHONE_IN_GROUPS.fullmatch(matched.rstrip()) is None
+                and _MOBILE_WITH_COUNTRY_CODE.fullmatch(matched) is None
+                and len(digits) >= _CARD_MIN_DIGITS
+                and not about.near(start, end, _CARD_WORDS)
+            )
         return (
             _LONG_PHONE_IN_GROUPS.fullmatch(matched.rstrip(" -")) is None
             and _MOBILE_WITH_COUNTRY_CODE.fullmatch(matched) is None
@@ -3095,6 +3104,14 @@ _DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH + r"?[0-9]){1,23}")
 _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
 
 
+def _groups_of_a_card(lengths: List[int]) -> bool:
+    """Whether somebody writes a card in groups of so many digits: in one run, 4-4-4-4, 4-6-5 or 8-8.
+    The columns of `df` and `ps aux` ("264212084 11912392", "5 1865252 744920") are no such groups."""
+    if len(lengths) < 2 or lengths in ([8, 8], [4, 6, 4], [4, 6, 5]):
+        return True
+    return len(lengths) > 3 and set(lengths[:-1]) == {4} and lengths[-1] <= 7
+
+
 def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     """The card number inside a card-shaped `span` that is no card as a whole, or None.
 
@@ -3135,6 +3152,10 @@ def _card_inside(text: str, span: _Span) -> Optional[_Span]:
             if stray_after > _MAX_STRAY_DIGITS or (stray_before and stray_after):
                 continue
             if last == len(groups) - 1 and not whole:
+                continue
+            if last > first and not _groups_of_a_card(
+                [groups[first][1] - at, *(right - left for left, right in groups[first + 1 : last]), _at + 1 - groups[last][0]]
+            ):
                 continue
             # A card with nothing glued to it counts at any length, as one that stands alone does.
             alone = known_issuer and not stray_before and not stray_after

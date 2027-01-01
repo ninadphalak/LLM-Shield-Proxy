@@ -67,6 +67,40 @@ def test_a_lookalike_reaches_the_provider_unchanged(text, httpx_mock):
     assert _forwarded(text, httpx_mock) == text
 
 
+# The cells of a table with one space between them. Together they have as many digits as a card.
+COLUMNS = {
+    "df": "Filesystem 1K-blocks Used Available\n/dev/vda 264212084 11912392 252248700 5% /",
+    "df, valid as a card": "/dev/vda 411111111 1111111 252248700 5% /",
+    "ps aux": "root 4511 12.5 1865252 744920 ? Sl\nroot 412 4 756856 561012 ? Ss",
+    "/proc/net/dev": "  eth0: 1168503763 1844062    0    0    0",
+    "/proc/diskstats": "  7 0 loop0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0",
+    "/proc/stat": "cpu  614974 0 30466 231685 13610 0 1362 176 0 0",
+    "cksum": "3641643256 5046 /etc/host.conf",
+    "a sum": "1 865252 744920 51",
+}
+
+
+@pytest.mark.parametrize("name", COLUMNS)
+def test_the_columns_of_a_table_are_sent_as_written(name, httpx_mock):
+    assert _forwarded(COLUMNS[name], httpx_mock) == COLUMNS[name]
+
+
+@pytest.mark.parametrize("separator", [" ", "-"])
+@pytest.mark.parametrize(
+    "groups",
+    ["4111 1111 1111 1111", "3782 822463 10005", "3056 930902 5904", "41111111 11111111", "6304 0000 0000 0000 000"],
+)
+@pytest.mark.parametrize("line", ["{}", "5 {}", "264212084 {} 5%", "card {}", "a {}, b"])
+def test_a_card_in_its_groups_is_still_replaced(line, groups, separator, httpx_mock):
+    sent = _forwarded(line.format(groups.replace(" ", separator)), httpx_mock)
+    assert not any(group in sent for group in groups.replace("-", " ").split()), sent
+
+
+@pytest.mark.parametrize("text", ["card 411111 1111111111", "visa: 41111 11111 111111"])
+def test_a_card_in_other_groups_next_to_a_card_word_is_replaced(text, httpx_mock):
+    assert "11111" not in _forwarded(text, httpx_mock)
+
+
 # --- The real values of the same shapes are still replaced -------------------------------------
 
 STILL_REPLACED = {
@@ -176,7 +210,7 @@ STRADDLED = [
     ("2026-12-21 3782 822463 10005", "2026-12-21 [CREDIT_CARD_1]"),
     ("2200353491736325 12/28 ok", "[CREDIT_CARD_1]/28 ok"),  # Mir, with digits only after it
     # "491979 08691 2026-12" passes the card checks by chance, and starts inside the card.
-    ("28 123 83776 491979 08691 2026-12 ok", "28 [CREDIT_CARD_1] ok"),
+    ("28 123 83776 491979 08691 2026-12 ok", "28 123 [CREDIT_CARD_1][PHONE_1] ok"),
     ("2026-12-21-3782-822463-10005 ok", "2026-12-21-[CREDIT_CARD_1] ok"),
     ("2026-12-21 13782 822463 10005 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
     ("2026-12-21 3782-822463-100051 ok", "2026-12-21 [CREDIT_CARD_1] ok"),
