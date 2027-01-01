@@ -3107,17 +3107,28 @@ _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
 
 
 _TWO_NUMBERS = re.compile(r"[1-9][0-9]* [1-9][0-9]*")
-_CELLS_BEFORE = re.compile(r"(?<![^\s])(?:(?:0|[1-9][0-9]{0,18}) {1,8}){1,12}\Z")
-_CELLS_AFTER = re.compile(r"(?: {1,8}(?:0|[1-9][0-9]{0,18})){1,12}(?!\S)")
+
+
+def _whole_numbers(words: List[str]) -> List[str]:
+    """The first of `words` up to one that is no whole number, as a table writes one."""
+    numbers = []
+    for word in words:
+        if not (word.isascii() and word.isdigit()) or (word[0] == "0" and word != "0"):
+            break
+        numbers.append(word)
+    return numbers
 
 
 def _two_cells(text: str, start: int, end: int, matched: str) -> bool:
     """Whether a phone shape is two cells in a row of at least four whole numbers: "5357 570 8742833 15567"."""
     if _TWO_NUMBERS.fullmatch(matched) is None:
         return False
-    before = _CELLS_BEFORE.search(text, max(0, start - 80), start)
-    after = _CELLS_AFTER.match(text, end, min(len(text), end + 80))
-    row = ((before[0] if before else "") + matched + (after[0] if after else "")).split()
+    before, after = text[max(0, start - 80) : start].rpartition("\n")[2], text[end : end + 80].partition("\n")[0]
+    row = [
+        *(_whole_numbers(before.split()[::-1])[::-1] if before.endswith(" ") else []),
+        *matched.split(),
+        *(_whole_numbers(after.split()) if after.startswith(" ") else []),
+    ]
     return len(row) > 3 and not _groups_of_a_card(list(map(len, row)))
 
 
