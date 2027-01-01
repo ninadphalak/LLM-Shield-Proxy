@@ -11,6 +11,7 @@ import random
 import pytest
 
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import Vault
 
 COUNTED = [
     "Write an essay of {} words.",
@@ -76,3 +77,17 @@ def test_a_number_that_says_what_it_counts_is_sent_as_written(text):
 )
 def test_a_phone_number_is_still_replaced(text, phone):
     assert any(phone in span[3] for span in pii_engine.detect_spans(text))
+
+
+@pytest.mark.parametrize("text", ["Reach me on 4155550123 days or evenings", "4155550123 per WhatsApp", "I am on 4155550123 weeks 2 to 5"])
+def test_a_phone_number_before_when_or_how_to_call_is_replaced(text):
+    assert "4155550123" not in pii_engine.redact_text(text, Vault(synthetic=True, session_id="s"))
+
+
+@pytest.mark.parametrize("sign", [",", " | ", "\t"])
+def test_round_numbers_in_a_phone_column_are_replaced(sign):
+    rows = [["name", "phone", "size"], ["Ana Lima", "555-1200", "500-1000"], ["Bo Holt", "800-1500", "700-1500"]]
+    sent = pii_engine.redact_text("\n".join(sign.join(row) for row in rows), Vault(synthetic=True, session_id="s"))
+    cells = [line.split(sign) for line in sent.split("\n")]
+    assert cells[1][1] != "555-1200" and cells[2][1] != "800-1500"
+    assert [row[2] for row in cells] == ["size", "500-1000", "700-1500"]

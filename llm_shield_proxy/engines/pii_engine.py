@@ -3051,14 +3051,20 @@ def _a_range(text: str, start: int, end: int, matched: str, about: "_WordsAbout"
                 return True
     if about.near(start, end, _PHONE_WORDS) or _FIELD_NAMES_A_NUMBER.get():
         return False
+    if not about.near(start, end, _NUMBER_WORDS) and about.say(start, end, False):  # under the heading "phone"
+        return False
     if many or len(numbers[1]) < 3:
         return rounded
     return rounded or first < 200 or _RANGE_BEFORE.search(before) is not None
 
 
+# After a phone number these words say when or how to call: "4155550123 days or evenings", "4155550123 per WhatsApp".
+_WHEN_OR_HOW_AFTER = re.compile(r"[ -](?i:per|days?|weeks|hours|hrs|mins?|minutes?|secs?|seconds?|years?|times|ad|ce|bce?)\b")
+
+
 def _a_count(text: str, start: int, end: int, matched: str) -> bool:
     """Whether a phone shape is one number that says what it counts: "5263041597 bytes", "4238404229 light years"."""
-    if not matched.isdigit() or _UNIT_AFTER.match(text, end) is None:
+    if not matched.isdigit() or _UNIT_AFTER.match(text, end) is None or _WHEN_OR_HOW_AFTER.match(text, end):
         return False
     before = text[max(0, start - 20) : start]
     words = before.rstrip(" .:#(").split()
