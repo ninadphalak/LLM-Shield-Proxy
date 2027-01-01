@@ -3007,8 +3007,10 @@ def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
 def _wrapped(text: str, span: _Span, gap: str) -> bool:
     start, end, _entity_type, matched = span
     if ")" in matched:
-        # "(415)", and the rest on the next line. But "10", a tab and "(415) 680-7863" are two cells.
-        return "+" in text[max(0, start - 1) : end] or matched.index(gap) > matched.index("(" if "(" in matched else ")")
+        # "(415)", and the rest on the next line. But "10", a tab and "(415) 680-7863" are two cells, and the ")" of
+        # "http://localhost:3000)" before a line with a date belongs to a link.
+        opens = text.find("(", max(0, start - 1), end)
+        return "+" in text[max(0, start - 1) : end] or -1 < opens < start + matched.index(gap)
     if _FOUR_FOUR_ACROSS.fullmatch(matched) is not None:
         return _near(text, start, end, _CARD_WORDS)
     if gap == "\t" or sum(character.isdigit() for character in matched) < 10:
