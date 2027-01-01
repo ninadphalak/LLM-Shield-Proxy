@@ -1660,6 +1660,12 @@ def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
         position = max(position, resume)
 
 
+def _fills_its_quotes(text: str, start: int, value_end: int, value: str) -> bool:
+    """Whether the label and its value are one quoted string, as a header of curl is: -H 'X-Api-Key: k9f3zz81'."""
+    mark = text[start - 1 : start]
+    return mark in ("'", '"') and text.startswith((mark, "\\" + mark), value_end) and any(map(str.isdigit, value))
+
+
 def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Optional[Tuple[int, int, str]], int]:
     """The value after the label text[start:end], or None when no literal value follows, and
     where the scan goes on."""
@@ -1729,7 +1735,7 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
         if whole and _is_literal_setting(whole, kind, bare=text[value_start:value_end] or "-", code=code and not colon):
             return (value_start, value_start + len(whole), kind), value_start + len(whole)
     value = text[value_start:value_end]
-    line_ends = bool(quote) or _line_ends(text, value_end)
+    line_ends = bool(quote) or _line_ends(text, value_end) or _fills_its_quotes(text, start, value_end, value)
     listed = listed and code and not (spaced or quote or flag) and _is_word_with_digits(value)
     if listed:  # a password in a settings list, not a variable: judged as if it stood alone
         code, colon, line_ends = False, False, True

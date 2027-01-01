@@ -92,6 +92,14 @@ def test_more_places_of_a_password(text):
         assert value not in _sent(text.format(value)), text
 
 
+@pytest.mark.parametrize("header", ["-H 'X-Api-Key: {}'", '-H "x-auth-token: {}"', "--header 'api_key:{}'", 'sh -c "curl -H \\"X-Api-Key: {}\\" $URL"'])
+def test_a_key_in_a_header_of_curl(header):
+    for key in [*KEYS, KEYS[0] + "cc44dd55ee66"]:
+        assert key not in _sent(f"curl {header.format(key)} https://maps.example.com/v1")
+    for text in ("X-Api-Key: $API_KEY", "token: string", "password: required", "X-Api-Key: YOUR_KEY_1"):
+        assert _sent(f"curl -H '{text}' https://maps.example.com/v1") == f"curl -H '{text}' https://maps.example.com/v1"
+
+
 def test_a_heading_of_two_words_and_a_line_without_a_section():
     for key in KEYS:
         assert key not in _sent(f"| service | API key |\n|---|---|\n| maps | {key} |\n")
