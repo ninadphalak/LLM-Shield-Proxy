@@ -91,6 +91,8 @@ What it does on each run:
   and the folder you run the command in. So a session that you continue there (`claude -c`, `claude
   --resume`, `codex resume`) gets the same stand-ins as before, and the provider's prompt cache and
   Claude's earlier thinking still fit. Two chats in one folder get the same stand-in for the same value.
+  One thing is not carried over: which odd values are passwords. When the agent wrote a summary of a long
+  chat (`/compact`) and the word "password" is not beside the password there, it is sent after you continue.
 - **Sets the defaults this page recommends.** `SYNTAX_HASHES=keep` and `SCAN_CACHE_ENABLED=true`,
   with an `X-Session-ID` for the run sent by the agent (Claude Code through
   `ANTHROPIC_CUSTOM_HEADERS`, Codex through the provider's `http_headers`, Gemini CLI through
