@@ -2109,7 +2109,7 @@ class RequestWalk:
         if budget is not None:
             if not budget.texts:
                 budget.known_before = known.added
-            budget.texts.append(_ReadText(value, value, [], [], True))
+            budget.texts.append(_ReadText(value, value, value, [], [], True))
         return True
 
     def _converse_bytes(

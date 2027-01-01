@@ -84,7 +84,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   with the address. Letters of any other script right before a name in ASCII, however many and of however many
   scripts, are read as the word before the address and are sent, as before. Hebrew and Arabic write "to" and
   "and" that way (`לnancy@example.com`). An accent sent as a character of its own comes back joined to its letter
-  (see the NFKC item below).
+  when it is in the address (see the NFKC item below).
 - Since 1.13.0, in request text, some numbers that only look like a detected type are sent
   unchanged unless a word near them on their line says what they are (`REDACT_LOOKALIKES=false`,
   the default): an ordinary number of 7 to 13 digits (`1204500`, `200 1534`, `Order 857436502`),
@@ -430,8 +430,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 - A real model does rewrite stand-ins, and in `SYNTHETIC` mode the reader can then see a realistic
   value that is not the real one; see
   [what a real model does with stand-ins](website/docs/features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md#what-a-real-model-does-with-stand-ins).
-- A text value in which something is found is forwarded in its normalized form (Unicode NFKC):
-  a full-width comma or a circled digit elsewhere in it reaches the provider as `,` or `1`.
+- A value that is found is read, kept and restored in its normalized form (Unicode NFKC): a phone
+  number in full-width digits comes back in plain ones, and one with no-break spaces with plain
+  spaces. The text around it is forwarded as written. In a name of a field and in an identifier
+  such as a file name, the text around the value is normalized too.
   Zero-width and other invisible characters are removed from the text values that are scanned as
   text, a zero-width joiner in an emoji sequence and a zero-width non-joiner in Persian text
   included. They are not removed from a base64 `data:` URI in which nothing is found, in the part
