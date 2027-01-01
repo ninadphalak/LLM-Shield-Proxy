@@ -23,6 +23,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
+from hashlib import blake2b
 from itertools import islice
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -85,6 +86,7 @@ _LOADED_ON = {
 _END_OF_STYLE = re.compile(r"</style", re.IGNORECASE)
 _END_OF_STYLE_IN_JSON = re.compile(r"""<\\?/style|(?<!\\)\"""", re.IGNORECASE)
 _MAIL_OR_PHONE = re.compile(r"(?:mailto|tel):", re.IGNORECASE)
+_MAIL_OR_PHONE_LINK = re.compile(r"""(?<![a-z0-9+.\-])(?:mailto|tel):[^\s"'<>()\\]{1,600}""", re.IGNORECASE)
 
 
 # In Markdown: what can stand before a definition on its line, the definition, one that is not
@@ -538,6 +540,22 @@ def _parts(url: str) -> Iterator[str]:
     return (part.rstrip(_AFTER_URL).replace("\\/", "/") for part in url.split("]("))
 
 
+_HOST = re.compile(r"(?:[a-z0-9+.\-]{1,32}:)?(?:\\?/){2}([^\s/\\?#\]()<>\"'`]{1,255})", re.IGNORECASE)
+
+
+def _text_of_the_link(url: str, value_end: int) -> int:
+    """Where the address starts in "https://a.example/x](https://a.example/y?id=<value>", when the value that ends at
+    `value_end` is in the address and the text of the link names the same host, or none that a browser opens. 0 when not."""
+    at = url.rfind("](", 0, value_end)
+    if at < 0 or "](" in url[:at]:
+        return 0
+    text, address = _HOST.match(url), _HOST.match(url, at + 2)
+    if text is None or address is None:
+        return 0
+    opens = url[: text.start(1)].lower().rstrip("/\\") in ("http:", "https:", "ws:", "wss:", "ftp:", "")
+    return at + 2 if not opens or text[1].lower() == address[1].lower() else 0
+
+
 _ESCAPED_QUOTE = re.compile(r"\\{1,8}[\"']")
 
 
@@ -558,20 +576,25 @@ _LINE_BREAK = re.compile(r"[\r\n\t]|\\+[nrt]")
 _WEB_ADDRESS = re.compile(r"https?://")
 _BLANKS = re.compile(r"[\s\\]+")
 _MAX_LINE = 96  # characters of a line before a value
-_MAX_LINES = 1024
+_MAX_LINES = 4096
 _LINE = "\n"  # starts an entry of `OwnUrls` that is the start of a line
+
+
+def _entry(line: str) -> str:
+    """`line` as `OwnUrls` keeps it: short, since a file can have thousands of lines with a value."""
+    return _LINE + blake2b(line.encode("utf-8", "surrogatepass"), digest_size=12).hexdigest()
 
 
 def _line_up_to(text: str, value: int, end: int) -> str:
     """The start of the line of `text` up to the value at `value` to `end`, as an entry of `OwnUrls`. No blank is in it and no
     backslash, since each string around the code adds some, nor the "+" or "-" that a patch adds."""
     line = _LINE_BREAK.split(text[max(0, value - 4 * _MAX_LINE) : value])[-1]
-    return _LINE + _BLANKS.sub("", line).lstrip("+-")[-_MAX_LINE:] + text[value:end]
+    return _entry(_BLANKS.sub("", line).lstrip("+-")[-_MAX_LINE:] + text[value:end])
 
 
 def _after_a_url(text: str, url: int, value: int, end: int) -> str:
     """As `_line_up_to`, for a line from the URL in it that starts at `url`. What is a blank stays one."""
-    return _LINE + _BLANKS.sub(" ", text[url:value]) + text[value:end]
+    return _entry(_BLANKS.sub(" ", text[url:value]) + text[value:end])
 
 
 def _up_to_escapes(url: str) -> Iterator[str]:
@@ -687,13 +710,18 @@ class OwnUrls:
 
     def holds(self, url: str, value_end: Optional[int] = None) -> bool:
         """Whether `url`, with a value that ends at `value_end`, is one of these."""
-        return self._holds(url) or (value_end is not None and self._holds(_in_a_string(url, value_end)[0]))
+        if value_end is None:
+            return self._holds(url)
+        text = _text_of_the_link(url, value_end)
+        return self._holds(url[text:]) or self._holds(_in_a_string(url[text:], value_end - text)[0])
 
     def _holds(self, url: str) -> bool:
         return len(url) <= MAX_OWN_URL and all(part in self._urls for part in _parts(url))
 
     def may_hold(self, start: str, value_end: int) -> bool:
         """Whether a URL that starts with `start`, with a value that ends at `value_end`, can still be one of these."""
+        text = _text_of_the_link(start, value_end)
+        start, value_end = start[text:], value_end - text
         written, ended = _in_a_string(start, value_end)
         return self._may_hold(start) or (not ended and written != start and self._may_hold(written))
 
@@ -706,7 +734,10 @@ class OwnUrls:
 
 
 def _urls_of(text: str) -> Iterator[str]:
-    """The URLs of `text`, and the addresses of its links, images and tags, a relative one included."""
+    """The URLs of `text`, and the addresses of its links, images and tags, a relative one included. A mail or phone
+    link is one too: in a string of source code, `href=\\"mailto:<value>\\"`, it reads as a relative address."""
+    for link in _MAIL_OR_PHONE_LINK.finditer(text):
+        yield from _parts(link[0])
     yield from _urls_read(text, False)
     if text.lstrip()[:1] in ("{", "["):  # JSON text, or a README that starts with a badge
         yield from _urls_read(text, True)
@@ -729,7 +760,7 @@ def note_own_urls(vault: object, before: str, after: str) -> None:
     urls = getattr(vault, "own_urls", None)
     if urls is not None:
         changes = [urls.note(before, after)]
-        if "://" in after and ("\n" in after or "\\n" in after):
+        if ("/" in after or "\\" in after) and ("\n" in after or "\\n" in after):  # "/* Main */" reads as a relative address
             changes.append(urls.note_lines(after, vault.stand_ins_in(after)))  # type: ignore[attr-defined]
         for new, dropped in changes:
             if new:

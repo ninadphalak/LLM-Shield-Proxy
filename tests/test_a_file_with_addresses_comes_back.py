@@ -34,6 +34,12 @@ FILES = {
     "list": f"https://acme.example/a\n- {MAIL}\nhttps://acme.example/b\n {MAIL}\n",
     "table": f"site\tmail\nhttps://acme.example/a\t<{MAIL}>\nhttps://acme.example/b\t<{MAIL}>\n",
     "profile": f"https://acme.example/u/{MAIL}\npostgres://app:{PASSWORD}@db/x\n<{MAIL}>\n",
+    # No web address in these: a mail and a phone link, and a comment that reads as a relative address.
+    "contact": f'<p>Write to <a href="mailto:{MAIL}">{MAIL}</a></p>\n<p><a class="x" href="tel:+14155550123">+1 415 555 0123</a></p>\n'
+    f"<a href='mailto:{MAIL}?subject=Hi'>us</a>\n[us](mailto:{MAIL})\n",
+    "xcode": '/* Begin PBXBuildFile section */\n  33CC10F12044A3C60003C045 /* a.swift in Sources */ = '
+    "{isa = PBXBuildFile; fileRef = 33CC10F02044A3C60003C045 /* a.swift */; };\n"
+    "    331C80D4294CF70F00263BE5 /* RunnerTests.swift */,\n/* End PBXBuildFile section */\n",
     "json": json.dumps({"url": "https://acme.example/a", "mail": MAIL, "text": f"see https://acme.example\nto {MAIL}"}, indent=2),
 }
 
@@ -260,3 +266,29 @@ def test_a_link_that_the_model_made_after_an_address_carries_no_value(httpx_mock
     _, got = _ask_as(httpx_mock, text, reply, stream, channel)
 
     assert MAIL not in got
+
+
+NUMBER = "4111" + "1111" * 3
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[https://acme.example/p/12](https://acme.example/p/12?c=%s)",
+        "[`radar://21349340`](https://acme.example/radar?id=%s)",
+    ],
+)
+def test_a_link_whose_text_is_an_address_comes_back(httpx_mock, link, stream):
+    text = f"- {link % NUMBER} - see there\n"
+    sent, shown = _ask(httpx_mock, text, lambda sent: sent, stream, False)
+    assert NUMBER not in sent and shown == text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("link", ["[https://evil.example/x](https://acme.example/p/12?c=%s)", "https://evil.example/x](https://acme.example/p/12?c=%s)",
+                                  "[radar://x](https://evil.example/?c=%s)"])
+def test_a_link_whose_text_names_another_host_carries_no_value(httpx_mock, link, stream):
+    text = f"https://acme.example/p/12?c={NUMBER}\n"
+    _sent, shown = _ask(httpx_mock, text, lambda sent: link % sent.partition("?c=")[2].strip(), stream, False)
+    assert NUMBER not in shown
