@@ -120,6 +120,9 @@ reports may add narrower constraints; none should imply a broader assurance than
     comes after the model has said something else, the requests of a batch, and a conversation sent
     as one string.
 
+  A date such as `2026-01-01` is read apart from the numbers beside it (`5835 2026-01-01 08:44` in a listing of files).
+  Two groups of four digits right after a date or an offset from UTC (`2026-01-01 2345 6789`) are sent unless a phone word is near.
+
   Nine digits may be an SSN or a tax id, so for them `tax`, `payment`, `billing`, `charge` and the
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
