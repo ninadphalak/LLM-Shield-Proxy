@@ -8,6 +8,7 @@ address (a rank, a road, a chapter, a version) are sent as written.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import httpx
@@ -18,6 +19,7 @@ from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines import european_addresses
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import Vault
 
 OPENAI_CHAT = "https://api.openai.com/v1/chat/completions"
 BYOK = {"Authorization": "Bearer sk-proj-abc123"}
@@ -251,7 +253,12 @@ def _found(text: str):
 
 @pytest.mark.parametrize("country, text, address", ROWS, ids=[f"{country} {address}" for country, _text, address in ROWS])
 def test_an_address_is_replaced_whole(country, text, address, httpx_mock):
-    assert _sent_text(text, httpx_mock) == text.replace(address, "[POSTAL_ADDRESS_1]")
+    """Each line of it: the line breaks stay."""
+    sent = _sent_text(text, httpx_mock)
+
+    assert re.sub(r"(\[POSTAL_ADDRESS_)\d\]", r"\g<1>1]", sent) == text.replace(
+        address, "\n".join("[POSTAL_ADDRESS_1]" + "," * line.endswith(",") for line in address.split("\n"))
+    )
 
 
 @pytest.mark.parametrize("text", ORDINARY)
@@ -332,7 +339,23 @@ def test_an_address_over_two_lines_of_json_text_keeps_the_text_valid(httpx_mock)
 
     sent = _sent_text(text, httpx_mock)
 
-    assert json.loads(sent) == {"to": "E. Beispiel\n[POSTAL_ADDRESS_1]\nbitte klingeln"}
+    assert json.loads(sent) == {"to": "E. Beispiel\n[POSTAL_ADDRESS_2]\n[POSTAL_ADDRESS_1]\nbitte klingeln"}
+
+
+@pytest.mark.parametrize(
+    "write",
+    [str, lambda text: json.dumps(text, ensure_ascii=False), lambda text: "".join("+" + line for line in text.splitlines(True))],
+    ids=["as it is", "string", "patch"],
+)
+@pytest.mark.parametrize("synthetic", [False, True])
+def test_an_address_over_two_lines_comes_back_in_a_file(synthetic, write):
+    """An agent writes the file as JSON text, as source code or as a patch."""
+    text = "Kunden\n" + "\n\n".join(text for texts in ADDRESSES.values() for text, address in texts if "\n" in address) + "\n"
+    vault = Vault(synthetic=synthetic)
+    sent = pii_engine.redact_text(text, vault)
+
+    assert sent.count("\n") == text.count("\n") and not any("\n" in token for token in vault.token_to_original)
+    assert vault.rehydrate(write(sent)) == write(text).replace("\u00ba", "o")
 
 
 def test_a_year_is_a_house_number_only_with_a_postcode():
@@ -429,6 +452,23 @@ def test_a_synthetic_stand_in_is_another_address_of_the_same_form(country, addre
             for value in (address, made)
         )
         assert not (old & new) - {"via", "calle"}, (address, made)
+
+
+@pytest.mark.parametrize(
+    "line, country",
+    [
+        ("10115 Berlin", "de"), ("D-80331 M\u00fcnchen", "de"), ("75012 PARIS", "fr"), ("33000 Bordeaux Cedex", "fr"), ("94200 Ivry-sur-Seine", "fr"),
+        ("28012 Madrid", "es"), ("50121 Firenze FI", "it"), ("3511ED Utrecht", "nl"), ("2514 EA 's-Gravenhage", "nl"), ("31-124 Krak\u00f3w", "pl"),
+    ],
+)
+def test_a_line_with_only_a_town_gets_another_town_of_the_country(line, country):
+    for seed in range(20):
+        made = european_addresses.stand_in(line, seed)
+
+        code, town = made.rsplit(" ", 1)
+        assert town in european_addresses._TOWNS[country].split() and town.casefold() not in line.casefold()
+        digits = line.removeprefix("D-")[: len(code)]
+        assert [one.isdigit() for one in code] == [one.isdigit() for one in digits]
 
 
 @pytest.mark.parametrize("address", ["742 Evergreen Terrace", "12 Oak Street\nSpringfield, IL 62704", "PO Box 1234, Austin, TX", "P.O. Box 77"])

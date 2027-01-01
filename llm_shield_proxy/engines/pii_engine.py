@@ -1961,8 +1961,9 @@ class _EuropeanAddresses(_Gated):
         return european_addresses.wanted(text)
 
     def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
-        for start, end in european_addresses.find(text):
-            yield _Found(text, start, end)
+        for place in european_addresses.find(text):
+            for start, end in european_addresses.lines(text, *place):
+                yield _Found(text, start, end)
 
     def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
         return next(self.finditer(text), None)

@@ -684,6 +684,19 @@ def find(text: str) -> List[Place]:
     return found
 
 
+def lines(text: str, start: int, end: int) -> Iterator[Place]:
+    """The part of the address text[start:end] on each of its lines. Each is a value of its own: a model that
+    writes the address into a file writes the line break as "\\n", or starts the next line with the "+" of a patch,
+    and a stand-in with a line break in it was not found there."""
+    for line in [*_BREAKS.finditer(text, start, end), None]:
+        stop = end if line is None else line.start()
+        last = len(text[start:stop].rstrip(" ,")) + start
+        if last > start:
+            yield start, last
+        if line is not None:
+            start = line.end()
+
+
 # --- Stand-ins ---------------------------------------------------------------------------------------------------------
 
 # Streets named after trees and birds, and large towns: they say nothing about the address they stand for. ASCII only,
@@ -714,6 +727,18 @@ _ENDS_IN_A_TOWN = re.compile(
     rf"(?P<between>{_BEFORE_A_POSTCODE}){_COUNTRY}(?P<postcode>\d{{2}}-\d{{3}}|[1-9]\d{{3}}[ ]?[A-Za-z]{{2}}(?![a-z])|\d{{4,5}})[ ]{{0,2}}(?P<town>\D*)"
     r"(?:\d{1,2})?\Z"
 )
+# A line with only a postcode and a town says its country by its form, or by the town or the words of its name.
+_ONLY_A_TOWN = re.compile(
+    rf"{_COUNTRY}(?P<postcode>\d{{2}}-\d{{3}}|[1-9]\d{{3}}[ ]?[A-Za-z]{{2}}(?![a-z])|\d{{4,5}})(?P<space>[ ]{{0,2}})(?P<town>\D*)(?:\d{{1,2}})?\Z"
+)
+_TOWNS_OF = {
+    "fr": re.compile(r"(?:paris|marseille|lyon|toulouse|nice|nantes|montpellier|strasbourg|bordeaux|lille|rennes|reims|toulon|grenoble|dijon|"
+                     r"angers|n\u00eemes|tours|metz|brest|rouen|nancy|orl\u00e9ans|caen|le|la|les|saint|sainte)(?![^\W_])|.*(?:cedex|[ -](?:sur|en|l\u00e8s)[ -])"),
+    "it": re.compile(r"(?:roma|milano|napoli|torino|palermo|genova|bologna|firenze|bari|catania|venezia|verona|messina|padova|trieste|brescia|"
+                     r"parma|modena|reggio|perugia|livorno|rimini|bergamo)(?![^\W_])"),
+    "es": re.compile(r"(?:madrid|barcelona|valencia|sevilla|zaragoza|m\u00e1laga|murcia|palma|bilbao|alicante|c\u00f3rdoba|valladolid|vigo|"
+                     r"gij\u00f3n|granada|el|los|las|san|santa|santiago)(?![^\W_])"),
+}
 _US_FORM = re.compile(r"(?i:p\.?[ ]?o\.?[ ]?box|post[ ]office)|.*(?:[ ][A-Z]{2}[ ]{1,2}\d{5}(?:-\d{4})?|,[ ][A-Z]{2})\Z", re.DOTALL)
 _DUTCH_TYPE = re.compile(r"(?:straat|laan|gracht|plein|kade|singel|steeg|dreef|boulevard)(?!\w)")
 
@@ -735,6 +760,12 @@ def stand_in(original: str, seed: int) -> Optional[str]:
     between the two as it is there: a line break stays one. None for an address in the US form."""
     if _US_FORM.match(original) is not None:
         return None
+    if (alone := _ONLY_A_TOWN.match(original)) is not None:
+        name = alone["town"].lower()
+        country = "pl" if "-" in alone["postcode"] else "nl" if alone["postcode"][-1:].isalpha() else ""
+        country = country or next((one for one, towns in _TOWNS_OF.items() if towns.match(name)), "de")
+        rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+        return _town(rng, country, alone["postcode"], alone["space"] if name.strip() else None, original.casefold())
     end = _ENDS_IN_A_TOWN.search(original)
     street = original[: end.start()] if end is not None else original
     postcode = end["postcode"] if end is not None else ""
@@ -751,8 +782,13 @@ def stand_in(original: str, seed: int) -> Optional[str]:
     made = form.format(name).format(house)
     if end is None:
         return made
+    return made + end["between"] + _town(rng, country, postcode, " " if end["town"].strip() else None, known)
+
+
+def _town(rng: random.Random, country: str, postcode: str, space: Optional[str], known: str) -> str:
+    """Another postcode of the form of `postcode`, and with `space` another town after it."""
     digits = "".join(rng.choice("123456789" if character.isdigit() else character) for character in postcode)
     others = [letter for letter in "ABCDEGHJKLMNPRSTVWXZ" if letter not in postcode.upper()]
     digits = re.sub("[A-Za-z]", lambda _: rng.choice(others), digits)
     town = rng.choice([one for one in _TOWNS[country].split() if one.casefold() not in known])
-    return f"{made}{end['between']}{digits} {town}" if end["town"].strip() else f"{made}{end['between']}{digits}"
+    return digits if space is None else f"{digits}{space}{town}"
