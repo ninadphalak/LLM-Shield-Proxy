@@ -31,9 +31,10 @@ is configured.
 
 ## What a real model does with stand-ins
 
-A model can rewrite a stand-in. It may write a number in another format, or a date in words. The
-proxy looks for the stand-in as it sent it, so a rewritten one usually cannot be turned back into
-your value.
+A model can rewrite a stand-in. It may write a number in another format, a part of it, or a date in
+words. From 1.18.0, the proxy recognises the whole of a phone number, card number, IBAN or e-mail address
+in another format, and you get your value in that format. Before, and for a part of a value or a date in
+words, a rewritten stand-in usually cannot be turned back into your value.
 
 - In `SYNTHETIC` mode (the default) the reader then sees a realistic value that is not the real one.
 - In `STRUCTURAL_TAG` mode the reader sees the tag, or the model asks for the value.

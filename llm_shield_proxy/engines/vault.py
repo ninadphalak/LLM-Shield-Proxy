@@ -38,6 +38,7 @@ from faker import Faker
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
+from llm_shield_proxy.engines.same_value import COUNTRY_CODE, Found, OtherLayouts
 from llm_shield_proxy.engines.scan_cache import state_digest
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
@@ -326,10 +327,6 @@ def _same_shape(original: str, seed: int, shape: str) -> Optional[str]:
     return None
 
 
-# Country codes (ITU-T E.164).
-COUNTRY_CODE = re.compile(
-    r"[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58]|(?:2[1-69]|3[578]|42|5[09]|6[7-9]|8[0578]|9[679])[0-9]"
-)
 _PHONE_CHARACTERS = re.compile(r"[-0-9 +()./\u02d7\u2010-\u2015\u2043\u2212\u30fc]{7,64}")
 _PHONE_EXTENSION = re.compile(r" ?(?:x|ext\.?|extension) ?[0-9]{1,6}\Z", re.IGNORECASE)
 _US_PHONE = re.compile(r"1?[2-9][0-9]{2}[2-9][0-9]{6}")
@@ -347,7 +344,7 @@ def _phone_form(original: str) -> Optional[Tuple[str, int]]:
 
     None for a number with no sign of a phone, such as a build number. An extension, a leading
     JSON escape and a bracket without its pair (the detector can take one of two) are left out:
-    a model rewrites or drops them, and a changed stand-in is not restored.
+    a model rewrites or drops them, and a stand-in with another extension is not restored.
     """
     form = _PHONE_EXTENSION.sub("", _LEADING_JSON_ESCAPES.sub("", original))
     form = re.sub(r"\s", " ", form)
@@ -460,7 +457,7 @@ def _same_iban(original: str, seed: int) -> Optional[str]:
     """Another IBAN of the same country and length, with valid check digits, without spaces.
 
     A digit becomes a drawn digit and a letter a drawn letter. The grouping is not kept: a model
-    often drops the spaces, and a changed stand-in is not restored. Digits the detector took in
+    often drops the spaces. Digits the detector took in
     after the IBAN ("... 500") are left out, as a model that names only the account leaves them
     out; the reply gets them back with the IBAN. None when the country is not in the detector's
     table or the value is shorter than an IBAN of that country.
@@ -845,6 +842,9 @@ class Vault:
         self._indexed_map: Optional[Dict[str, str]] = None
         self._indexed_size: int = -1
         self._sorted_tokens: list[str] = []
+        # The stand-ins as a model can also write them, and the values as the caller can.
+        self._stand_in_layouts = OtherLayouts(_phone_form, json_escape_ends_at)
+        self._value_layouts = OtherLayouts(_phone_form, json_escape_ends_at, to_stand_ins=True)
         # The first character of every restorable token, and a pattern that finds the next one
         # in a text. Kept with the index above.
         self._first_characters: set[str] = set()
@@ -905,8 +905,19 @@ class Vault:
                 return candidate
         return f"[{entity_type}_{current_count}]"
 
+    def _in_its_layout(self, original_val: str, entity_type: str) -> Optional[str]:
+        """The stand-in of a value that the session has in another layout, in the layout of `original_val`:
+        "(415) 555-0132" after "415-555-0132". The model then reads one number, and a reply that had it in that
+        layout goes back to the provider as the model wrote it. Caller holds the lock."""
+        if not self.synthetic or original_val[:1] == "[":
+            return None
+        held = self._value_layouts.read(self.original_to_token, self._token_types).whole(original_val)
+        return held.written if held and self._usable_stand_in(held.written, original_val, entity_type) else None
+
     def _synthetic_candidates(self, original_val: str, entity_type: str):
-        """The stand-ins `_mint_token` would try for this value, in order (8 at most)."""
+        """The stand-ins `_mint_token` would try for this value, in order (9 at most)."""
+        if same := self._in_its_layout(original_val, entity_type):
+            yield same
         try:
             fake = _faker_ctx.get()
         except LookupError:
@@ -939,6 +950,8 @@ class Vault:
         """A fresh token for `original_val`. Caller holds the lock."""
         current_count = self.type_counters.get(entity_type, 0) + 1
         self.type_counters[entity_type] = current_count
+        if same := self._in_its_layout(original_val, entity_type):
+            return same
 
         if self.synthetic:
             seed = self._synthetic_seed(original_val, entity_type)
@@ -1024,11 +1037,11 @@ class Vault:
             tokens = self.token_to_original
             longest = self.max_token_length
             by_length = list(self._sorted_tokens)
-        hold = 0
+            hold = other = self._layouts().hold(text)
         for k in range(min(len(text), longest), 0, -1):
             tail = text[-k:]
             if tail in prefixes or (tail in tokens and self._is_word_char(tail[-1])):
-                hold = k
+                hold = max(k, other)
                 break
         # A complete token that runs into the held end is held whole. `rehydrate` leaves a
         # token that crosses the hold for later, so cutting there sent its first part out
@@ -1167,6 +1180,8 @@ class Vault:
         a made-up value, which a reader would take for a real one."""
         if token[0] == "[" and token[-1] == "]":
             return token
+        if token not in self.token_to_original and (other := self._other_layout(token)):
+            token = other.source
         entity_type = self._token_types.get(token)
         return f"[{entity_type}_REDACTED]" if entity_type else "[REDACTED]"
 
@@ -1255,7 +1270,7 @@ class Vault:
             result = self.block_image_exfiltration(result)
         return result
 
-    def _stand_ins(self, text: str, first: int, stop: int) -> Iterator[Tuple[int, int]]:
+    def _exact_stand_ins(self, text: str, first: int, stop: int) -> Iterator[Tuple[int, int]]:
         """The (start, end) of each stand-in in `text` that starts from `first` on and before `stop`.
 
         At each position it is the longest one that starts there and passes the word-boundary
@@ -1302,6 +1317,36 @@ class Vault:
             if match_end:
                 yield pos, match_end
                 last = match_end
+
+    def _layouts(self) -> OtherLayouts:
+        """The other layouts of the stand-ins. Caller holds the lock."""
+        return self._stand_in_layouts.read(self.token_to_original, self._token_types)
+
+    def _other_layout(self, written: str, spelled: Callable[[str], str] = str) -> Optional[Found]:
+        """The stand-in that `written`, a part of a reply, is in another layout, with the value in that layout."""
+        with self._lock:
+            return self._layouts().found(written, spelled)
+
+    def other_layouts_in(self, text: str) -> list[str]:
+        """The stand-ins that `text` has in another layout, as they are written there."""
+        with self._lock:
+            written = [text[found.start : found.end] for found in self._layouts().find(text)]
+        return [each for each in written if each not in self.token_to_original]
+
+    def _stand_ins(self, text: str, first: int, stop: int) -> Iterator[Tuple[int, int]]:
+        """The (start, end) of each stand-in in `text`, as it was handed out or in another layout (see
+        `same_value`), that starts from `first` on and before `stop`. Of two that overlap, the longer one."""
+        with self._lock:
+            others = [(found.start, found.end) for found in self._layouts().find(text, first) if found.start < stop]
+        if not others:
+            yield from self._exact_stand_ins(text, first, stop)
+            return
+        found = [*self._exact_stand_ins(text, first, stop), *others]
+        last = first
+        for start, end in sorted(found, key=lambda span: (span[0], -span[1])):
+            if start >= last and not any(start < other[1] and other[0] < end and other[1] - other[0] > end - start for other in others):
+                yield start, end
+                last = end
 
     def stand_ins_in(self, text: str) -> list[Tuple[int, int]]:
         """The (start, end) of each stand-in that `restore_prefix` reads in `text`, in order."""
@@ -1421,6 +1466,8 @@ class Vault:
 
     def _value_at(self, _text: str, _pos: int, token: str, tokens: Dict[str, str]) -> str:
         """What to write for the stand-in at `pos`. A view of the vault can go by the place."""
+        if token not in tokens and (other := self._other_layout(token)):
+            return other.written
         return tokens[token]
 
     def _holds_a_value(self, address: str) -> bool:

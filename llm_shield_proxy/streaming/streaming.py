@@ -244,6 +244,8 @@ class _JsonStringVaultView:
     def _value_at(self, text: str, pos: int, token: str, tokens: Dict[str, str]) -> str:
         """A value that is held as JSON text writes it goes back as it is. Inside a quotation in the
         JSON string it is escaped once more, as every other value: that text can be JSON too."""
+        if token not in tokens and (other := self._vault._other_layout(token, _json_string_body)):
+            return other.written
         value = self._vault.token_to_original[token]
         if value not in self._vault.json_written:
             return tokens[token]

@@ -143,7 +143,11 @@ def _stand_ins(root: Any, vault: Any) -> Optional[Tuple[str, ...]]:
     # Short strings are searched as one text (a match across two of them only adds a stand-in
     # to look for, never one less); a long one (an image) is searched where it is, not copied.
     text = "\n".join(short)
-    return tuple(token for token in listed if token in text or any(token in value for value in long_strings))
+    found = tuple(token for token in listed if token in text or any(token in value for value in long_strings))
+    other_layouts_in = getattr(vault, "other_layouts_in", None)
+    if other_layouts_in is None:
+        return found
+    return found + tuple({written for part in (text, *long_strings) for written in other_layouts_in(part)})
 
 
 class _Walk:
