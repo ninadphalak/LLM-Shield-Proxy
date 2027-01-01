@@ -532,6 +532,19 @@ def _parts(url: str) -> Iterator[str]:
     return (part.rstrip(_AFTER_URL).replace("\\/", "/") for part in url.split("]("))
 
 
+_ESCAPED_QUOTE = re.compile(r"\\{1,8}[\"']")
+
+
+def _in_a_string(url: str, value_end: int) -> Tuple[str, bool]:
+    """`url` without what the source code around it adds, and whether it ends there. In `"url: https://a.example\\n"`
+    an escape stands right after a URL, and in `"<a href=\\"/a\\">"` an escaped quote before it too. Only an
+    escape after the value that ends at `value_end` counts: what follows it can be a URL of its own."""
+    quote = _ESCAPED_QUOTE.match(url)
+    start = quote.end() if quote and quote.end() < value_end else 0
+    end = url.find("\\", value_end)
+    return url[start : end if end >= 0 else len(url)], end >= 0
+
+
 class OwnUrls:
     """The URLs a caller sent in which a value was replaced, as the provider received them.
 
@@ -577,11 +590,19 @@ class OwnUrls:
         with self._lock:
             return list(self._urls)
 
-    def holds(self, url: str) -> bool:
+    def holds(self, url: str, value_end: Optional[int] = None) -> bool:
+        """Whether `url`, with a value that ends at `value_end`, is one of these."""
+        return self._holds(url) or (value_end is not None and self._holds(_in_a_string(url, value_end)[0]))
+
+    def _holds(self, url: str) -> bool:
         return len(url) <= MAX_OWN_URL and all(part in self._urls for part in _parts(url))
 
-    def may_hold(self, start: str) -> bool:
-        """Whether a URL that starts with `start` can still be one of these."""
+    def may_hold(self, start: str, value_end: int) -> bool:
+        """Whether a URL that starts with `start`, with a value that ends at `value_end`, can still be one of these."""
+        written, ended = _in_a_string(start, value_end)
+        return self._may_hold(start) or (not ended and written != start and self._may_hold(written))
+
+    def _may_hold(self, start: str) -> bool:
         if not self._urls or len(start) > MAX_OWN_URL:
             return False
         *whole, last = _parts(_OPEN_ESCAPE.sub("", start))
@@ -590,7 +611,13 @@ class OwnUrls:
 
 
 def _urls_of(text: str) -> Iterator[str]:
+    """The URLs of `text`, and the addresses of its links, images and tags, a relative one included."""
     json_text = text.lstrip()[:1] in ("{", "[")
+    places = _attributes(text, json_text)[0] if "<" in text else []
+    places += _links(text, json_text, 3)[0] if "](" in text or "]:" in text else []
+    for start, end, _ in filter(None, (place.value for place in places)):
+        if end - start <= MAX_OWN_URL:
+            yield from _parts(text[start:end])
     url = _url_at(text, 0, json_text)
     while url:
         yield from _parts(re.split("[<>]", text[url[1] : url[2]], maxsplit=1)[0])

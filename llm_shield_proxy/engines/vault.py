@@ -861,6 +861,9 @@ class Vault:
         self._values_seen: int = 0
         # The caller's URLs, inside which a reply gets its values (see reply_urls).
         self.own_urls = OwnUrls()
+        # Each of them with its values restored, for `_is_the_callers`.
+        self._own_written: Dict[str, str] = {}
+        self._own_listed: list[str] = []
         # The type of each value, by its stand-in, for the marker a URL shows.
         self._token_types: Dict[str, str] = {}
         # The values that came from JSON text and are kept as written there, escapes included.
@@ -1381,10 +1384,10 @@ class Vault:
             if not in_urls and (url := urls.around(pos)):
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
                 host = address_is_host(text, url, (pos, match_end), original)
-                if more and url[1] == length and (host is None or self.own_urls.may_hold(address)):
+                if more and url[1] == length and (host is None or self.own_urls.may_hold(address, match_end - url[0])):
                     stop = pos
                     break
-                if host is False and not self.own_urls.holds(address):
+                if host is False and not self.own_urls.holds(address, match_end - url[0]):
                     original = self._in_a_url(token)
                     if original != token and any(map(str.isspace, token)):
                         # A made-up name with a space ended the URL there. The marker does it too.
@@ -1472,6 +1475,17 @@ class Vault:
                 for length in self._value_lengths.get(address[at : at + 4], ())
             )
 
+    def _is_the_callers(self, address: str) -> bool:
+        """Whether `address`, with its values restored, is one that the caller sent."""
+        urls = self.own_urls.listed()
+        if urls != self._own_listed:
+            known = self._own_written
+            self._own_written = {url: known.get(url) or self.restore_prefix(url, in_urls=True)[0] for url in urls}
+            self._own_listed = urls
+        written = self._own_written.values()
+        # `check_images` ends an address at its first ")".
+        return address in written or ("(" in address and any(url.startswith(address + ")") for url in written))
+
     def block_image_exfiltration(self, result: str) -> str:
         """Replaces the address of a Markdown image that holds a value."""
         return self.check_images(result)[0]
@@ -1479,6 +1493,8 @@ class Vault:
     def check_images(self, text: str) -> Tuple[str, int]:
         """`text` with the address of each Markdown image that holds a value replaced, and where in
         it an image starts that more text could still finish (its length if none).
+
+        An address that the caller sent is shown: whoever wrote it knew the value in it.
 
         An image runs from a "![" to the first address on its line that ends in ")". The text is
         read once: an address that does not end so is passed over whole.
@@ -1491,7 +1507,7 @@ class Vault:
             address = found[1]
             if address and not found[2]:
                 continue
-            if address and self._holds_a_value(address):
+            if address and self._holds_a_value(address) and not self._is_the_callers(address):
                 pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
                 done = found.end(1)
             at = image = text.find("![", at)

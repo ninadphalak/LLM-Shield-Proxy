@@ -475,10 +475,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 - The host of a URL is restored when it is an IP address and nothing else, as in
   `http://10.0.0.5:8080/health`: the client then connects to that address and to no other server. The
   rest of such a URL follows the rule above. Host names are never replaced, so they need no exception.
-- The other exception is a URL the caller sent. The proxy remembers, per session, the URLs of the request
-  in which it replaced a value, as the provider received them: the newest 256, up to 2,048
+- The other exception is a URL the caller sent, or the address of a link, an image or an HTML tag there, a
+  relative one included. The proxy remembers, per session, those of the request in which it replaced a value, as the provider received them: the newest 256, up to 2,048
   characters each and 65,536 in all. A reply gets the values back in exactly such a URL, when a space,
-  punctuation or an HTML tag follows it. In a stream,
+  punctuation, an HTML tag or an escape of source code (`\n`) follows it. In a stream,
   the rest of the reply waits while a URL can still become one of these. The URLs are kept with
   the session: in Redis with `REDIS_URL`, so every replica knows them, else in the memory of the one
   process. A request without a session id, and `STATELESS_CRYPTO` mode, have no stored session. There
@@ -582,7 +582,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   step is read without the text before it: it is restored also when it is the end of a longer word.
 - In a reply, the `http://` or `https://` address of an inline Markdown image is replaced with
   `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a value of the session of four characters or more, or
-  its stand-in, because a client that shows the image fetches the address. The address is read as
+  its stand-in, because a client that shows the image fetches the address. An address that the caller
+  sent is shown as it was, when the reply repeats it exactly. The address is read as
   written and in the usual encodings. An address that holds no value is shown, also with a query
   (a chart, a resized photo, a signed storage link). A short number of the session that turns up
   inside a long signature or id does not count. A stream holds the text back from the `![` until

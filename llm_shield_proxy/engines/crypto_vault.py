@@ -258,11 +258,11 @@ class StatelessCryptoVault:
             if url:
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
                 host = address_is_host(text, url, token.span(), value)
-            waits = url and more and url[1] == len(text) and (host is None or self.own_urls.may_hold(address))
+            waits = url and more and url[1] == len(text) and (host is None or self.own_urls.may_hold(address, token.end() - url[0]))
             if token.end() > stop or waits:
                 stop = min(stop, token.start())
                 break
-            if not url or host is not False or self.own_urls.holds(address):
+            if not url or host is not False or self.own_urls.holds(address, token.end() - url[0]):
                 pieces += text[last : token.start()], json.dumps(value, ensure_ascii=False)[1:-1] if self._escapes else value
                 last = token.end()
         pieces.append(text[last:stop])
