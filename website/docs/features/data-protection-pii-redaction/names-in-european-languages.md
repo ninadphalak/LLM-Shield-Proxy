@@ -41,13 +41,13 @@ receives letters of the name.
 <!-- results: names -->
 | Language | Names | Found whole | Found in part | Missed |
 | :--- | ---: | ---: | ---: | ---: |
-| German | 156 | 112 (72%) | 14 | 30 |
-| French | 156 | 128 (82%) | 5 | 23 |
+| German | 156 | 117 (75%) | 9 | 30 |
+| French | 156 | 129 (83%) | 4 | 23 |
 | Spanish | 156 | 128 (82%) | 7 | 21 |
 | Italian | 156 | 127 (81%) | 8 | 21 |
-| Dutch | 156 | 116 (74%) | 18 | 22 |
-| Polish | 156 | 121 (78%) | 15 | 20 |
-| English | 156 | 128 (82%) | 7 | 21 |
+| Dutch | 156 | 119 (76%) | 15 | 22 |
+| Polish | 156 | 133 (85%) | 3 | 20 |
+| English | 156 | 131 (84%) | 4 | 21 |
 <!-- end -->
 
 How the name is written matters more than the language:
@@ -55,19 +55,19 @@ How the name is written matters more than the language:
 <!-- results: kinds -->
 | Found whole | German | French | Spanish | Italian | Dutch | Polish | English |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First and last name in a sentence | 59 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 59 of 60 | 57 of 60 | 59 of 60 |
-| Last name after a title (Mr., Frau, pani) | 18 of 24 | 24 of 24 | 23 of 24 | 20 of 24 | 21 of 24 | 21 of 24 | 24 of 24 |
-| First name alone | 20 of 24 | 23 of 24 | 23 of 24 | 24 of 24 | 19 of 24 | 21 of 24 | 23 of 24 |
-| In a form or a signature | 12 of 18 | 16 of 18 | 18 of 18 | 16 of 18 | 14 of 18 | 17 of 18 | 17 of 18 |
-| Last name or whole name in capitals | 3 of 12 | 4 of 12 | 4 of 12 | 5 of 12 | 3 of 12 | 4 of 12 | 5 of 12 |
-| All in lower case, as in a chat | 0 of 18 | 1 of 18 | 0 of 18 | 2 of 18 | 0 of 18 | 1 of 18 | 0 of 18 |
+| First and last name in a sentence | 59 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 59 of 60 | 59 of 60 | 59 of 60 |
+| Last name after a title (Mr., Frau, pani) | 19 of 24 | 24 of 24 | 23 of 24 | 20 of 24 | 21 of 24 | 23 of 24 | 24 of 24 |
+| First name alone | 20 of 24 | 23 of 24 | 23 of 24 | 24 of 24 | 20 of 24 | 22 of 24 | 24 of 24 |
+| In a form or a signature | 12 of 18 | 16 of 18 | 18 of 18 | 16 of 18 | 14 of 18 | 18 of 18 | 18 of 18 |
+| Last name or whole name in capitals | 7 of 12 | 5 of 12 | 4 of 12 | 5 of 12 | 5 of 12 | 9 of 12 | 6 of 12 |
+| All in lower case, as in a chat | 0 of 18 | 1 of 18 | 0 of 18 | 2 of 18 | 0 of 18 | 2 of 18 | 0 of 18 |
 <!-- end -->
 
 - **Lower case and capitals** are where it fails: `sabine hofmann`, `KONTO VON OLENA BONDARENKO`.
 - **Short last names that are also words** are missed after a title in German: `Frau Groß`, `Herr Weiß`.
 - **Parts such as `von`, `van 't` and `Lo`** can stay behind when the rest of the name is replaced.
 - **Polish** is not on the model's own list of languages. Full names are found nearly as often as in the others, also
-  with case endings (`Łukasza Zielińskiego`). An ending can stay behind: `Zielińskiemu` loses only `Zieliński`.
+  with case endings (`Łukasza Zielińskiego`).
 
 ## What it replaces by mistake
 
@@ -100,7 +100,8 @@ How the name is written matters more than the language:
 - **Texts:** 1,274 short made-up texts, the same sentences in each language. 156 in each hold one name, 26 hold none. The names
   are invented, 12 for each language, and two of the 12 are common among people who moved there. They were written for this test and no
   native speaker has reviewed them.
-- **Model:** the quantized `Xenova/distilbert-base-multilingual-cased-ner-hrl` that CI tests, with proxy 1.17.0, on 30 December 2026.
+- **Model:** the quantized `Xenova/distilbert-base-multilingual-cased-ner-hrl` that CI tests, with the proxy code of 1 January 2027, which 1.18.0 will
+  hold. Up to 1.17.0 a name of which the model found a part was replaced in part: 24 more of the 1,092 names.
 - **Limits:** short sentences in ordinary business language. Long mails, tables, spoken text and spelling mistakes were not measured,
   and no other model was. Test it on texts like your own before you rely on it.
 

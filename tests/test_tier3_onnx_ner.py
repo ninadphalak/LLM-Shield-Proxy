@@ -282,7 +282,7 @@ def test_a_hindi_name_at_a_cut_for_the_tokenizer_is_found_whole(onnx_engine):
 
 
 def test_full_names_are_found_in_european_languages(onnx_engine):
-    """The published figures (benchmarks/european-names) are 57 to 60 of 60 in each language. The floor
+    """The published figures (benchmarks/european-names) are 59 or 60 of 60 in each language. The floor
     leaves room for another processor and another runtime version."""
     import importlib.util
 
