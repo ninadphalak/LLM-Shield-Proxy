@@ -3015,6 +3015,56 @@ def _a_range_of_years(text: str, start: int, matched: str) -> bool:
     return not words or _PHONE_WORDS.search(words[-1]) is None
 
 
+# "500-1000 words", "pages 800\u20131200", "$100-1500", "(7030-9000)": a phone shape over a range of numbers.
+_RANGE = re.compile(r"(?:[0-9]{1,3} )?\(?([0-9]{1,6})" + _DASH + r"([0-9]{4}|[0-9]{7})")
+_UNIT_AFTER = re.compile(
+    r"[ ]?(?:[%\u2030\u20ac$\u00a3\u00a5\u00b0]|[kKMGT]i?[Bb]?\b|[kcm\u00b5]?[mg]\b|[mk]?[lW]\b|[kMG]?Hz\b|m[s\u00b2\u00b3]\b|px\b)"
+    r"|[ -](?i:(?:more |extra |new |active |daily |square |cubic |light )?(?:words?|char(?:acter)?s?|tokens?|pages?|lines?|bytes?|bits|people|persons?|users?"
+    r"|customers?|students?|employees|participants|guests|members|visitors|items?|rows?|records?|requests?|hits|views|visits|steps?|k?cal(?:orie)?s?"
+    r"|grams?|miles?|feet|ft|met(?:er|re)s?|watts?|rpm|ppm|pixels?|dpi|secs?|seconds?|mins?|minutes?|hours|hrs|days?|weeks|years?|bce?|ad|ce|usd|eur|gbp"
+    r"|chf|dollars?|euros?|pounds?|bucks|points?|times|percent|units?|pieces?|copies|species|per"
+    r"|w\u00f6rtern?|zeichen|seiten|personen|mots|caract\u00e8res|personnes|palabras|caracteres|personas|parole|caratteri|persone|woorden|tekens"
+    r"|s\u0142\u00f3w|znak\u00f3w))(?![\w\u00c0-\u024f])"
+)
+_RANGE_BEFORE = re.compile(r"(?i:\b(?:ranges?|pages?|pp?|pgs?|lines?|rows?|col(?:umn)?s?|verses?|vols?|ports?)\b)[ .:#(]{0,3}\Z|[$\u20ac\u00a3\u00a5~\u2248<>][ ]?\Z")
+
+
+def _a_range(text: str, start: int, end: int, matched: str, about: "_WordsAbout") -> bool:
+    """Whether a phone shape is a range of numbers. Each has its own sign: what it counts ("500-1000 words"), a word or a
+    currency before it ("pages 245-1310", "$800-1200"), round numbers, or a first number that no US phone number starts
+    with ("100-1500"). "555-0132" has none, and next to a phone word only the first one counts."""
+    numbers = _RANGE.fullmatch(matched)
+    if numbers is None or numbers[1][0] == "0" or numbers[2][0] == "0" or int(numbers[1]) >= int(numbers[2]):
+        return False
+    first, last = int(numbers[1]), int(numbers[2])
+    before = text[max(0, start - 24) : start + numbers.start(1)]
+    if before.endswith("+") or _DIGIT_NEXT_BEFORE.search(before) or _DIGIT_NEXT_AFTER.match(text, end):
+        return False
+    if before[-1:] == "(" and text[end : end + 1] not in (")", " "):
+        return False
+    many = last >= 1_000_000
+    rounded = last % 1000 == 0 if many else first % 10 == 0 and last % 10 == 0
+    if not many or rounded:
+        if _UNIT_AFTER.match(text, end):
+            words = before.rstrip(" .:#(").split()
+            if rounded or not words or _PHONE_WORDS.search(words[-1]) is None:
+                return True
+    if about.near(start, end, _PHONE_WORDS) or _FIELD_NAMES_A_NUMBER.get():
+        return False
+    if many or len(numbers[1]) < 3:
+        return rounded
+    return rounded or first < 200 or _RANGE_BEFORE.search(before) is not None
+
+
+def _a_count(text: str, start: int, end: int, matched: str) -> bool:
+    """Whether a phone shape is one number that says what it counts: "5263041597 bytes", "4238404229 light years"."""
+    if not matched.isdigit() or _UNIT_AFTER.match(text, end) is None:
+        return False
+    before = text[max(0, start - 20) : start]
+    words = before.rstrip(" .:#(").split()
+    return not before.endswith("+") and (not words or _PHONE_WORDS.search(words[-1]) is None)
+
+
 def _wrapped(text: str, span: _Span, gap: str) -> bool:
     start, end, _entity_type, matched = span
     if ")" in matched:
@@ -3039,7 +3089,7 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
             number = matched.strip("(")
             nine = len(number) == 9 and number.isdigit()
             return _FIELD_NAMES_A_NUMBER.get() not in (("any", "nine") if nine else ("any",)) and not about.say(start, end, nine)
-        if _a_range_of_years(text, start, matched):
+        if _a_range_of_years(text, start, matched) or _a_range(text, start, end, matched, about) or _a_count(text, start, end, matched):
             return True
         if about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS):
             return False

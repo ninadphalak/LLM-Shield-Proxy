@@ -124,7 +124,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them or in that question. Two years (`2019-2023`) need it right before them (`Tel: 2019-2023`). A number that a word gave
+  Two groups of four digits need the word near them or in that question. Two years (`2019-2023`) need it right before them (`Tel: 2019-2023`). A range
+  of numbers (`500-1000 words`, `pages 245-1310`, `$800-1200`, `100-1500`) is sent when it counts something, a currency
+  or a word such as `pages` stands before it, both numbers are round, or no US phone number starts like it: so the local
+  number `450-1200` is sent when no phone word is near. A number that a word gave
   away is replaced in every text of the request and in later requests of the session, where it is
   written the same and stands alone. With no session and no labelled place in the request, it is
   sent, unless it answers a question as above. A phone or card
