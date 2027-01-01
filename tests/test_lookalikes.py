@@ -403,3 +403,12 @@ def test_two_cells_of_a_row_of_numbers_are_no_phone(row):
 )
 def test_a_phone_or_card_in_such_a_row_is_still_found(row, value):
     assert any(value in span[3] for span in pii_engine.detect_spans(row))
+
+
+def test_the_cell_before_a_phone_in_brackets_is_sent():
+    """Cells copied from a spreadsheet have a tab between them."""
+    text = "id\tphone\tname\n7\t(415) 680-7863\tAna\n12\t(212) 479-1680\tBen\n"
+
+    assert [span[3] for span in pii_engine.detect_spans(text)] == ["(415) 680-7863", "(212) 479-1680"]
+    for whole in ("(415)\n680-7863", "+1\n(415) 680-7863", "call (415)\t680-7863"):
+        assert [span[3] for span in pii_engine.detect_spans(whole)] == [whole.removeprefix("call ")]
