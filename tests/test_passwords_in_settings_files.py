@@ -57,6 +57,9 @@ LOGINS = {
 }
 
 
+VALUE_IN_BRACES = "blue77" + "Horse9"
+
+
 def _sent(text: str) -> str:
     return pii_engine.redact_text(text, Vault(synthetic=True, session_id="s"))
 
@@ -137,6 +140,11 @@ def test_a_key_in_a_header_of_curl(header):
         assert _sent(f"curl -H '{text}' https://maps.example.com/v1") == f"curl -H '{text}' https://maps.example.com/v1"
 
 
+@pytest.mark.parametrize("line", ["- {{name: DB_PASSWORD, value: {}}}", '{{name: "DB_PASSWORD", value: {}, x: 1}}'])
+def test_an_entry_in_braces(line):
+    assert VALUE_IN_BRACES not in _sent(line.format(VALUE_IN_BRACES))
+
+
 def test_a_heading_of_two_words_and_a_line_without_a_section():
     for key in KEYS:
         assert key not in _sent(f"| service | API key |\n|---|---|\n| maps | {key} |\n")
@@ -152,6 +160,9 @@ def test_a_heading_of_two_words_and_a_line_without_a_section():
     'getSecret("prod/db-1")', 'hash_password("x")', "const {password, token} = req.body;",
     'os.getenv("DB_PASSWORD", "")', 'os.getenv("DB_PASSWORD", None)', 'os.getenv("DB_PASSWORD", default)',
     "process.env.DB_PASSWORD || ''", "process.env.DB_PASSWORD || fallback", 'errors.password || "Required"',
+    "Cache::put('reset_token', $resetToken, 3600);", "$this->payWithToken($a, $purchaseId);", '[{key: "payWithToken", value: function payWithToken() {}}]',
+    '{key:"setPassword",value:function(t){return t}}', "{ key: 'password', value: process.env.PW }", '{ name: "token", value: undefined }',
+    '{\n  name: "password",\n  value: form.password,\n}', "{name: password, value: field}",
     # Lists, types, columns and forms.
     'fields = ["password", "email", "name"]', '("password", "text", "submit")', 't("password", "Password")',
     'add_argument("password", "help")', "sa.Column('password', 'String')", 'validates("password", "presence")',

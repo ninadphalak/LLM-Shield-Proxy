@@ -138,6 +138,8 @@ def test_a_password_without_the_quotes_it_needs_is_replaced_whole():
 @pytest.mark.parametrize(
     "text",
     """The password is required for all users.
+mysqldump -u root -p3307 db1
+the password field renamed to passwd2
 My password is not working since yesterday.
 The password is stored in the vault.
 The password is SHA256-hashed before it is saved.

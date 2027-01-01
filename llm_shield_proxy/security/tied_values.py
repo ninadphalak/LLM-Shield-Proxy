@@ -34,7 +34,7 @@ Literal = Callable[[str], bool]
 _Q = r"\\{0,3}[\"']"
 _S = r"[ \t\r\n]{0,200}"
 _QUOTED = r"(?P<quote>\\{0,3}[\"'`])(?P<value>(?:(?!(?P=quote))[^\s\x00-\x1f]){1,256})(?P=quote)"
-_BARE = r"(?P<bare>[^\s\"'`,;<>(){}\[\]\\]{1,256})(?=\s|,|\\|$)"
+_BARE = r"(?P<bare>[^\s\"'`,;<>(){}\[\]\\]{1,256})(?=\s|,|\\|\}|$)"
 
 # name: X, value: Y. Up to two other short fields may stand between them.
 _FIELD_BETWEEN = rf"(?:(?:{_Q})?\w{{1,24}}(?:{_Q})?[ \t]{{0,8}}[:=][ \t]{{0,8}}(?:{_Q}[^\"'\\\r\n]{{0,60}}{_Q}|\w{{1,24}}){_S}(?:,{_S})?)"
@@ -193,10 +193,19 @@ def _last_part(text: str, start: int, end: int) -> int:
     return text.rfind(".", start, end) + 1 or start
 
 
+# {key: "password", value: function: where the name has quotes and a comma after it, a value without quotes is code.
+_IN_CODE = re.compile(rf"{_Q}[ \t]{{0,8}},")
+_A_NAME_IN_CODE = re.compile(r"[A-Za-z_$]{1,256}(?:\??\.[\w$]{1,256}){0,16}")
+
+
 def _named_value(text: str, start: int, end: int) -> _Found:
     match = _VALUE_FIELD.match(text, end)
     if match is None or _NAME_FIELD.search(text, max(0, start - 100), start) is None:
         return None
+    if match["value"] is None and _IN_CODE.match(text, end):
+        return None if _A_NAME_IN_CODE.fullmatch(match["bare"]) else (match, False)
+    if match["value"] is None and text[match.end() : match.end() + 1] == "}":
+        return match, False  # {name: DB_PASSWORD, value: hunter2X9}, but not {name: password, value: field}
     return match, True
 
 

@@ -283,6 +283,8 @@ def _candidates(text: str, start: int, end: int) -> Iterator[Tuple[int, int, boo
             return
         raw = token.group(0).strip()
         plain = raw.rstrip(":").lower()
+        if plain in ("rename", "renamed"):
+            return  # "password field renamed to passwd2"
         if said and plain in _STILL:
             pass
         elif plain in _IS:
@@ -329,6 +331,8 @@ class _Program(NamedTuple):
     user_end: str = ":"
 
 
+# "-p3307" is meant as the port, which is "-P3307".
+_A_PORT_OF_MYSQL = re.compile(r"-p33\d\d0?")
 _MYSQL = _Program(joined=("-p",))
 _LOGIN = _Program(flags=("-p", "--password"), joined=("-p",), needs="login")
 _MONGO = _Program(flags=("-p", "--password"))
@@ -489,6 +493,8 @@ def _password_of(text: str, name: str, pieces: List[_Piece]) -> Iterator[Tuple[i
             continue
         for short in program.joined + tuple(name for name in program.after_user if len(name) == 2):
             if piece.raw.startswith(short) and len(piece.raw) > len(short):
+                if program is _MYSQL and _A_PORT_OF_MYSQL.fullmatch(piece.raw):
+                    break
                 if short in program.joined:
                     yield _unquoted(text, piece.start + len(short), piece.end)
                 else:
