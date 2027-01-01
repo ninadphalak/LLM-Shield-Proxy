@@ -554,6 +554,7 @@ _MAX_ESCAPES = 4
 # A line break or a tab as source code writes it, also inside JSON text.
 _WRITTEN_BREAK = re.compile(r"\\+[nrt]")
 _LINE_BREAK = re.compile(r"[\r\n\t]|\\+[nrt]")
+_WEB_ADDRESS = re.compile(r"https?://")
 _BLANKS = re.compile(r"[\s\\]+")
 _MAX_LINE = 96  # characters of a line before a value
 _MAX_LINES = 1024
@@ -565,6 +566,11 @@ def _line_up_to(text: str, value: int, end: int) -> str:
     backslash, since each string around the code adds some, nor the "+" or "-" that a patch adds."""
     line = _LINE_BREAK.split(text[max(0, value - 4 * _MAX_LINE) : value])[-1]
     return _LINE + _BLANKS.sub("", line).lstrip("+-")[-_MAX_LINE:] + text[value:end]
+
+
+def _after_a_url(text: str, url: int, value: int, end: int) -> str:
+    """As `_line_up_to`, for a line from the URL in it that starts at `url`. What is a blank stays one."""
+    return _LINE + _BLANKS.sub(" ", text[url:value]) + text[value:end]
 
 
 def _up_to_escapes(url: str) -> Iterator[str]:
@@ -649,13 +655,21 @@ class OwnUrls:
 
         In a string of source code a whole file is one run of text, so a URL in it reads on through `\\n` into the next
         lines: `"APP_URL=https://a.example\\nADMIN_EMAIL=<value>"`."""
-        return self.add([_line_up_to(text, start, end) for start, end in islice(stand_ins, _MAX_LINES)])
+        lines: Dict[str, None] = {}
+        for start, end in islice(stand_ins, _MAX_LINES):
+            lines[_line_up_to(text, start, end)] = None
+            line = max(text.rfind(one, 0, start) for one in "\r\n") + 1
+            if start - line <= MAX_OWN_URL and (url := _WEB_ADDRESS.search(text, line, start)):
+                lines[_after_a_url(text, url.start(), start, end)] = None
+        return self.add(lines)
 
     def holds_line(self, text: str, url: int, value: int, end: int) -> bool:
         """Whether the value at `value` to `end` is in a line after the URL that starts at `url`, and the caller sent a line
-        that starts so."""
-        after_a_break = _WRITTEN_BREAK.search(text, max(url, value - 4 * _MAX_LINE), value) is not None
-        return after_a_break and _line_up_to(text, value, end) in self._lines
+        that starts so. Or it is in the line of the URL, which a quote goes on to, and the caller sent just that URL and
+        what stands between: `write("https://a.example <value>")`."""
+        if _WRITTEN_BREAK.search(text, max(url, value - 4 * _MAX_LINE), value) is not None:
+            return _line_up_to(text, value, end) in self._lines
+        return value - url <= MAX_OWN_URL and _after_a_url(text, url, value, end) in self._lines
 
     def holds(self, url: str, value_end: Optional[int] = None) -> bool:
         """Whether `url`, with a value that ends at `value_end`, is one of these."""
@@ -679,7 +693,12 @@ class OwnUrls:
 
 def _urls_of(text: str) -> Iterator[str]:
     """The URLs of `text`, and the addresses of its links, images and tags, a relative one included."""
-    json_text = text.lstrip()[:1] in ("{", "[")
+    yield from _urls_read(text, False)
+    if text.lstrip()[:1] in ("{", "["):  # JSON text, or a README that starts with a badge
+        yield from _urls_read(text, True)
+
+
+def _urls_read(text: str, json_text: bool) -> Iterator[str]:
     places = _attributes(text, json_text)[0] if "<" in text else []
     places += _links(text, json_text, 3)[0] if "](" in text or "]:" in text else []
     for start, end, _ in filter(None, (place.value for place in places)):

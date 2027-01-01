@@ -217,3 +217,31 @@ def test_a_long_file_keeps_its_addresses_and_its_lines(httpx_mock):
 
     assert "@acme-corp" not in sent
     assert got == FORMS["patch in a string"](text)
+
+
+STARTS = [
+    f"https://a.example {MAIL}\nhttps://b.example/x?y=1  {MAIL} {KEY}\n",
+    f"[![ci](https://a.example/b.svg)](https://a.example)\n<img src=\"/img/{MAIL}.png\"> <a href='/u/{MAIL}'>a</a>\n",
+    f"[section]\nurl = \"/u/{MAIL}\"\n<a href=\"https://a.example/u/{MAIL}\">a</a>\n",
+]
+
+
+@pytest.mark.parametrize("channel", ["tool-call", "codex"])
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("text", STARTS)
+def test_a_file_that_starts_with_an_address_or_a_bracket(httpx_mock, text, form, stream, channel):
+    _, got = _ask_as(httpx_mock, text, FORMS[form], stream, channel)
+
+    assert got == FORMS[form](text)
+
+
+@pytest.mark.parametrize("channel", ["answer", "tool-call", "codex"])
+@pytest.mark.parametrize("between", ["", "?q=", "/ ", " x "])
+def test_a_quoted_address_with_something_else_before_the_value(httpx_mock, between, channel):
+    def reply(sent):
+        return f'open("https://a.example{between}{sent.split(" ")[1].strip()}")'
+
+    _, got = _ask_as(httpx_mock, f"https://a.example {MAIL}\n", reply, False, channel)
+
+    assert MAIL not in got
