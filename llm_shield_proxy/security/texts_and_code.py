@@ -212,6 +212,13 @@ class Texts:
         self._settings = [0, *itertools.accumulate(int(kind < 0) for kind in kinds)]
 
 
+def _little_more_than_the_word(one: str, kind: str) -> bool:
+    """"\u043f\u0430\u0440\u043e\u043b\u0438", "\u65b0\u5bc6\u7801": the word for it with an ending or one more short word."""
+    lowered = one.lower()
+    stems = _PASSWORD_STEMS + _PASSWORD_PHRASES + (() if kind == "PASSWORD" else (*_KEY_WORDS, *_KEY_STEMS))
+    return any(stem in lowered and len(one) <= len(stem) + 4 for stem in stems)
+
+
 def is_a_text(value: str, kind: str, *, around: Optional[Tuple[Texts, int]] = None) -> bool:
     """Whether `value` is a text for people. `around`: the file it stands in, and where."""
     value = _decoded(value)
@@ -221,13 +228,14 @@ def is_a_text(value: str, kind: str, *, around: Optional[Tuple[Texts, int]] = No
     if words is None or not words:
         return False
     one = value.strip(_AROUND_A_WORD + " ")
-    if len(words) == 1 and not _written_without_spaces(value):
+    if len(words) == 1:
         if one.isascii() and one[0].isupper() and one.lower() in _ONE_WORD:
             return True
-        among_texts = around is not None and around[0].around(around[1])
-        # "Benutzerpasswort", "API-Secret": the word for it inside one word. "mypassword" alone is a password.
-        named = (among_texts or not one.isascii()) and _names_a_secret(one, [*one.lower().split("-"), "", " "], kind)
-        return named or (among_texts and not one.isascii())
+        if not one.isascii() and _little_more_than_the_word(one, kind):
+            return True
+        # "Benutzerpasswort", "API-Secret" in a language file. "mypassword" alone is a password.
+        named = _names_a_secret(one, [*one.lower().split("-"), "", " "], kind)
+        return around is not None and (named or not one.isascii()) and around[0].around(around[1], 3 if named else 8)
     if _names_a_secret(value, words, kind) or _a_sentence(value, words) or _about_a_field(words):
         return True
     if around is None or not (one[:1].isupper() or not one[:1].isascii()):
