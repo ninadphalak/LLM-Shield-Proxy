@@ -4896,16 +4896,18 @@ class PIIEngine:
             spans = self._request_text_spans(working_text, active_profile, left, decoded)
         else:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
-        spans = keep_escapes(working_text, spans)
+        spans = _each_line_of_an_address(keep_escapes(working_text, spans), working_text)
         known = _known_values(vault) if metered else None
         if known is not None:
             for _start, _end, entity_type, matched_text in spans:
+                if entity_type == "POSTAL_ADDRESS" and european_addresses.is_a_flat(matched_text):
+                    continue  # "Apt 4B" on a line of its own says nothing elsewhere
                 spelled = decoded_copy(matched_text, normalize_and_desmuggle) if decoded is not None else None
                 known.add(matched_text if spelled is None else spelled.text, entity_type)
             spans = keep_escapes(working_text, with_known(working_text, spans, _find_known(known, working_text, decoded)))
         if sent_as_written is not None and left:
             sent_as_written.add(left, spans)
-        spans = _spans_for_vault(_each_line_of_an_address(spans, working_text), working_text, vault)
+        spans = _spans_for_vault(spans, working_text, vault)
 
         mint = _token_minter(vault, restorable)
 

@@ -697,6 +697,14 @@ def lines(text: str, start: int, end: int) -> Iterator[Place]:
             start = line.end()
 
 
+_A_FLAT = re.compile(rf"{_UNIT}|[ ](?i:apt|unit|suite|ste|floor|fl|bldg|room|rm)?\.?[ ]?#?[ ]?\w{{1,6}}")
+
+
+def is_a_flat(line: str) -> bool:
+    """Whether a line of an address has only the flat, the floor or the building."""
+    return _A_FLAT.fullmatch(" " + line) is not None
+
+
 # --- Stand-ins ---------------------------------------------------------------------------------------------------------
 
 # Streets named after trees and birds, and large towns: they say nothing about the address they stand for. ASCII only,

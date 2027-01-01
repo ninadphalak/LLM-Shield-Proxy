@@ -44,7 +44,7 @@ FROM_ONE_PLACE = {
         pe._PATH_AND_USER,
         addresses._REST, addresses._FIELD_NAME, addresses._NO_STREETS, addresses._LABELED, addresses._AFTER_LABELED, addresses._US_FORM,
         addresses._DE_HOUSE, addresses._NL_HOUSE, *addresses._NAME_THEN_NUMBER.values(),
-        addresses._ONLY_A_TOWN, addresses._ONLY_A_US_TOWN, *addresses._TOWNS_OF.values(),
+        addresses._ONLY_A_TOWN, addresses._A_FLAT, addresses._ONLY_A_US_TOWN, *addresses._TOWNS_OF.values(),
     )
 }  # fmt: skip
 # Read only a short text: `_expand` cuts it at _MAX_HOST_LENGTH, `scan_url` refuses more than MAX_URL_CHARS,

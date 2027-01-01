@@ -364,6 +364,22 @@ def test_a_year_is_a_house_number_only_with_a_postcode():
     assert _found("Hauptstra\u00dfe 2024, 10115 Berlin") == ["Hauptstra\u00dfe 2024, 10115 Berlin"]
 
 
+@pytest.mark.parametrize("address", ["Goethestr. 5a\n80331 M\u00fcnchen", "12 Oak Street\nSpringfield, IL 62704", "8 Elm Ave, Apt 4B\nNew York, NY 10001"])
+def test_an_address_over_two_lines_is_found_again_in_a_patch(address, httpx_mock):
+    """An agent's own patch comes back in the next request, with the file before it."""
+    patch = "".join("+" + line + "\n" for line in address.split("\n"))
+    messages = [{"role": "user", "content": f"Ann\n{address}\n\nApt 4B"}, {"role": "assistant", "content": patch}, {"role": "user", "content": "go"}]
+    httpx_mock.add_response(method="POST", url=OPENAI_CHAT, json={"choices": [{"message": {"content": "ok"}}]})
+
+    client.post("/v1/chat/completions", headers={**BYOK, "X-Shield-Masking-Mode": "STRUCTURAL_TAG"}, json={"model": "gpt-4o", "messages": messages})
+
+    first, second, _last = (one["content"] for one in json.loads(httpx_mock.get_requests()[-1].content)["messages"])
+    lines = first.split("\n")[1:-2]
+    assert len(lines) == address.count("\n") + 1 and all(re.fullmatch(r"\[POSTAL_ADDRESS_\d\]", line) for line in lines)
+    assert first.endswith("\n\nApt 4B")
+    assert second.split("\n") == [*("+" + line for line in lines), ""]
+
+
 # --- Settings ----------------------------------------------------------------------------------------------
 
 
