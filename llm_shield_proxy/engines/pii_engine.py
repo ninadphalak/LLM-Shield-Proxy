@@ -3010,7 +3010,7 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
         # "(415)", and the rest on the next line. But "10", a tab and "(415) 680-7863" are two cells, and the ")" of
         # "http://localhost:3000)" before a line with a date belongs to a link.
         opens = text.find("(", max(0, start - 1), end)
-        return "+" in text[max(0, start - 1) : end] or -1 < opens < start + matched.index(gap)
+        return -1 < opens < start + matched.index(gap)
     if _FOUR_FOUR_ACROSS.fullmatch(matched) is not None:
         return _near(text, start, end, _CARD_WORDS)
     if gap == "\t" or sum(character.isdigit() for character in matched) < 10:

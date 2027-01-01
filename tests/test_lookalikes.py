@@ -410,6 +410,8 @@ def test_the_cell_before_a_phone_in_brackets_is_sent():
     text = "id\tphone\tname\n7\t(415) 680-7863\tAna\n12\t(212) 479-1680\tBen\n"
 
     assert [span[3] for span in pii_engine.detect_spans(text)] == ["(415) 680-7863", "(212) 479-1680"]
-    for whole in ("(415)\n680-7863", "+1\n(415) 680-7863", "call (415)\t680-7863"):
+    patch = "".join("+" + line for line in text.splitlines(True))
+    assert [span[3] for span in pii_engine.detect_spans(patch)] == ["(415) 680-7863", "(212) 479-1680"]
+    for whole in ("(415)\n680-7863", "call (415)\t680-7863"):
         assert [span[3] for span in pii_engine.detect_spans(whole)] == [whole.removeprefix("call ")]
     assert pii_engine.detect_spans("[site](http://localhost:3000)\n2025-12-09 10:02:03 INFO ready\n") == []
