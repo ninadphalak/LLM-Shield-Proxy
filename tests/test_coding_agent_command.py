@@ -25,11 +25,13 @@ import tomllib
 
 from llm_shield_proxy import cli, coding_agent
 from llm_shield_proxy.coding_agent import (
+    AGENTS,
     CODEX_KEY_VARIABLE,
     CODEX_PROVIDER_ID,
     PROXY_SECRETS,
     LaunchError,
     build_plan,
+    kept_ids,
     load_or_create_key,
 )
 
@@ -46,6 +48,32 @@ def _environ(**extra: str) -> Dict[str, str]:
 
 
 # ---- The plan ----------------------------------------------------------------------------
+
+
+def test_a_continued_session_gets_the_same_stand_ins():
+    """The client key and the session id are part of a stand-in, and an agent sends its conversation again."""
+    ids = kept_ids(KEY, "claude", "/work/one")
+    assert ids == kept_ids(KEY, "claude", "/work/one")
+    others = [kept_ids("cd" * 32, "claude", "/work/one"), kept_ids(KEY, "codex", "/work/one"), kept_ids(KEY, "claude", "/work/two")]
+    assert len({*ids, *(value for other in others for value in other)}) == 8
+    assert KEY not in "".join(ids) and "work" not in "".join(ids)
+
+
+@pytest.mark.parametrize("name", AGENTS)
+def test_the_command_passes_them_on(name, tmp_path, monkeypatch, capsys):
+    """Run twice in one folder, and once in another."""
+    plans = []
+    monkeypatch.setattr(coding_agent, "run", lambda plan, **_: plans.append(plan) or 0)
+    monkeypatch.setenv("SHIELD_ENCRYPTION_KEY", KEY)
+    monkeypatch.setenv("UPSTREAM_API_KEY", PROVIDER_KEY)
+    for variable in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(variable, PROVIDER_KEY)
+    for folder in ("one", "one", "two"):
+        (tmp_path / folder).mkdir(exist_ok=True)
+        monkeypatch.chdir(tmp_path / folder)
+        assert coding_agent.agent_main([name]) == 0, capsys.readouterr()
+    first, again, other = [(plan.client_key, plan.session_id) for plan in plans]
+    assert first == again and not set(first) & set(other)
 
 
 def test_claude_reaches_the_proxy_and_holds_no_provider_key():

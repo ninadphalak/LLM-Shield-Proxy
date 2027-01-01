@@ -354,3 +354,12 @@ def test_module_and_example_validate(tmp_path):
         for args in (["init", "-backend=false", "-input=false"], ["validate", "-no-color"]):
             result = subprocess.run(["terraform", f"-chdir={folder}", *args], capture_output=True, text=True)
             assert result.returncode == 0, f"terraform {args[0]} in {folder.name}:\n{result.stdout}\n{result.stderr}"
+
+
+def test_the_start_says_what_no_encryption_key_means(monkeypatch):
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", None)
+    (line,) = [line for line in startup_summary(settings, pii_engine).splitlines() if "Encryption key:" in line]
+    assert "NOT SET" in line and "openssl rand -hex 32" in line
+    monkeypatch.setattr(settings, "SHIELD_ENCRYPTION_KEY", "0123456789abcdef" * 4)
+    (line,) = [line for line in startup_summary(settings, pii_engine).splitlines() if "Encryption key:" in line]
+    assert "a value keeps its stand-in" in line and "0123" not in line

@@ -890,6 +890,17 @@ def _policies_state(settings: Any) -> str:
     return f"{os.path.abspath(settings._policies_path)} ({counts}, {default_role})"
 
 
+def _encryption_key_state(settings: Any) -> str:
+    if settings.SHIELD_ENCRYPTION_KEY:
+        return "set (a value keeps its stand-in after a restart)"
+    if settings.ENABLE_VAULT_SECRETS:
+        return "read from HashiCorp Vault, when it holds one"
+    return (
+        "NOT SET. Each start gives the same value another stand-in, so open chats change for the provider and "
+        "Claude can refuse its earlier thinking. Set SHIELD_ENCRYPTION_KEY to the output of `openssl rand -hex 32` and keep it"
+    )
+
+
 def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
     """One block saying where the proxy listens and forwards and what it protects. No value.
 
@@ -929,6 +940,7 @@ def startup_summary(settings: Any, engine: Any, mcp_note: str = "") -> str:
         lines.append(f"  Types off: {', '.join(types_off)}")
     lines.append(f"  PDF and Word documents: {_document_scan_state(settings)}")
     lines.append(f"  Session store: {_session_store_state(settings)}")
+    lines.append(f"  Encryption key: {_encryption_key_state(settings)}")
     lines.append(f"  Profile: {profile_state(settings)}")
     lines.append(f"  Failure mode: {settings.SHIELD_FAILURE_MODE}")
     lines.append(f"  FIPS 140-3 self-test: {'passed' if settings.FIPS_STRICT_MODE else 'not enforced (FIPS_STRICT_MODE=false)'}")
