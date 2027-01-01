@@ -94,7 +94,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   digits, `555 0132`, a Hong Kong or Singapore local number (`2345 6789`), an international number
   in one run with no `+` (`31612345678`), and a mistyped store card. Mobile numbers in one run with
   the country code of India, the United Kingdom, Germany (12 digits), France, Spain, Italy or China
-  are replaced with no word.
+  are replaced with no word. Digits right after the point of a decimal number (`0.4111111111111111`) are sent
+  too, whatever they look like, unless they are a valid card with a card word near it.
 
   Where a word counts, for a number that is not two groups of four digits:
   - near it: on the same line, in the 48 characters before it or the 24 after it;

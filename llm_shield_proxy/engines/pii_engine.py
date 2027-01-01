@@ -2845,6 +2845,19 @@ def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
         _ANSWERS.reset(reset)
 
 
+# The digits after the point of a number: "0.30000000000000004", "-73.98565412345678".
+_BEFORE_A_FRACTION = re.compile(r"(?<![0-9A-Za-z.,_])([0-9]{1,15})\.\Z")
+
+
+def _a_fraction(text: str, start: int, digits: str) -> bool:
+    """Whether `digits`, at `start`, are what follows the point of a decimal number. A phone after its country
+    code ("1.4155550132") and a card with a card word near it are not."""
+    before = _BEFORE_A_FRACTION.search(text, max(0, start - 20), start)
+    if before is None or not digits.isdigit() or (before[1] == "1" and _US_PHONE_DIGITS.fullmatch(digits)):
+        return False
+    return not (_is_payment_iin(digits) and _luhn_ok(digits) and _near(text, start, start + len(digits), _CARD_WORDS))
+
+
 class _WordsAbout:
     """The words of one text that say what its numbers are. What is asked of the whole text (where
     such a word can be, and what is under a heading) is asked once, by the first number."""
@@ -3022,6 +3035,10 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
     start, end, entity_type, matched = span
     if about is None:
         about = _WordsAbout(text)
+    if entity_type in ("PHONE", "LONG_DIGIT_RUN") and _a_fraction(text, start, matched):
+        return True
+    if entity_type == "CREDIT_CARD" and _a_fraction(text, start, matched.split(" ")[0]):
+        return True  # a card in the groups after it is still found (_card_inside)
     if entity_type == "PHONE":
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"
@@ -3114,6 +3131,8 @@ def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     after = _DIGITS_AFTER.match(text, end)
     stop = after.end() if after is not None else end
     groups = [group.span() for group in _DIGIT_GROUP.finditer(text, start, stop)]
+    if groups and _a_fraction(text, groups[0][0], text[slice(*groups[0])]):
+        del groups[0]
     # For each digit: its group, its position, and how many digits of the group come after it.
     places = [(group, at, last - at - 1) for group, (first, last) in enumerate(groups) for at in range(first, last)]
     digits = "".join(text[first:last] for first, last in groups)
