@@ -361,7 +361,7 @@ def test_an_address_over_two_lines_comes_back_in_a_file(synthetic, write):
 
 @pytest.mark.parametrize("address", [address for _country, _text, address in ROWS if address[0].isupper()])
 def test_an_address_after_a_written_line_break_takes_none_of_it(address):
-    for before in ("x\\n", "x\\r\\n", "x\\\\n", "1\\t"):
+    for before in ("x\\n", "x\\r\\n", "x\\\\n", "1\\t", "x\\n+", "x\\\\n-", "x\n+", "-"):
         found = _found(before + address)
 
         assert not found or found[0][0] == address[0] or found[0] in address, found
