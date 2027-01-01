@@ -171,7 +171,12 @@ _WORD_BEFORE = re.compile(r"([^\s,;:()\"|\\]{1,40})[ ]\Z")
 
 def _word_before(text: str, start: int) -> Tuple[str, int]:
     found = _WORD_BEFORE.search(text, max(0, start - 42), start)
-    return (found[1], found.start(1)) if found is not None and _free(text, found.start(1)) else ("", start)
+    if found is None or not _free(text, found.start(1)):
+        return "", start
+    word, at = found[1], found.start(1)
+    if at and text[at - 1] == "\\" and word[0] in "nrt" and word[1:2].isupper():
+        return word[1:], at + 1  # the "n" of a line break in JSON text or in source code
+    return word, at
 
 
 def _street_with_its_type_last(text: str, lowered: str, at: int, end: int, kind: str, town: str) -> int:
