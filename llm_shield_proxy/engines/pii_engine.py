@@ -3033,6 +3033,8 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         before = text[max(0, start - 2) : start]
         if "+" in before or "(" in before or "+" in matched or "(" in matched:
             return False
+        if _two_cells(text, start, end, matched):
+            return True
         # Part of a longer run of digit groups ("4111 1111 1111 1111"): the run may be a card
         # or a phone the patterns split, so it is not judged by this piece alone.
         if _DIGIT_NEXT_BEFORE.search(text, max(0, start - 2), start) or _DIGIT_NEXT_AFTER.match(text, end):
@@ -3102,6 +3104,21 @@ def _issued_lengths(digits: str) -> Set[int]:
 # shape ends at most 18 digits after it, and has at most four stray digits after that.
 _DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH + r"?[0-9]){1,23}")
 _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
+
+
+_TWO_NUMBERS = re.compile(r"[1-9][0-9]* [1-9][0-9]*")
+_CELLS_BEFORE = re.compile(r"(?<![^\s])(?:(?:0|[1-9][0-9]{0,18}) {1,8}){1,12}\Z")
+_CELLS_AFTER = re.compile(r"(?: {1,8}(?:0|[1-9][0-9]{0,18})){1,12}(?!\S)")
+
+
+def _two_cells(text: str, start: int, end: int, matched: str) -> bool:
+    """Whether a phone shape is two cells in a row of at least four whole numbers: "5357 570 8742833 15567"."""
+    if _TWO_NUMBERS.fullmatch(matched) is None:
+        return False
+    before = _CELLS_BEFORE.search(text, max(0, start - 80), start)
+    after = _CELLS_AFTER.match(text, end, min(len(text), end + 80))
+    row = ((before[0] if before else "") + matched + (after[0] if after else "")).split()
+    return len(row) > 3 and not _groups_of_a_card(list(map(len, row)))
 
 
 def _groups_of_a_card(lengths: List[int]) -> bool:

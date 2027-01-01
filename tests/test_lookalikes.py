@@ -383,3 +383,23 @@ def test_a_word_on_another_line_says_nothing_about_a_number(text, httpx_mock):
 
 def test_a_word_on_the_same_line_keeps_a_number_replaced(httpx_mock):
     assert _forwarded("pay by card 1234500000000000003", httpx_mock) == "pay by card [CREDIT_CARD_1]"
+
+
+@pytest.mark.parametrize("row", ["5357 570 8742833 15567 933464", "390467 5710 7936986 5 21564", "6276 9651 32 617926 879262", " 3073 3602  414904 424333 python"])
+def test_two_cells_of_a_row_of_numbers_are_no_phone(row):
+    assert pii_engine.detect_spans(row) == []
+
+
+@pytest.mark.parametrize(
+    "row, value",
+    [
+        ("tel 570 8742833 15567 933464", "570 8742833"),
+        ("12 3 0171 2345678 4", "0171 2345678"),
+        ("12 3 +49 30 2345678 4", "+49 30 2345678"),
+        ("212 555 0147 646 555 0188", "212 555 0147"),
+        ("7 4111 1111 1111 1111 2", "4111 1111 1111 1111"),
+        ("570 8742833", "570 8742833"),
+    ],
+)
+def test_a_phone_or_card_in_such_a_row_is_still_found(row, value):
+    assert any(value in span[3] for span in pii_engine.detect_spans(row))
