@@ -2972,6 +2972,48 @@ def _ordinary_number(text: str, start: int, end: int, matched: str) -> bool:
     return len(digits) != len(groups[0]) + 10 or COUNTRY_CODE.fullmatch(groups[0]) is None
 
 
+# A number in four parts where the syntax says it is a version: the value of a field or an attribute
+# named version (`AssemblyVersion("1.0.0.0")`, `Version=13.0.0.0`, `<Version>1.2.3.4<`, `"version": "1.2.3.4"`),
+# a package pinned to it (`opencv-python==4.9.0.80`), the name of a wheel or a NuGet package, a browser in a
+# user agent (`Chrome/131.0.0.0`). Not the word "version" in a sentence: a real address can follow it.
+_FOUR_PARTS = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
+# In JSON text a quote has a backslash before it.
+_A_VERSION_FIELD = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z_]{0,40}version_{0,2}"
+    r"(?:\((?:\\{0,3}[\"'])|>|=|(?:\\{0,3}[\"'])? ?[:=] ?(?:\[?\\{0,3}[\"'][\[(]?|[\[(])"
+    r"|(?:\\{0,3}[\"'])? ?[:=] ?(?:\\{0,3}[\"'])?[0-9]+(?:\.[0-9]+){3}-)\Z",
+    re.I,
+)
+_A_YAML_VERSION = re.compile(r"(?:\A|\n|\\n)[ \t]*(?:- )?[A-Za-z_]{0,40}version: \Z", re.I)
+_A_PINNED_PACKAGE = re.compile(
+    r"(?:\A|[\n\"']|\\n)[ \t]*([A-Za-z][A-Za-z0-9._-]{0,60})(?:\[[A-Za-z0-9,_-]{0,40}\])? ?(?:[=~<>]=|===) ?\Z"
+)
+_NAMES_OF_A_HOST = re.compile(
+    r"(?:\A|[._-])(?:ip|ipv4|addr|address|host|hostname|src|dst|source|destination|server|client)(?:\Z|[._-])", re.I
+)
+_A_BROWSER = re.compile(
+    r"(?:Chrome|Chromium|HeadlessChrome|CriOS|Edge?|EdgA|EdgiOS|OPR|Electron|Vivaldi|YaBrowser|SamsungBrowser)/\Z"
+)
+_A_PACKAGE_FILE = re.compile(r"-(?:py[23]|cp3|pp3)|\.nupkg(?![A-Za-z0-9])")
+# An address goes on with a port, a mask or a path, and a version in these places does not.
+_GOES_ON = re.compile(r"[:/]?[0-9]|/|\.[0-9]")
+
+
+def _a_version(text: str, start: int, end: int, matched: str) -> bool:
+    """Whether text[start:end], found as an IP address, is a version number by the syntax around it."""
+    if _FOUR_PARTS.fullmatch(matched) is None or _GOES_ON.match(text, end) is not None:
+        return False
+    before = text[max(0, start - 120) : start]
+    if _A_BROWSER.search(before) is not None or _A_VERSION_FIELD.search(before) is not None:
+        return True
+    if before[-1:] in ("-", ".", "_") and _A_PACKAGE_FILE.match(text, end) is not None:
+        return True
+    if _A_YAML_VERSION.search(before) is not None:
+        return True
+    package = _A_PINNED_PACKAGE.search(before)
+    return package is not None and _NAMES_OF_A_HOST.search(package.group(1)) is None
+
+
 # The phone shape within one line and one cell: the pattern also takes a tab or a line break
 # between groups, and joins the numbers of two cells or two lines.
 _PHONE_IN_A_CELL = re.compile(
@@ -3045,6 +3087,8 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         # "Lot 2023-0441", "... 01 2345 6784": two groups of four. Hong Kong and Singapore
         # write local numbers this way; next to a phone word they are still replaced.
         return _FOUR_FOUR.fullmatch(matched) is not None
+    if entity_type == "IP_ADDRESS":
+        return _a_version(text, start, end, matched)
     if entity_type == "CREDIT_CARD":
         # "Batch code 2325411616183968": card-shaped, but no card issuer starts with these
         # digits and the Luhn check digit is wrong, so it cannot be charged. A number with a

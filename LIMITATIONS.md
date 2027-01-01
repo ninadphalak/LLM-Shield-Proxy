@@ -367,6 +367,12 @@ reports may add narrower constraints; none should imply a broader assurance than
   this format alone; a policy profile without `PHONE` stops every phone format for the client
   keys mapped to it, and `PAYLOAD_PROTECTED_KEYS` can exempt a field.
 - Custom rules inherit the quality and scope of the supplied patterns.
+- A number in exactly four parts is sent as written in request text where the syntax says that it is a version:
+  the value of a field whose name ends in `version` (`AssemblyVersion("1.0.0.0")`, `Version=13.0.0.0`,
+  `"version": "1.2.3.4"`), a pinned package (`opencv-python==4.9.0.80`), the file name of a wheel or a NuGet
+  package, and a browser in a user agent (`Chrome/131.0.0.0`). A real IPv4 address written in such a place is sent
+  too. In a sentence (`version 1.2.3.4`) and in a list of packages (`opencv-python 4.9.0.80`) the number is
+  replaced as an IP address. `REDACT_LOOKALIKES=true` replaces it everywhere.
 - Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
   as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced
   together with that digit, and the reply does not get the original back.
