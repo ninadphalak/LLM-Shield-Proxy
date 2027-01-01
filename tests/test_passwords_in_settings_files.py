@@ -7,6 +7,7 @@ these sent the password as written.
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -69,6 +70,42 @@ def test_the_value_is_replaced_and_comes_back(form):
             assert value not in sent, sent
             assert vault.rehydrate(sent) == text
             assert len(sent.splitlines()) == len(text.splitlines())
+
+
+def _lines(text, before):
+    return "\n".join(before(number) + line for number, line in enumerate(text.split("\n"), 1))
+
+
+# How an agent gets to see a file.
+LISTINGS = {
+    "read": lambda text: _lines(text, "{}\t".format),
+    "read, arrows": lambda text: _lines(text, "{:6}\u2192".format),
+    "cat -n": lambda text: _lines(text, "{:6}\t".format),
+    "grep -n": lambda text: _lines(text, lambda number: f"{number}{':-'[number % 2]}"),
+    "grep -rn": lambda text: _lines(text, lambda number: f"k8s/my-app.yaml{':-'[number % 2]}{number}{':-'[number % 2]}"),
+    "grep -r": lambda text: _lines(text, lambda number: f"./conf/app.ini{':-'[number % 2]}"),
+    "a new file in a patch": lambda text: "@@ -0,0 +1,9 @@\n" + _lines(text, lambda _: "+"),
+    "a change in a patch": lambda text: "@@ -1,9 +1,9 @@\n" + _lines(text, lambda number: " -+"[number % 3]),
+    "a quoted mail": lambda text: _lines(text, lambda _: "> "),
+    "json": lambda text: json.dumps({"path": "a.txt", "content": text}),
+    "a read in json": lambda text: json.dumps({"path": "a.txt", "content": _lines(text, "{}\t".format)}),
+}
+
+
+@pytest.mark.parametrize("listing", LISTINGS.values(), ids=LISTINGS)
+def test_the_value_is_replaced_in_a_listing(listing):
+    for form in [*FORMS.values(), *LOOSER.values(), *LOGINS.values(), "[client]\nuser = ana\n{n} = {v}\n", "localhost:5432:app:{n}:{v}\n"]:
+        for value in [PASSWORDS[0], PASSWORDS[1], KEYS[1]]:
+            vault, text = Vault(synthetic=True, session_id="s"), listing(form.format(n="DB_PASSWORD", v=value))
+            sent = pii_engine.redact_text(text, vault)
+            assert value not in sent, sent
+            assert vault.rehydrate(sent) == text
+
+
+def test_numbers_and_names_of_the_lines_themselves_stay():
+    for text in ("user,password\n12-ana,Summer" + "2024x\n13-ben,kT9vLp2qXw8rZ", "password,user\n12:aB3xyz99,ana\n13:cD4xyz88,ben"):
+        sent = _sent(text)
+        assert "2024x" not in sent and "kT9v" not in sent and "aB3xyz99" not in sent
 
 
 @pytest.mark.parametrize("form", [*FORMS.values(), *LOGINS.values()], ids=[*FORMS, *LOGINS])

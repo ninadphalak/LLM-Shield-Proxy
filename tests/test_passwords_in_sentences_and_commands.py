@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from llm_shield_proxy.api.main import app
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.vault import Vault
 from llm_shield_proxy.security import written_passwords
 
 client = TestClient(app)
@@ -305,3 +306,16 @@ def test_the_time_grows_with_the_length_of_the_text(unit):
         return best
 
     assert seconds(80_000) < 9 * seconds(20_000) + 0.1
+
+
+def test_a_password_is_found_in_a_listing():
+    listings = {
+        "read": "12\trequirepass {}\n13\tport 6379", "grep": "./redis.conf:12:requirepass {}", "patch": "@@ -1,2 +1,2 @@\n-requirepass old\n+requirepass {}",
+        "mail": "> Password:\n> {}\n> Thanks", "a patch of notes": "@@ -0,0 +1,2 @@\n+Password:\n+{}", "json": json.dumps({"text": "Password:\n{}\nThanks"}),
+    }  # fmt: skip
+    for listing in listings.values():
+        for value in VALUES:
+            vault, text = Vault(synthetic=True, session_id="s"), listing.replace("{}", value)
+            sent = pii_engine.redact_text(text, vault)
+            assert value not in sent, sent
+            assert vault.rehydrate(sent) == text

@@ -300,7 +300,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   XML attributes), an XML element (`<password>...</password>`), the next argument of a call
   (`getenv("DB_PASSWORD", "...")`), a fallback (`process.env.DB_PASSWORD || "..."`), a setter
   (`setPassword("...")`), a space after `ENV` or `SetEnv`, the heading of a column (CSV, tabs, Markdown), a
-  line of `.pgpass`, and `password = ...` alone in its line. NOT found there: a value with a space in it, a
+  line of `.pgpass`, and `password = ...` alone in its line. What `cat -n`, `grep`, a patch or a
+  mail writes before each line does not hide it. NOT found there: a value with a space in it, a
   value that comes before its name (`value="..." name="password"`), a heading that is no single name
   (`Initial password`), a table of fixed width or without a heading, and, where the sign does not say that a
   value follows (the text of `<string name="db_password">`, a Markdown table, a lower-case name before `||`, a

@@ -235,7 +235,7 @@ def _is_one_of_a_list(text: str, start: int, value_start: int, value_end: int) -
 
 def _candidates(text: str, start: int, end: int) -> Iterator[Tuple[int, int, bool]]:
     """The words that can be the password named at text[start:end], and whether the sentence says so."""
-    before = _BEFORE.search(text, max(0, start - _BEFORE_MAX_CHARS), start) if text.endswith(" ", 0, start) else None
+    before = _BEFORE.search(text, max(0, start - _BEFORE_MAX_CHARS), start) if text.endswith(" ", 0, start) and not text.startswith("=", end) else None
     if before is not None:
         yield (*_bare(text, *before.span("value")), False)
     below = _NEXT_LINE.match(text, end)
@@ -575,8 +575,8 @@ _PASSWORD_WORD_PARTS = ("pass", "pwd", "pw", "kennwort", "mdp", "contrase", "cla
 
 
 
-# A line of .pgpass.
-_PGPASS = re.compile(r"(?m)^(?P<host>[\w.-]{1,128}|\*):(?P<port>\d{2,5}|\*):[^:\s]{1,128}:[^:\s]{1,128}:(?P<value>(?:[^\s:\\]|\\[:\\]){1,256})[ \t]{0,8}\r?$")
+# A line of .pgpass, also in a listing ("3:localhost:5432:...", "+localhost:5432:...") and in JSON.
+_PGPASS = re.compile(r"(?m)(?:^|\\n|\")(?:[\w.@+/-]{0,160}[:-])??(?:[ ]{0,8}\d{1,6}(?:[\t\u2192:|-]|\\t|[ ]{2}))?[+> -]?[ ]?(?P<host>[\w.-]{1,128}|\*):(?P<port>\d{2,5}|\*):[^:\s\"',{}]{1,128}:[^:\s\"',{}]{1,128}:(?P<value>(?:[^\s:\\\"]|\\[:\\]){1,256})[ \t]{0,8}(?=\r?$|\\[nr]|\")")
 
 
 def in_pgpass(text: str, literal: Literal) -> Iterator[Tuple[int, int]]:

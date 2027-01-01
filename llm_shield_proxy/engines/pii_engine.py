@@ -59,7 +59,13 @@ from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
-from llm_shield_proxy.security.tied_values import KEY_IN_A_HEADING, in_a_column, is_a_spaced_setting, value_after
+from llm_shield_proxy.security.tied_values import (
+    KEY_IN_A_HEADING,
+    Listing,
+    in_a_column,
+    is_a_spaced_setting,
+    value_after,
+)
 from llm_shield_proxy.security.written_passwords import find as find_written_passwords
 from llm_shield_proxy.security.written_passwords import possible as may_hold_a_written_password
 
@@ -1613,7 +1619,7 @@ def _is_word_with_digits(value: str) -> bool:
     return value[-3:].isdigit() if _SECRET_NAME_WORDS.intersection(words) else digits > 1
 
 
-_ENDS_A_CELL = frozenset(("", " ", "|", "\t", ",", ";", '"', "\r", "\n"))
+_ENDS_A_CELL = frozenset(("", " ", "|", "\t", ",", ";", '"', "\r", "\n", "\\"))
 
 
 def _is_tied_literal(kind: str, value: str) -> bool:
@@ -1622,6 +1628,7 @@ def _is_tied_literal(kind: str, value: str) -> bool:
 
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
     """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
+    listing = Listing(text)
     found: List[Tuple[int, int, str]] = []
     size = len(text)
     position = 0
@@ -1646,15 +1653,15 @@ def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
         kind = _label_kind(label) if label else None
         if kind is None and label.lower() == "key" and (words := KEY_IN_A_HEADING.search(text, max(0, start - 16), start)):
             heading = words.start("words")  # "| service | API key |"
-            values, resume = in_a_column(text, heading, start + len(label), functools.partial(_is_tied_literal, "SECRET_KEY"))
+            values, resume = in_a_column(listing.plain, heading, start + len(label), functools.partial(_is_tied_literal, "SECRET_KEY"))
             found += [(*value, "SECRET_KEY") for value in values]
         if kind is None:
             continue
-        span, resume = _value_after_label(text, start, end, kind)
+        span, resume = _value_after_label(text, start, end, kind, listing)
         if span is not None:
             found.append(span)
         elif kind != "AUTHORIZATION" and text[end : end + 1] in _ENDS_A_CELL:
-            values, after = in_a_column(text, start, start + len(label), functools.partial(_is_tied_literal, kind))
+            values, after = in_a_column(listing.plain, start, start + len(label), functools.partial(_is_tied_literal, kind))
             found += [(*value, kind) for value in values]
             resume = max(resume, after)
         position = max(position, resume)
@@ -1666,7 +1673,7 @@ def _fills_its_quotes(text: str, start: int, value_end: int, value: str) -> bool
     return mark in ("'", '"') and text.startswith((mark, "\\" + mark), value_end) and any(map(str.isdigit, value))
 
 
-def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Optional[Tuple[int, int, str]], int]:
+def _value_after_label(text: str, start: int, end: int, kind: str, listing: Listing) -> Tuple[Optional[Tuple[int, int, str]], int]:
     """The value after the label text[start:end], or None when no literal value follows, and
     where the scan goes on."""
     size = len(text)
@@ -1699,7 +1706,7 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     elif flag and spaced and index < size and text[index] != "-":
         spaced = False  # "--password VALUE"
     else:
-        tied = None if kind == "AUTHORIZATION" else value_after(text, start, end, functools.partial(_is_tied_literal, kind))
+        tied = None if kind == "AUTHORIZATION" else value_after(listing.plain, start, end, functools.partial(_is_tied_literal, kind))
         return (None, end) if tied is None else ((*tied, kind), tied[1])
     if index < size and text[index] in " \t":
         spaced = spaced or not colon
@@ -1742,7 +1749,7 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
         if code and not (quote or colon or keyword_argument) and _is_literal_setting(value, kind):
-            if is_a_spaced_setting(text, start, value_start, value_end):
+            if is_a_spaced_setting(listing.plain, start, value_start, value_end):
                 return (value_start, value_end, kind), value_end
         return None, value_end if _ENVIRON_REFERENCE.fullmatch(value) else end
     if not quote and not flag and _is_code_syntax(value, text[value_end : value_end + 1]):
@@ -1828,7 +1835,15 @@ class _WrittenFinder(_LabeledFinder):
         return may_hold_a_written_password(text)
 
     def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
-        for start, end in find_written_passwords(text, _is_written_password):
+        spans = sorted(find_written_passwords(text, _is_written_password))
+        plain = Listing(text).plain
+        if plain != text:  # "  12\trequirepass ...", "./redis.conf:requirepass ..."
+            starts = [start for start, _ in spans]
+            for start, end in find_written_passwords(plain, _is_written_password):
+                at = bisect.bisect_left(starts, end)
+                if not at or spans[at - 1][1] <= start:
+                    yield _Found(text, start, end)
+        for start, end in spans:
             yield _Found(text, start, end)
 
 

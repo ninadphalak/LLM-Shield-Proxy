@@ -32,14 +32,14 @@ Literal = Callable[[str], bool]
 
 # A quote, also one that JSON or a string of code writes with backslashes.
 _Q = r"\\{0,3}[\"']"
-_S = r"(?:[ \t]|\\{1,3}[nrt]|\r?\n){0,40}"
+_S = r"[ \t\r\n]{0,200}"
 _QUOTED = r"(?P<quote>\\{0,3}[\"'`])(?P<value>(?:(?!(?P=quote))[^\s\x00-\x1f]){1,256})(?P=quote)"
 _BARE = r"(?P<bare>[^\s\"'`,;<>(){}\[\]\\]{1,256})(?=\s|,|\\|$)"
 
 # name: X, value: Y. Up to two other short fields may stand between them.
-_FIELD_BETWEEN = rf"(?:(?:{_Q})?\w{{1,24}}(?:{_Q})?[ \t]{{0,8}}[:=][ \t]{{0,8}}(?:{_Q}[^\"'\\\r\n]{{0,60}}{_Q}|\w{{1,24}}){_S},?{_S})"
+_FIELD_BETWEEN = rf"(?:(?:{_Q})?\w{{1,24}}(?:{_Q})?[ \t]{{0,8}}[:=][ \t]{{0,8}}(?:{_Q}[^\"'\\\r\n]{{0,60}}{_Q}|\w{{1,24}}){_S}(?:,{_S})?)"
 _VALUE_FIELD = re.compile(
-    rf"(?i)(?:{_Q})?{_S},?{_S}{_FIELD_BETWEEN}{{0,2}}?(?:{_Q})?(?:(?:default|string|plain|secret)?[-_]?value|default|val)(?:{_Q})?[ \t]{{0,8}}[:=][ \t]{{0,8}}(?:{_QUOTED}|{_BARE})"
+    rf"(?i)(?:{_Q})?{_S}(?:,{_S})?{_FIELD_BETWEEN}{{0,2}}?(?:{_Q})?(?:(?:default|string|plain|secret)?[-_]?value|default|val)(?:{_Q})?[ \t]{{0,8}}[:=][ \t]{{0,8}}(?:{_QUOTED}|{_BARE})"
 )
 _NAME_FIELD = re.compile(rf"(?i)(?:^|[^\w])(?:name|key|id|variable|var|env|parameter\w{{0,8}}|property|field|type)(?:{_Q})?[ \t]{{0,8}}[:=][ \t]{{0,8}}(?:{_Q})?[\w.:/-]{{0,64}}$")
 
@@ -61,14 +61,98 @@ _NO_SETTER = re.compile(
     r"(?i:get|fetch|read|load|find|is|has|use|check|validate|verify|compare|hash|encrypt|decrypt|generate|create|make|reset|change|forgot|forget|show|test|parse|to|from|by|on|delete|remove|revoke|list|require|need|assert|expect|resolve|lookup|new)(?![a-z])"
 )
 
-_IN_A_LINE = re.compile(r"[ \t]{1,16}(?:\"(?P<value>[^\"\s\\]{1,256})\"|(?P<bare>[^\s\"'`\\]{1,256}))[ \t]{0,8}(?=\r?\n|\\n|\\r|$)")
-_DIRECTIVE = re.compile(r"(?i)(?:^|[\r\n]|\\n)[ \t]{0,16}(?:\d{1,6}[ \t]{0,8}[:|\u2192\t][ \t]{0,8})?[+-]?[ \t]{0,8}(?:env|arg|setenv|passenv|env_var|set)[ \t]{1,8}$")
+_IN_A_LINE = re.compile(r"[ \t]{1,16}(?:\"(?P<value>[^\"\s\\]{1,256})\"|(?P<bare>[^\s\"'`\\]{1,256}))[ \t]{0,8}(?=\r?\n|\"|$)")
+_DIRECTIVE = re.compile(r"(?i)(?:^|[\r\n\"])[ \t]{0,200}(?:env|arg|setenv|passenv|env_var|set)[ \t]{1,8}$")
 _CAPITALS = re.compile(r"[A-Z][A-Z0-9]{0,40}(?:_[A-Z0-9]{1,40}){1,8}")
+
+
+_ESCAPED_BLANK = re.compile(r"(\\{1,7})([nrt])")
+# What a listing writes before a line: the name of a file, then the number of the line.
+_FILE = re.compile(r"(?P<file>[\w.@+/-]{0,160}?\.\w{1,10}|[\w.@+/-]{1,160}?(?=[:-]\d{1,6}[:-]))[:-]")
+_NUMBER = re.compile(r"[ ]{0,8}(?P<number>\d{1,6})(?P<sign>[ ]{0,7}\t|\u2192|[ ]{0,3}[|\u2502]|[:-]|[ ]{2})")
+_A_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*(?P<end>"|\\?\Z)', re.DOTALL)
+_A_PATCH = re.compile(r"(?m)^(?:@@ |\+\+\+ |diff --git |\*\*\* (?:Begin|Update|Add) )")
+_QUOTED_LINE = re.compile(r"(?:>[ ]?){1,4}")
+
+
+class Listing:
+    """A text without what cat -n, grep, a patch, a reply by mail or JSON writes between its lines. Each sign of that
+    is a blank, so a place is the same place in both."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._plain: Optional[str] = None
+
+    @property
+    def plain(self) -> str:
+        if self._plain is None:
+            self._plain = _without_signs_of_a_listing(self._text)
+        return self._plain
+
+
+class _Signs(NamedTuple):
+    """Of one line: the name of a file, where it ends, the number of the line, whether its sign is one of a listing
+    only, and where that ends."""
+
+    file: str
+    file_end: int
+    number: int
+    sure: bool
+    end: int
+
+
+def _signs_of(line: str) -> _Signs:
+    file = _FILE.match(line)
+    at = file.end() if file else 0
+    number = _NUMBER.match(line, at)
+    if number is None:
+        return _Signs(file["file"] if file else "", at, -1, False, at)
+    sure = number["sign"].strip(" ") in ("\t", "\u2192") or (file is not None and number["sign"] in ":-")
+    return _Signs(file["file"] if file else "", at, int(number["number"]), sure, number.end())
+
+
+def _width(signs: List[_Signs], at: int) -> int:
+    """How many characters of line `at` a listing wrote before it. A name or a number alone can be the line's own, so
+    the line before or after has to have one too."""
+    here = signs[at]
+    near = [signs[other] for other in (at - 1, at + 1) if 0 <= other < len(signs)]
+    if here.number >= 0 and (here.sure or not near or any(0 <= other.number != here.number for other in near)):
+        return here.end
+    return here.file_end if "/" in here.file or any(other.file == here.file for other in near) else 0
+
+
+def _lines_of_a_json_string(string: "re.Match[str]") -> str:
+    """The string with a line end for each of its quotes, when it holds lines or columns."""
+    written = string[0]
+    if string["end"] != '"' or ("\\n" not in written and "\\t" not in written):
+        return written
+    return f"\n{written[1:-1]}\n"
+
+
+def _without_signs_of_a_listing(text: str) -> str:
+    if "\\" in text:
+        if text[:1] in ("{", "["):  # a string of JSON that holds lines
+            text = _A_JSON_STRING.sub(_lines_of_a_json_string, text)
+        text = _ESCAPED_BLANK.sub(lambda sign: " " * len(sign[1]) + {"n": "\n", "r": " ", "t": "\t"}[sign[2]], text)
+    lines = text.split("\n")
+    patch = _A_PATCH.search(text) is not None
+    signs = [_signs_of(line) for line in lines]
+    for at, line in enumerate(lines):
+        width = _width(signs, at)
+        if patch and line.startswith("@@ "):
+            width = len(line)
+        elif patch and line[width : width + 1] in ("+", "-"):
+            width += 1
+        elif quoted := _QUOTED_LINE.match(line, width):
+            width = quoted.end()
+        if width:
+            lines[at] = " " * width + line[width:]
+    return "\n".join(lines)
 
 
 def value_after(text: str, start: int, end: int, literal: Literal) -> Optional[Span]:
     """The value that a sign other than "=" and ":" ties to the name text[start:end]."""
-    for reader in (_named_value, _in_a_tag, _next_argument, _fallback, _setter, _in_a_line):
+    for reader in _READERS.get(text[end : end + 1], ()):
         found = reader(text, start, end)
         if found is None:
             continue
@@ -148,7 +232,7 @@ def _in_a_line(text: str, start: int, end: int) -> _Found:
     match = _IN_A_LINE.match(text, end)
     if match is None:
         return None
-    if _DIRECTIVE.search(text, max(0, start - 48), start) is None:
+    if _DIRECTIVE.search(text, max(0, start - 260), start) is None:
         return None
     return match, True
 
@@ -182,6 +266,15 @@ def _cells(line: str, delimiter: str) -> List[Span]:
         begin = at
         while begin < len(line) and line[begin] == " ":
             begin += 1
+        if line.startswith('\\"', begin):
+            close = line.find('\\"', begin + 2)
+            stop = line.find(delimiter, close) if close >= 0 else -1
+            if close >= 0:
+                spans.append((begin + 2, close))
+                if stop < 0:
+                    return spans
+                at = stop + 1
+                continue
         if line.startswith('"', begin):
             close = line.find('"', begin + 1)
             while close >= 0 and line.startswith('"', close + 1):
@@ -239,7 +332,7 @@ def in_a_column(text: str, start: int, end: int, literal: Literal) -> Tuple[List
     if table is None:
         return [], end
     above = text[max(0, text.rfind("\n", max(0, line_start - 1 - _MAX_LINE), max(0, line_start - 1)) + 1) : max(0, line_start - 1)]
-    if above and len(_cells(above, table.delimiter)) == table.columns:
+    if above and not above.rstrip().endswith(":") and len(_cells(above, table.delimiter)) == table.columns:
         return [], end  # a row of a table, not its heading
     spans: List[Span] = []
     at = line_end + 1
@@ -266,15 +359,28 @@ def in_a_column(text: str, start: int, end: int, literal: Literal) -> Tuple[List
     return spans, end
 
 
+# By the sign right after the name: what can tie a value to it.
+_READERS = {
+    "(": (_setter,),
+    ">": (_in_a_tag,),
+    " ": (_named_value, _in_a_tag, _fallback, _in_a_line),
+    "\t": (_named_value, _in_a_tag, _fallback, _in_a_line),
+    **dict.fromkeys("\"'\\", (_named_value, _in_a_tag, _next_argument, _fallback)),
+    **dict.fromkeys("])}", (_fallback,)),
+    **dict.fromkeys(",\r\n", (_named_value, _fallback)),
+    **dict.fromkeys("|?/", (_fallback,)),
+}
+
+
 # An ini file: "password = Summer2024x" alone in its line. In code the same line can name a variable.
-_BEFORE_A_NAME = re.compile(r"(?:^|[\r\n]|\\n)[ \t]{0,16}(?:\d{1,6}[ \t]{0,8}[:|\u2192\t-][ \t]{0,8})?[+-]?[ \t]{0,8}$")
-_AFTER_A_VALUE = re.compile(r"[ \t]{0,64}(?:[\r\n]|\\n|\\r|$|[#;])")
-_SECTION = re.compile(r"(?:^|[\r\n]|\\n)[ \t]{0,8}(?:\d{1,6}[\t\u2192])?\[[\w .:@/-]{1,64}\][ \t]{0,8}(?=[\r\n]|\\n|\\r)")
+_BEFORE_A_NAME = re.compile(r"(?:^|[\r\n\"])[+-]?[ \t]{0,200}$")
+_AFTER_A_VALUE = re.compile(r"[ \t]{0,64}(?:[\r\n\"]|$|[#;])")
+_SECTION = re.compile(r"(?:^|[\r\n\"])[ \t]{0,200}\[[\w .:@/-]{1,64}\][ \t]{0,8}(?=[\r\n])")
 
 
 def is_a_spaced_setting(text: str, start: int, value_start: int, value_end: int) -> bool:
     """Whether the name at `start` and the value are a line of an ini file and no assignment of code."""
-    if _BEFORE_A_NAME.search(text, max(0, start - 64), start) is None or _AFTER_A_VALUE.match(text, value_end) is None:
+    if _BEFORE_A_NAME.search(text, max(0, start - 260), start) is None or _AFTER_A_VALUE.match(text, value_end) is None:
         return False
     value = text[value_start:value_end]
     if looks_like_a_password(value, sure=False):
