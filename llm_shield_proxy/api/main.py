@@ -45,6 +45,7 @@ from llm_shield_proxy.api import (
     previous_turns,
     provider_routes,
     session_vaults,
+    stored_replies,
     upstream_io,
     websocket_refusal,
 )
@@ -2487,8 +2488,10 @@ async def _proxy_catch_all_internal(
     setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
     target_url = _upstream_target(upstream_base, path, raw_path, bool(route.provider))
 
+    fetched_id = stored_replies.reply_id(request.method, path)
+
     # Handle POST Payload Redaction
-    if request.method == "POST":
+    if request.method == "POST" and fetched_id is None:
         # A POST whose JSON root is not an object is forwarded like any other method's body.
         if scanned.body_kind in ("json-object", "jsonrpc"):
             payload: Dict[str, Any] = scanned.body
@@ -3274,7 +3277,7 @@ async def _proxy_catch_all_internal(
 
                 return await whole_reply(upstream_res, upstream_body)
 
-    # Every other method, and a POST whose JSON root is not an object. Their bodies go out
+    # Every other method, a POST whose JSON root is not an object, and the cancel of a stored reply. Their bodies go out
     # with the proxy's key like any POST body, so they were scanned above (or refused);
     # body-less GET/DELETE/HEAD pass straight through. A POST here leaves the same
     # PROXY_TRAFFIC_EVENT as the same body sent with PUT (see _record_traffic).
@@ -3299,21 +3302,45 @@ async def _proxy_catch_all_internal(
                 headers={"Retry-After": "60"},
             )
 
+    stored: Optional[stored_replies.StoredReply] = None
+    if fetched_id is not None:
+        stored = await stored_replies.find(
+            fetched_id, scanned.query, vault_store, virtual_key_id, applied_role_name, vault, bool(x_session_id), masking_mode
+        )
+        vault = stored.vault
+
     try:
         passthrough_req = http_client.build_request(
             method=request.method,
-            url=_with_query(target_url, scanned.query),
+            url=_with_query(target_url, stored.query if stored else scanned.query),
             headers=headers,
             content=body_bytes,
             extensions={"sni_hostname": sni_hostname} if sni_hostname else None,
         )
         await _sign_for_bedrock(passthrough_req, aws_sign)
-        upstream_res, content = await upstream_io.send_bounded(
-            http_client,
-            passthrough_req,
-            _UPSTREAM_ERROR_MAX_BODY_BYTES,
-            client_receive=request.receive,
-        )
+        if stored is not None and stored.streamed:
+            upstream_res, error_start = await upstream_io.send_stream_bounded(
+                http_client, passthrough_req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+            )
+            content = error_start or b""
+            if error_start is None:
+                provider_bytes = upstream_io.guarded_stream(upstream_res.aiter_bytes())
+                one_reply = False
+                if _is_json_type(upstream_res.headers.get("content-type")):  # the provider did not stream it
+                    try:
+                        one_reply, content = await _read_one_reply(provider_bytes, request)
+                    finally:
+                        if not content or one_reply:
+                            await upstream_res.aclose()
+                if not one_reply:
+                    return _stored_stream(upstream_res, _with_start(content, provider_bytes), stored, request_id)
+        else:
+            upstream_res, content = await upstream_io.send_bounded(
+                http_client,
+                passthrough_req,
+                _UPSTREAM_ERROR_MAX_BODY_BYTES,
+                client_receive=request.receive,
+            )
     except upstream_io.ClientGone:
         return _client_gone_response()
     except upstream_io.UpstreamStreamStopped as stopped:
@@ -3343,7 +3370,8 @@ async def _proxy_catch_all_internal(
     ):
         return _tripwire_response(session_ref, path, virtual_key_id, request_id, applied_role_name)
 
-    if content and (settings.ENABLE_RESPONSE_PII_REDACTION or entities_detected > 0):
+    hides = bool(settings.ENABLE_RESPONSE_PII_REDACTION or stored and stored.hides)
+    if content and (hides or stored or entities_detected > 0):
         # Retrieval routes (GET /v1/responses/{id}, stored chat completions) return the
         # same model output the POST path redacts, so response redaction applies here too.
         try:
@@ -3351,8 +3379,8 @@ async def _proxy_catch_all_internal(
                 _redact_passthrough_reply,
                 content,
                 vault,
-                bool(settings.ENABLE_RESPONSE_PII_REDACTION),
-                entities_detected > 0,
+                hides,
+                stored is not None or entities_detected > 0,
                 reply_place(path, is_post=False),
                 upstream_res.headers.get("content-type"),
             )
@@ -3365,7 +3393,33 @@ async def _proxy_catch_all_internal(
     return Response(
         content=content,
         status_code=upstream_res.status_code,
-        headers=_without_framing_headers(upstream_res.headers),
+        headers=_without_framing_headers(upstream_res.headers) | (stored.headers if stored else {}),
+    )
+
+
+def _stored_stream(
+    upstream_res: httpx.Response, source: AsyncIterator[bytes], stored: stored_replies.StoredReply, request_id: Optional[str]
+) -> StreamingResponse:
+    """The events of a stored reply (see stored_replies), restored as they arrive."""
+    events = stored.stream(source, request_id)
+
+    async def relayed() -> AsyncGenerator[bytes, None]:
+        llm_shield_sse_active_streams.inc()
+        try:
+            async for piece in events:
+                yield piece
+        except upstream_io.UpstreamStreamStopped as stopped:
+            logger.warning("Upstream stream stopped early (%s)", stopped.code)
+            yield upstream_io.stream_error_frames("openai", stopped)
+        finally:
+            llm_shield_sse_active_streams.dec()
+            await upstream_res.aclose()
+
+    return StreamingResponse(
+        relayed(),
+        status_code=upstream_res.status_code,
+        headers=_without_framing_headers(upstream_res.headers) | stored.headers,
+        media_type="text/event-stream",
     )
 
 
@@ -3477,11 +3531,13 @@ def _redact_passthrough_reply(
         if rehydrate:
             text = _RehydrateBudget().rehydrate(vault, text)
         return text.encode("utf-8")
+    before = jsonio.dumps(parsed)
     if redact:
         parsed = _redact_model_originated_json_response(parsed, vault, place)
     if rehydrate:
         parsed = restore_reply(parsed, vault, _RehydrateBudget())
-    return jsonio.dumps(parsed)
+    after = jsonio.dumps(parsed)
+    return after if after != before else content  # its own bytes when nothing in it changed
 
 
 # httpx decodes the body it was sent (the proxy drops the client's Accept-Encoding, so

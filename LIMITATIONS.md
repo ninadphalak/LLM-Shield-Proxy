@@ -706,9 +706,19 @@ reports may add narrower constraints; none should imply a broader assurance than
   cannot mark the stand-in in the text, because an invented value looks like any other value. In
   `STRUCTURAL_TAG` mode a tag of that turn can come back as a real value of the new turn, because the
   numbers of the tags start again.
-- Not restored without the text being sent again: values of a `conversation` object, of an
-  `item_reference`, of a stored reply read
-  with `GET /v1/responses/{id}`, and of an Assistants API thread.
+- A stored reply that is fetched later gets its values back under the same conditions: `GET /v1/responses/{id}`, also for
+  `"background": true`, `/input_items`, a cancel, and a chat completion with `"store": true`. When its values are not known, the
+  reply has the same header, and in `SYNTHETIC` mode each personal value in it is shown as a marker such as `[EMAIL_REDACTED]`. An
+  address or number that the model wrote itself is then hidden too. This also happens to an answer that never had
+  a value of yours, for example when it is fetched more than 8 hours after its last use, or in a session
+  (`X-Session-ID`) that holds no values. The markers are found by the same rules as personal data in a request, so a made-up value that these
+  rules do not see stays.
+  `EXPIRED_TURN_POLICY=answer` turns the markers off.
+- Not restored without the text being sent again: values of a `conversation` object (and of its items, read with
+  `GET /v1/conversations/{id}/items`), of an `item_reference`, of an Assistants API thread, of a list of stored chat
+  completions (`GET /v1/chat/completions`) and of the reply to a change of one's metadata, and of the
+  results of an Anthropic batch. The Anthropic SDKs fetch those results from the provider directly, so the proxy does not see them.
+  On the Envoy listener no reply that is fetched later is restored. In all of these a made-up value can look real.
 - Give each user or tenant who must not see another's values a virtual key of its own.
 - Keep the proxy's port on localhost or a private network. The example compose files in this
   repository do.

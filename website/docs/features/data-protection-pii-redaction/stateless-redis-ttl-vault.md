@@ -75,8 +75,30 @@ that the request is refused as above. Turns of a session leave no marker: when a
 answered without a header, and stand-ins of its earlier turns are not restored.
 
 This covers `previous_response_id` in the masking modes `SYNTHETIC` and `STRUCTURAL_TAG`. `STATELESS_CRYPTO` needs no
-stored values. Not covered are the `conversation` field, an `item_reference` in the input, a stored reply read again with
-`GET /v1/responses/{id}` (also the result of a request with `"background": true`), and the Assistants API.
+stored values. Not covered are the `conversation` field, an `item_reference` in the input, and the Assistants API.
+
+## Replies that are fetched later
+An application can start an answer with `"background": true` and fetch it later with `GET /v1/responses/{id}`
+(`client.responses.retrieve(id)`). The proxy puts the real values back in it, as in a follow-up turn: from the values that it
+keeps under the id of the reply, for the same client key in the same role, over the same time. Each time the reply is
+fetched, that time starts again. This covers:
+
+- The reply, whole or as a stream (`stream=true`), and the list of its input (`/input_items`). A stream that broke off can go on with
+  `starting_after`. The proxy then asks the provider for all events and leaves out those that the client has, because a value can be cut in
+  two at that place.
+- A cancelled one: `POST /v1/responses/{id}/cancel`. The proxy always passes a cancel on.
+- A chat completion that was created with `"store": true`: `GET /v1/chat/completions/{id}` and its `/messages`.
+
+With `X-Session-ID` on both requests, the values of the session are used. Send the header on both or on neither. With
+`REDIS_URL` any replica can answer, also after a restart.
+
+**When the values are not known**, the reply is still passed on, because the application needs its status. It has the header
+`X-Shield-Previous-Response: unknown`. This is so after a restart or in another process without Redis, when the values have
+expired or were deleted, for another client key, for a caller who sends no key, and with `KEEP_VALUES_FOR_NEXT_TURN=false`. In the default mode,
+`SYNTHETIC`, the proxy then replaces each email address, phone number and other personal value in the reply with a marker such as
+`[EMAIL_REDACTED]`, so that nobody takes a made-up number for a real one. It cannot tell these from an address
+that the model wrote itself, so that one becomes a marker too. With `EXPIRED_TURN_POLICY=answer` the text stays as the provider wrote it, made-up values
+included. A tag such as `[EMAIL_1]` (`STRUCTURAL_TAG`) stays as it is.
 
 ## Delete stored values early
 From 1.18.0 you do not have to wait for the TTL. Run the

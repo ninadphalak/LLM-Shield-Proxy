@@ -87,7 +87,7 @@ The proxy adds the provider key to the outgoing request.
 Stored values belong to one caller key and one session id. A reply gets real values back only for
 the same key and session that sent them. A Responses API request without a session id is the one
 exception: its values belong to the caller key, its role and the id of the reply, and a later request that
-names this id in `previous_response_id` gets them back. A session id or a reply id works as a
+names this id in `previous_response_id`, or fetches that reply, gets them back. The same holds for a stored chat completion. A session id or a reply id works as a
 secret within a key, so give each application its own key and use random session ids. With `OVERRIDE_CLIENT_AUTH` on, every
 caller counts as the same key. See [limitations](/docs/limitations).
 
