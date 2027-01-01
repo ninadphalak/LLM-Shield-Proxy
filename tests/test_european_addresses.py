@@ -350,7 +350,8 @@ def test_an_address_over_two_lines_of_json_text_keeps_the_text_valid(httpx_mock)
 @pytest.mark.parametrize("synthetic", [False, True])
 def test_an_address_over_two_lines_comes_back_in_a_file(synthetic, write):
     """An agent writes the file as JSON text, as source code or as a patch."""
-    text = "Kunden\n" + "\n\n".join(text for texts in ADDRESSES.values() for text, address in texts if "\n" in address) + "\n"
+    text = "Kunden\n" + "\n\n".join(text for texts in ADDRESSES.values() for text, address in texts if "\n" in address)
+    text += "\n12 Oak Street\nSpringfield, IL 62704\n\nPO Box 1234\nAustin, TX 78701-1234\n\n8 Elm Ave\nApt 4B\nNew York NY 10001\n"
     vault = Vault(synthetic=synthetic)
     sent = pii_engine.redact_text(text, vault)
 
@@ -474,6 +475,15 @@ def test_a_line_with_only_a_town_gets_another_town_of_the_country(line, country)
 @pytest.mark.parametrize("address", ["742 Evergreen Terrace", "12 Oak Street\nSpringfield, IL 62704", "PO Box 1234, Austin, TX", "P.O. Box 77"])
 def test_a_us_address_keeps_its_own_stand_in(address):
     assert european_addresses.stand_in(address, 7) is None
+
+
+@pytest.mark.parametrize("line", ["Springfield, IL 62704", "New York NY 10001", "Austin, TX", "St. Paul, MN 55101-1234"])
+def test_a_line_with_only_a_us_town_keeps_its_form(line):
+    for seed in range(20):
+        made = european_addresses.stand_in(line, seed)
+
+        assert re.sub(r"\d", "9", re.sub(r"^[A-Za-z .]+?(?=,? [A-Z]{2}\b)", "", made))[-10:].count("9") == sum(map(str.isdigit, line))
+        assert ("," in made) == ("," in line) and not set(re.findall(r"[\w.]+", line)) & set(re.findall(r"[\w.]+", made))
 
 
 # --- Speed ----------------------------------------------------------------------------------------------------

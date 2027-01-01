@@ -731,6 +731,11 @@ _ENDS_IN_A_TOWN = re.compile(
 _ONLY_A_TOWN = re.compile(
     rf"{_COUNTRY}(?P<postcode>\d{{2}}-\d{{3}}|[1-9]\d{{3}}[ ]?[A-Za-z]{{2}}(?![a-z])|\d{{4,5}})(?P<space>[ ]{{0,2}})(?P<town>\D*)(?:\d{{1,2}})?\Z"
 )
+_ONLY_A_US_TOWN = re.compile(r"[A-Z][A-Za-z .'-]{1,40}(?P<comma>,?)[ ]{1,2}[A-Z]{2}(?P<space>[ ]{1,2})?(?P<zip>(?(space)\d{5}(?:-\d{4})?))\Z")
+_US_TOWNS = (
+    "Columbus OH,Denver CO,Tucson AZ,Omaha NE,Tulsa OK,Boise ID,Madison WI,Tampa FL,Raleigh NC,Portland OR,Memphis TN,Albany NY,Mobile AL,"
+    "Topeka KS,Helena MT"
+)
 _TOWNS_OF = {
     "fr": re.compile(r"(?:paris|marseille|lyon|toulouse|nice|nantes|montpellier|strasbourg|bordeaux|lille|rennes|reims|toulon|grenoble|dijon|"
                      r"angers|n\u00eemes|tours|metz|brest|rouen|nancy|orl\u00e9ans|caen|le|la|les|saint|sainte)(?![^\W_])|.*(?:cedex|[ -](?:sur|en|l\u00e8s)[ -])"),
@@ -758,6 +763,12 @@ def _country(street: str, postcode: str) -> str:
 def stand_in(original: str, seed: int) -> Optional[str]:
     """Another address of the same country, with a postcode and a town when `original` has them, and what stands
     between the two as it is there: a line break stays one. None for an address in the US form."""
+    if (us_town := _ONLY_A_US_TOWN.match(original)) is not None:
+        rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+        words = set(re.findall(r"\w+", original.casefold()))
+        town, state = rng.choice([one.split() for one in _US_TOWNS.split(",") if not words & set(one.casefold().split())])
+        code = "".join(rng.choice("123456789") if character.isdigit() else character for character in us_town["zip"])
+        return f"{town}{us_town['comma']} {state}{us_town['space'] or ''}{code}"
     if _US_FORM.match(original) is not None:
         return None
     if (alone := _ONLY_A_TOWN.match(original)) is not None:

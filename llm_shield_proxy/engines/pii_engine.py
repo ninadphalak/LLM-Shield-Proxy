@@ -1961,9 +1961,8 @@ class _EuropeanAddresses(_Gated):
         return european_addresses.wanted(text)
 
     def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
-        for place in european_addresses.find(text):
-            for start, end in european_addresses.lines(text, *place):
-                yield _Found(text, start, end)
+        for start, end in european_addresses.find(text):
+            yield _Found(text, start, end)
 
     def search(self, text: str) -> Optional[_Found]:  # type: ignore[override]
         return next(self.finditer(text), None)
@@ -2559,6 +2558,19 @@ def _request_text(text: str, spans: List[_Span], tokens: List[str], vault: Any, 
     if restorable:
         note_own_urls(vault, text, sent)
     return sent
+
+
+def _each_line_of_an_address(spans: List[_Span], text: str) -> List[_Span]:
+    """`spans`, with a postal address over two lines or more as a span for each line (`european_addresses.lines`)."""
+    if not any(entity_type == "POSTAL_ADDRESS" for _start, _end, entity_type, _value in spans):
+        return spans
+    result: List[_Span] = []
+    for start, end, entity_type, value in spans:
+        lines = [(start, end)]
+        if entity_type == "POSTAL_ADDRESS" and end - start == len(value):
+            lines = list(european_addresses.lines(text, start, end)) or lines
+        result += [(start, end, entity_type, value)] if len(lines) == 1 else [(a, b, entity_type, text[a:b]) for a, b in lines]
+    return result
 
 
 def _spans_for_vault(spans: List[Tuple[int, int, str, str]], text: str, vault: Any) -> List[Tuple[int, int, str, str]]:
@@ -4893,7 +4905,7 @@ class PIIEngine:
             spans = keep_escapes(working_text, with_known(working_text, spans, _find_known(known, working_text, decoded)))
         if sent_as_written is not None and left:
             sent_as_written.add(left, spans)
-        spans = _spans_for_vault(spans, working_text, vault)
+        spans = _spans_for_vault(_each_line_of_an_address(spans, working_text), working_text, vault)
 
         mint = _token_minter(vault, restorable)
 

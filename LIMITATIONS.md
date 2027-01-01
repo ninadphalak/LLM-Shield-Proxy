@@ -322,7 +322,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   the street and number replaced whole (24 of 30 in Polish), and none of 320 ordinary ones was changed. In
   some 80,000 sentences of news and Wikipedia text, four things that are no address were replaced. A game,
   a product or a road named like a street (`Plaza Mayor 2`) is replaced. In synthetic mode the provider sees
-  the country; the floor is left out of the stand-in. Each line of an address is replaced on its own, so the line
+  the country; the floor is left out of the stand-in. Each line of an address is replaced on its own, a US one too, so the line
   breaks stay.
   Other countries' orders, a street with no house number, a misspelt street type, and a
   city, state or ZIP code on its own are NOT found. A title-case phrase with an address's shape

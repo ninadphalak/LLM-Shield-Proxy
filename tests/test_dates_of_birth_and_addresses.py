@@ -123,7 +123,8 @@ def test_a_postal_address_is_replaced(text, httpx_mock):
 
     sent = _sent(text, httpx_mock)
 
-    assert sent == text.replace(address, "[POSTAL_ADDRESS_1]"), sent
+    each_line = "\n".join(f"[POSTAL_ADDRESS_{number}]" for number in range(address.count("\n") + 1, 0, -1))
+    assert sent == text.replace(address, each_line), sent
 
 
 @pytest.mark.parametrize("text", NOT_ADDRESSES)
