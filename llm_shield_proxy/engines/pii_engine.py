@@ -3006,6 +3006,16 @@ def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
     return kept
 
 
+def _a_range_of_years(text: str, start: int, matched: str) -> bool:
+    """Whether a phone shape is two years. "2019-2023, mobile apps" is one, and "Tel: 2019-2023" is not."""
+    years = _YEARS.fullmatch(matched)
+    if years is None or years[1] > years[2]:
+        return False
+    before = text[max(0, start - 16) : start]
+    label = before.rstrip(" .:#(")
+    return not any(word.end() == len(label) for word in _PHONE_WORDS.finditer(before))
+
+
 def _wrapped(text: str, span: _Span, gap: str) -> bool:
     start, end, _entity_type, matched = span
     if ")" in matched:
@@ -3017,16 +3027,6 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
     if re.match("[-/:.,]?[0-9]", text[end : end + 2]) is not None:
         return False  # the next line starts with a date or a longer number
     return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
-
-
-def _a_range_of_years(text: str, start: int, matched: str) -> bool:
-    """Whether a phone shape is two years. "2019-2023, mobile apps" is one, and "Tel: 2019-2023" is not."""
-    years = _YEARS.fullmatch(matched)
-    if years is None or years[1] > years[2]:
-        return False
-    before = text[max(0, start - 16) : start]
-    label = before.rstrip(" .:#(")
-    return not any(word.end() == len(label) for word in _PHONE_WORDS.finditer(before))
 
 
 def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
