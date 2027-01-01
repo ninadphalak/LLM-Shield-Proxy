@@ -293,7 +293,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   Anthropic tool input) is checked for a card only. In JSON that is text, such as the arguments of
   an OpenAI tool call, a known number is replaced like any other, and the text stays valid JSON. In the
   same text a password, key, date or address of 8 characters or more is replaced also when it
-  is one of these. A password such as `482913` is replaced also where 482913 is a count. A request
+  is one of these. A password that is a plain word is not, when the same text names an image, a user or a
+  database with that word (`image: postgres:16`, `POSTGRES_PASSWORD: postgres`): there only the labelled one
+  is replaced. A password such as `482913` is replaced also where 482913 is a count. A request
   body with `"jsonrpc": "2.0"` on a provider route is read one string at a time. The text
   inside an attached base64 file is not such other text: a password with no label there is sent,
   also when a label elsewhere in the same request gives it away.
