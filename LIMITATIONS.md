@@ -205,10 +205,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   its sign-up page. That is a text with the word for a password, a key or a token beside other words, in many
   languages (`"new_password": "Neues Passwort"`), or that word alone with a capital (`"Password"`); a text with a
   capital at its start, when most of the entries around it are texts and next to none is a setting, as in a language
-  file; eight words or more with a capital at the start and a full stop, question mark or colon at the end; a list
+  file; eight words or more with a capital at the start and a full stop, question mark or colon at the end; what a form
+  says about a field (`is too short`, `This field is required`), with two such words or one beside a small word; a list
   of rules for a form (`required|min:8`); a cast (`(string) $token`); and a method of a class
   (`Hash::make($request->password)`), where a password in quotes (`Hash::make('Winter2025!')`) is still replaced.
-  So a password that reads like such a text is NOT found: `"My secret horse"` under `token`, or, inside a language
+  So a password that reads like such a text is NOT found: `"My secret horse"` under `token`, `"my horse is strong"`, or, inside a language
   file, `"Correct horse battery staple"`. Anywhere else in quotes that one is replaced, and so is
   `"correct horse battery staple"` everywhere. `REDACT_LOOKALIKES=true` goes on replacing all of them.
   After a comma in a list of settings, a password or key without quotes, made only of letters and

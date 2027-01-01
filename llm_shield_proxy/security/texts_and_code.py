@@ -8,7 +8,8 @@ to be a sign that it is no secret:
 - it has the word for password in it, in some language, next to other words ("Passwort zur\u00fccksetzen"); for a
   key or a token the word for that ("API token");
 - its neighbours are texts: most entries around it are, and none of them, or next to none, is a setting;
-- it is a long sentence, with a capital at its start and a full stop;
+- it is a long sentence, with a capital at its start and a full stop, or says what a form says of a field ("is too
+  short", "This field is required");
 - it is code: a cast, a method of a class, a list of rules for a form.
 
 In doubt it stays a secret. The name of an environment variable ("DB_PASSWORD=") has a secret after it, never a
@@ -130,6 +131,21 @@ def _names_a_secret(value: str, words: List[str], kind: str) -> bool:
     return len(set(words)) > 1
 
 
+# What a form or an API says about a field: "is too short", "This field is required", "Must contain a digit".
+_ABOUT_A_FIELD = frozenset(
+    "required optional missing blank empty invalid valid incorrect wrong short long weak strong expired revoked found match matches equal "
+    "character characters chars letter letters digit digits number numbers symbol symbols uppercase lowercase length minimum maximum min max "
+    "least most field value input string hash hashed encrypted bcrypt contain contains include must cannot can't".split()
+)
+_BESIDE_IT = _SMALL_WORDS | frozenset("too has have may should does doesn't isn't don't was been already no only".split())
+
+
+def _about_a_field(words: List[str]) -> bool:
+    """Two such words, or one beside a small word. One alone can be a word of a passphrase."""
+    about = _ABOUT_A_FIELD.intersection(words)
+    return len(words) > 1 and (len(about) > 1 or (bool(about) and not _BESIDE_IT.isdisjoint({*words} - about)))
+
+
 def _a_sentence(value: str, words: List[str]) -> bool:
     return len(words) >= 8 and value[:1].isupper() and value.rstrip().endswith(_END_OF_A_SENTENCE)
 
@@ -212,7 +228,7 @@ def is_a_text(value: str, kind: str, *, around: Optional[Tuple[Texts, int]] = No
         # "Benutzerpasswort", "API-Secret": the word for it inside one word. "mypassword" alone is a password.
         named = (among_texts or not one.isascii()) and _names_a_secret(one, [*one.lower().split("-"), "", " "], kind)
         return named or (among_texts and not one.isascii())
-    if _names_a_secret(value, words, kind) or _a_sentence(value, words):
+    if _names_a_secret(value, words, kind) or _a_sentence(value, words) or _about_a_field(words):
         return True
     if around is None or not (one[:1].isupper() or not one[:1].isascii()):
         return False  # "correct horse battery staple"
@@ -232,10 +248,12 @@ _RULES = frozenset(
 _STATES = frozenset({"hashed", "encrypted", "nullable", "confirmed", "sometimes"})
 _IN_BRACKETS = re.compile(r"[a-z][a-z0-9-]{0,20}\[[a-z-]{1,40}[~|^$*]?=")  # input[name="password"]
 
+_A_COLUMN = re.compile(r"(?i)(?:n?(?:var)?char|character varying|(?:var)?binary|string|text)\(\d{1,6}\)(?: NOT NULL| NULL)?")  # "varchar(255)"
+
 
 def is_quoted_code(value: str) -> bool:
     """Whether `value`, written in quotes, is a list of rules, a state ("hashed") or a selector of a page."""
-    if value in _STATES or _IN_BRACKETS.match(value):
+    if value in _STATES or _IN_BRACKETS.match(value) or _A_COLUMN.fullmatch(value):
         return True
     parts = value.split("|")
     if not all(_A_RULE.fullmatch(part) for part in parts):

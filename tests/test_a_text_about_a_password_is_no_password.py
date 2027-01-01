@@ -55,6 +55,12 @@ def test_a_language_file_is_sent_as_written(indent: int | None) -> None:
         "'password' => 'These credentials do not match what we have on file here.',",
         '"api_key": "Chiave API"',
         '"delete_token": "Delete token {name}?"',
+        '{"errors": {"password": "can\'t be blank"}}',
+        '"password": "is too short"',
+        '"password": "must be at least 8 characters"',
+        '"password": "This field is required."',
+        'errors.password = "Too weak"',
+        '"token": "has expired"',
     ),
 )
 def test_a_text_with_the_word_for_it_is_sent_as_written(text: str) -> None:
@@ -67,6 +73,7 @@ def test_a_text_with_the_word_for_it_is_sent_as_written(text: str) -> None:
         "'password' => 'required|string|min:8|confirmed',",
         'password: "required|min:8",',
         "'password' => 'hashed',",
+        '"password": "varchar(255)"',
         "'password' => Hash::make($request->password),",
         "'password' => Hash::make($request->input('password')),",
         "$token = (string) $request->token;",
@@ -100,6 +107,8 @@ PASSWORDS = (
     "солнце лошадь батарея",
     "password 123",
     "I love my dog",
+    "long river stone cat",
+    "My strong horse",
     "kQ7vT2xLm9!b",
     "blue|green|red7",
 )
@@ -164,10 +173,10 @@ def test_everything_is_replaced_with_redact_lookalikes(monkeypatch: pytest.Monke
 
 def test_neighbours_decide_about_a_text_without_the_word() -> None:
     entries = "\n".join(f'"k{at}": "This is the text number {word}",' for at, word in enumerate("one two three four five six seven eight nine".split()))
-    text = '"password": "At least eight letters",\n' + entries
-    assert is_a_text("At least eight letters", "PASSWORD", around=(Texts(text), text.index("At least")))
-    assert not is_a_text("At least eight letters", "PASSWORD")
-    assert not is_a_text("at least eight letters", "PASSWORD", around=(Texts(text), text.index("At least")))
+    text = '"password": "Choose what nobody knows",\n' + entries
+    assert is_a_text("Choose what nobody knows", "PASSWORD", around=(Texts(text), text.index("Choose")))
+    assert not is_a_text("Choose what nobody knows", "PASSWORD")
+    assert not is_a_text("choose what nobody knows", "PASSWORD", around=(Texts(text), text.index("Choose")))
 
 
 def test_a_list_of_rules_needs_a_known_rule() -> None:
