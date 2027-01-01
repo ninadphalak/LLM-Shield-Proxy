@@ -362,7 +362,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   prefix and not the length: it is 20 characters long (`sk-ant-api03-...` gets `sk-ant-...`). A JWT, a private
   key and a key with no known prefix that is not plain hex still get a stand-in that looks like an AWS access
   key id.
-- The digits right after the point of a decimal number (`0.4111111111111111`) are sent, whatever they look like,
+- The digits right after the point of a decimal number (`0.4111111111111111`) are sent, whatever they look like, in a
+  CSV too (`12,0.4111111111111111`), and with a decimal comma in a table with semicolons or tabs (`12;0,4111111111111111`),
   unless they are a valid card with a card word near it. `REDACT_LOOKALIKES=true` replaces them.
 - The international phone format also matches a signed amount written in digit groups
   (`+13 985 888 230`, `+516-702-346-110`), which is redacted as `PHONE`. No setting turns off

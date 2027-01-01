@@ -12,7 +12,7 @@ import random
 import pytest
 
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.pii_engine import pii_engine
+from llm_shield_proxy.engines.pii_engine import _lookalike, pii_engine
 from llm_shield_proxy.engines.vault import Vault
 
 CARD = "4111111111111111"
@@ -37,10 +37,35 @@ def test_a_number_is_sent_as_written(write, scale):
         "0.17387645482451206 0.3414148016424937 0.25158329759496567",
         "pi = 3.14159265358979323846264338327950288",
         f"p = 0.{CARD}",
+        "--card: oklch(0.0158 110.5501);",
+        'd="M1340.44 358.756 1341.53 358.372 1342.11 357.604"',
+        "0.43818443E-02 -0.20024558E-03  .21609061E+01",
+        ".4155550132 -.4155550132",
+        f'"a","b"\n0,{CARD[:4]}.5550132415,-0.{CARD}\n',
     ],
 )
 def test_a_row_of_numbers_is_sent_as_written(text):
     assert _sent(text) == text
+
+
+ROWS = {
+    "csv": lambda rows: "a,b,c\n" + "\n".join(map(",".join, rows)),
+    "csv with an index": lambda rows: ",a,b,c\n" + "\n".join(f"{at},{','.join(row)}" for at, row in enumerate(rows)),
+    "json": lambda rows: "[" + ",".join(f"[{','.join(row)}]" for row in rows) + "]",
+    "tabs": lambda rows: "\n".join(map("\t".join, rows)),
+    "semicolons and decimal commas": lambda rows: "\n".join(";".join(row).replace(".", ",") for row in rows),
+    "tabs and decimal commas": lambda rows: "\r\n".join("\t".join(row).replace(".", ",") for row in rows),
+    "quoted cells with decimal commas": lambda rows: "\n".join(";".join(f'"{cell}"' for cell in row).replace(".", ",") for row in rows),
+}
+
+
+@pytest.mark.parametrize("name", ROWS)
+@pytest.mark.parametrize("write", [repr, "{:.15f}".format, "{:.12f}".format, "{:.15e}".format, "{:.9f}".format])
+@pytest.mark.parametrize("scale", [1, 1000, -90])
+def test_a_table_of_numbers_is_sent_as_written(name, write, scale):
+    rng = random.Random(5)
+    text = ROWS[name]([[write(rng.random() * scale) for _ in range(3)] for _ in range(100)])
+    assert _sent(text).split("\n") == text.split("\n")
 
 
 def test_redact_lookalikes_still_replaces_them(monkeypatch):
@@ -59,6 +84,14 @@ def test_redact_lookalikes_still_replaces_them(monkeypatch):
         "1.4111 1111 1111 1111",
         f"0.5 {CARD}",
         f"paid 12.50.{CARD}",
+        # A comma between two cells is no decimal comma.
+        f"7,{CARD}",
+        f"id,number\n1,{CARD}\n2,{CARD}",
+        f"7,{CARD},Ana",
+        f"1;2,{CARD},3",
+        f"total 7,{CARD}; paid",
+        f"card;7,{CARD};x",
+        f"0.5,{CARD}",
     ],
 )
 def test_a_card_is_still_replaced(text):
@@ -66,6 +99,20 @@ def test_a_card_is_still_replaced(text):
     assert "1111" not in sent and "[CREDIT_CARD_1]" in sent
 
 
-@pytest.mark.parametrize("text", ["1.415.555.0132", "0.5 415-555-0132", "call 1.415-555-0132"])
+@pytest.mark.parametrize("text", ["1.415.555.0132", "0.5 415-555-0132", "call 1.415-555-0132", "0.5,4155550132", "7,4155550132", "0.0158 4155550132",
+                                  "0.0158 415-555-0132", "tel 0.0158 110.5501 0132", "1;2,4155550132,5"])
 def test_a_phone_number_is_still_replaced(text):
     assert "0132" not in _sent(text)
+
+
+@pytest.mark.parametrize(
+    "text, value, lookalike",
+    [
+        ("  .43818443E-02 -0.20024558E-03", "20024558E", True),
+        ("0.5,20024558E,Ana", "20024558E", False),
+        ("DNI 20024558E-3", "20024558E", False),
+    ],
+)
+def test_an_exponent_is_no_letter_of_a_spanish_id(text, value, lookalike):
+    start = text.index(value)
+    assert _lookalike(text, (start, start + len(value), "ES_DNI", value)) is lookalike

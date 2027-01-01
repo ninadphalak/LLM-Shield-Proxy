@@ -2845,17 +2845,57 @@ def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
         _ANSWERS.reset(reset)
 
 
-# The digits after the point of a number: "0.30000000000000004", "-73.98565412345678".
-_BEFORE_A_FRACTION = re.compile(r"(?<![0-9A-Za-z.,_])([0-9]{1,15})\.\Z")
+# What stands before the digits after the point of a number: "0.30000000000000004", "-73.98565412345678", "red,0.6281",
+# ".05". The comma in front may end a cell or be part of "1,234.56".
+_BEFORE_A_FRACTION = re.compile(r"(?:(?<![0-9A-Za-z._])([0-9]{1,15})|(?<![^ \t\r\n,;=(\[-]))\.\Z")
+# The same with a decimal comma, in a table with a semicolon or a tab between its cells: "0,6281;0,1494". Next to a
+# comma in any other place stands another value ("1,4111111111111111").
+_BEFORE_A_COMMA_FRACTION = re.compile(r"(^|[;\t])\"?-?[0-9]{1,15},\Z", re.MULTILINE)
+_AFTER_A_COMMA_FRACTION = re.compile(r"(?:[eE][+-]?[0-9]{1,3})?\"?([;\t]|\r?$)", re.MULTILINE)
+# A number of a path as SVG writes it: "M1340.44 358.756".
+_BEFORE_A_FRACTION_IN_A_PATH = re.compile(r"(?<![0-9A-Za-z._])[A-Za-z][0-9]{1,15}\.\Z")
+_DIGITS_IN_A_ROW = re.compile(r"[0-9]+")
+_ON_TO_THE_NEXT_NUMBER = re.compile(r"[0-9]{1,32}[ \t]")
+_POINT_AND_DIGIT = re.compile(r"\.[0-9]")
+# "0.20024558E-03", as Fortran writes it. The digits and the E are the shape of a Spanish DNI.
+_EXPONENT_AFTER = re.compile(r"[+-][0-9]{1,3}(?![0-9A-Za-z])")
+
+
+# The types that a run of digits alone can have, but for a card. National numbers too: 1 in 97 has their check digits.
+_NUMBERS_OF_DIGITS = frozenset({"PHONE", "LONG_DIGIT_RUN", "FR_NIR", "DE_TAX_ID", "NL_BSN", "PL_PESEL"})
 
 
 def _a_fraction(text: str, start: int, digits: str) -> bool:
     """Whether `digits`, at `start`, are what follows the point of a decimal number. A phone after its country
     code ("1.4155550132") and a card with a card word near it are not."""
+    if not digits.isdigit():
+        return False
     before = _BEFORE_A_FRACTION.search(text, max(0, start - 20), start)
-    if before is None or not digits.isdigit() or (before[1] == "1" and _US_PHONE_DIGITS.fullmatch(digits)):
+    if before is None:
+        comma = text[start - 1 : start] == "," and _BEFORE_A_COMMA_FRACTION.search(text, max(0, start - 20), start)
+        after = comma and _AFTER_A_COMMA_FRACTION.match(text, start + len(digits))
+        if not (comma and after and (comma[1] or after[1].strip("\r"))):
+            return False
+    elif before[1] == "1" and _US_PHONE_DIGITS.fullmatch(digits):
         return False
     return not (_is_payment_iin(digits) and _luhn_ok(digits) and _near(text, start, start + len(digits), _CARD_WORDS))
+
+
+def _two_fractions(text: str, start: int, matched: str) -> bool:
+    """Whether a phone shape goes from one decimal number into the next ones: "0.0158 110.5501" in a colour,
+    "M1340.44 358.756 1341.53" in a path. What follows the first has too few digits for a phone with its area code."""
+    groups = _DIGITS_IN_A_ROW.findall(matched)
+    end = start + len(matched)
+    goes_on = _POINT_AND_DIGIT.match(text, end) is not None
+    if not groups or _ON_TO_THE_NEXT_NUMBER.match(matched) is None or not (goes_on or "." in matched):
+        return False
+    if len(groups) > 2 and goes_on:
+        groups.pop()  # the whole part of the next number
+    return bool(
+        sum(map(len, groups[1:])) < 10
+        and (_a_fraction(text, start, groups[0]) or _BEFORE_A_FRACTION_IN_A_PATH.search(text, max(0, start - 20), start))
+        and not _near(text, start, end, _PHONE_WORDS)
+    )
 
 
 class _WordsAbout:
@@ -3033,8 +3073,12 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
 def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
-    if entity_type in ("PHONE", "LONG_DIGIT_RUN") and _a_fraction(text, start, matched):
+    if entity_type in _NUMBERS_OF_DIGITS and _a_fraction(text, start, matched):
         return True
+    if entity_type == "PHONE" and _two_fractions(text, start, matched):
+        return True
+    if entity_type == "ES_DNI" and matched[-1:] == "E" and _EXPONENT_AFTER.match(text, end):
+        return _a_fraction(text, start, matched[:-1])
     if entity_type == "CREDIT_CARD" and _a_fraction(text, start, matched.split(" ")[0]):
         return True  # a card in the groups after it is still found (_card_inside)
     if about is None:
@@ -3179,7 +3223,9 @@ def _labeled_national_phones(text: str) -> List[_Span]:
     return [
         (*match.span(), "PHONE", match.group())
         for match in _NATIONAL_PHONE.finditer(text)
-        if 9 <= len(_digits(match.group())) <= 12 and about.say(*match.span(), False)
+        if 9 <= len(_digits(match.group())) <= 12
+        and about.say(*match.span(), False)
+        and not _two_fractions(text, match.start(), match.group())
     ]
 
 
