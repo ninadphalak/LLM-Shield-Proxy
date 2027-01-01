@@ -48,7 +48,7 @@ FROM_ONE_PLACE = {
 # `address_is_host` reads no more than MAX_OWN_URL characters before a host, and `_ordinary_number` reads one phone
 # number that the phone pattern found.
 # `keep_json` looks for strings only in a text that json.loads accepted, where every quote that opens one is closed.
-SHORT_TEXT = {r"\[[^\]]*\]|\([^)]*\)|[^.\[\]()]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, json_text._JSON_STRING, pe._PLAIN_NUMBER, *(route for route, _ in request_walk._ROUTES))}
+SHORT_TEXT = {r"\[[^\]]*\]|\([^)]*\)|[^.\[\]()]+"} | {pattern.pattern for pattern in (egress_guard._CURL_PATTERN, url_scan._LOGGED_KEY_FORMATS, reply_urls._BEFORE_HOST, reply_urls._LINE_BREAK, reply_urls._WRITTEN_BREAK, json_text._JSON_STRING, pe._PLAIN_NUMBER, *(route for route, _ in request_walk._ROUTES))}
 
 # Prints the patterns that the package's own files compile when each of them is imported, in a fresh
 # process, so the result does not depend on the other tests.

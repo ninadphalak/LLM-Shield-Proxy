@@ -85,7 +85,7 @@ def _restore_part(part: Any, restore: Restore) -> None:
         match_text(part, part != before, restore)
 
 
-def restore_output_item(item: Any, restore: Restore, restore_json: Restore, restore_input: Restore) -> None:
+def restore_output_item(item: Any, restore: Restore, restore_json: Restore, restore_input: Optional[Restore] = None) -> None:
     """One `output[]` item, in place. Item types not listed here pass through as sent."""
     if not isinstance(item, dict):
         return
@@ -96,7 +96,7 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore, rest
     elif kind == "function_call" and isinstance(item.get("arguments"), str):
         item["arguments"] = restore_json(item["arguments"])
     elif kind == "custom_tool_call" and isinstance(item.get("input"), str):
-        item["input"] = restore_input(item["input"])
+        item["input"] = (restore_input or restore)(item["input"])
     elif kind == "image_generation_call" and isinstance(item.get("revised_prompt"), str):
         item["revised_prompt"] = restore(item["revised_prompt"])
     elif kind == "reasoning":
@@ -110,7 +110,7 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore, rest
             item["action"]["command"] = [restore(arg) if isinstance(arg, str) else arg for arg in command]
 
 
-def restore_response_object(response: Dict[str, Any], restore: Restore, restore_json: Restore, restore_input: Restore) -> None:
+def restore_response_object(response: Dict[str, Any], restore: Restore, restore_json: Restore, restore_input: Optional[Restore] = None) -> None:
     """A whole Responses API response object, in place."""
     for item in _list(response.get("output")):
         restore_output_item(item, restore, restore_json, restore_input)

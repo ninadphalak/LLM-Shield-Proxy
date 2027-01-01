@@ -206,3 +206,14 @@ def test_a_picture_address_with_any_other_value_is_blocked_also_as_the_provider_
     _, got = _ask(httpx_mock, f"{MAIL} {KEY} phone 030 90182017", lambda sent: made, stream, False)
 
     assert got == "![a]([IMAGE_EXFILTRATION_BLOCKED])"
+
+
+def test_a_long_file_keeps_its_addresses_and_its_lines(httpx_mock):
+    """The start of each line with a value is remembered, apart from the addresses."""
+    lines = [f"U{n}=https://a.example/{n}?m=u{n}@acme-corp.example\nMAIL_{n}=m{n}@acme-corp.example" for n in range(200)]
+    text = "\n".join(lines) + "\n"
+
+    sent, got = _ask(httpx_mock, text, FORMS["patch in a string"], False, True)
+
+    assert "@acme-corp" not in sent
+    assert got == FORMS["patch in a string"](text)

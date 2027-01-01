@@ -589,7 +589,8 @@ class OwnUrls:
     def __init__(self) -> None:
         self._urls: Dict[str, None] = {}
         self._lines: Dict[str, None] = {}  # see `note_lines`
-        self._characters = {False: 0, True: 0}  # of the URLs and of the lines
+        self._characters = 0  # of the URLs
+        self._line_characters = 0
         self._lock = threading.Lock()
 
     def note(self, before: str, after: str) -> Tuple[List[str], List[str]]:
@@ -613,20 +614,24 @@ class OwnUrls:
         dropped: List[str] = []
         with self._lock:
             for url in urls:
-                is_line = url.startswith(_LINE)
-                kept = self._lines if is_line else self._urls
+                kept = self._lines if url.startswith(_LINE) else self._urls
                 if url in kept:
                     del kept[url]  # added again as the newest
                 else:
-                    self._characters[is_line] += len(url)
                     new.append(url)
+                    if kept is self._urls:
+                        self._characters += len(url)
+                    else:
+                        self._line_characters += len(url)
                 kept[url] = None
-            for is_line, kept, most in ((False, self._urls, _MAX_OWN_URLS), (True, self._lines, _MAX_LINES)):
-                while len(kept) > most or self._characters[is_line] > _MAX_OWN_CHARACTERS:
-                    oldest = next(iter(kept))
-                    del kept[oldest]
-                    self._characters[is_line] -= len(oldest)
-                    dropped.append(oldest)
+            while len(self._urls) > _MAX_OWN_URLS or self._characters > _MAX_OWN_CHARACTERS:
+                dropped.append(next(iter(self._urls)))
+                del self._urls[dropped[-1]]
+                self._characters -= len(dropped[-1])
+            while len(self._lines) > _MAX_LINES or self._line_characters > _MAX_OWN_CHARACTERS:
+                dropped.append(next(iter(self._lines)))
+                del self._lines[dropped[-1]]
+                self._line_characters -= len(dropped[-1])
         return new, dropped
 
     def listed(self) -> List[str]:
@@ -691,7 +696,7 @@ def note_own_urls(vault: object, before: str, after: str) -> None:
     urls = getattr(vault, "own_urls", None)
     if urls is not None:
         changes = [urls.note(before, after)]
-        if "://" in after:
+        if "://" in after and ("\n" in after or "\\n" in after):
             changes.append(urls.note_lines(after, vault.stand_ins_in(after)))  # type: ignore[attr-defined]
         for new, dropped in changes:
             if new:
