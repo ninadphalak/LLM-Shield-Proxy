@@ -116,3 +116,16 @@ def test_a_phone_number_is_still_replaced(text):
 def test_an_exponent_is_no_letter_of_a_spanish_id(text, value, lookalike):
     start = text.index(value)
     assert _lookalike(text, (start, start + len(value), "ES_DNI", value)) is lookalike
+
+
+@pytest.mark.parametrize("value", ["4111111111111111", "4155550123"])
+@pytest.mark.parametrize("text", ["11\tid,number\n12\t1,{}\n13\t2,x", "     3\t1037,{}", "1\t1,{}\r\n2\t2,x\r\n"])
+def test_a_line_number_of_a_listing_is_no_column(value, text):
+    """An agent reads "1,4155550123" as line 12 of a file: "12\\t1,4155550123" is no table with a decimal comma."""
+    sent = pii_engine.redact_text(text.format(value), Vault(synthetic=True, session_id="s"))
+    assert value not in sent
+
+
+@pytest.mark.parametrize("text", ["12\t0,62811234567890", "12\t-1,62811234567890", "a\t3,62811234567890", "12\t1,62811234567890\t2,5"])
+def test_a_decimal_comma_beside_a_number_is_sent_as_written(text):
+    assert pii_engine.redact_text(text, Vault(synthetic=True, session_id="s")) == text

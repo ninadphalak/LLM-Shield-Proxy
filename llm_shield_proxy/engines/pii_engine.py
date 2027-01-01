@@ -2850,7 +2850,8 @@ def answers_in(turns: List[Tuple[str, List[str]]]) -> Iterator[None]:
 _BEFORE_A_FRACTION = re.compile(r"(?:(?<![0-9A-Za-z._])([0-9]{1,15})|(?<![^ \t\r\n,;=(\[-]))\.\Z")
 # The same with a decimal comma, in a table with a semicolon or a tab between its cells: "0,6281;0,1494". Next to a
 # comma in any other place stands another value ("1,4111111111111111").
-_BEFORE_A_COMMA_FRACTION = re.compile(r"(^|[;\t])\"?-?[0-9]{1,15},\Z", re.MULTILINE)
+_BEFORE_A_COMMA_FRACTION = re.compile(r"(^|[;\t])\"?(-?[0-9]{1,15}),\Z", re.MULTILINE)
+_LINE_NUMBER_BEFORE = re.compile(r"(?:^|[\r\n])[ ]{0,8}[0-9]{1,6}\Z")
 _AFTER_A_COMMA_FRACTION = re.compile(r"(?:[eE][+-]?[0-9]{1,3})?\"?([;\t]|\r?$)", re.MULTILINE)
 # A number of a path as SVG writes it: "M1340.44 358.756".
 _BEFORE_A_FRACTION_IN_A_PATH = re.compile(r"(?<![0-9A-Za-z._])[A-Za-z][0-9]{1,15}\.\Z")
@@ -2876,6 +2877,10 @@ def _a_fraction(text: str, start: int, digits: str) -> bool:
         after = comma and _AFTER_A_COMMA_FRACTION.match(text, start + len(digits))
         if not (comma and after and (comma[1] or after[1].strip("\r"))):
             return False
+        # "12\t1,4155550123": line 12 of a file with commas, as an agent reads it. No row number is "0" or below.
+        if comma[1] == "\t" and after[1] in ("", "\r") and comma[2].strip("0-") and comma[2][0] != "-":
+            if _LINE_NUMBER_BEFORE.search(text, max(0, comma.start(1) - 20), comma.start(1)):
+                return False
     elif before[1] == "1" and _US_PHONE_DIGITS.fullmatch(digits):
         return False
     return not (_is_payment_iin(digits) and _luhn_ok(digits) and _near(text, start, start + len(digits), _CARD_WORDS))
