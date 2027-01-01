@@ -66,7 +66,8 @@ _TAG = re.compile(r"</?[a-zA-Z][^<>]{0,200}>")
 _FILLED_IN = re.compile(r"\{\{?[^{}]{0,80}\}?\}|%\{[^{}]{0,80}\}|%(?:\d\$)?[sd@]|(?<![\w:]):[a-z_]{2,40}\b|&[a-z]{2,8};")
 _AROUND_A_WORD = ".,:;!?\u2026()[]\"'\u00ab\u00bb\u201e\u201c\u201d\u2018\u2019\u00bf\u00a1\u3002\u3001\uff1f\uff01\uff1a\u060c\u061f\u0964-\u2013\u2014/`*\u200e\u200f\u202b\u202c"
 _NO_WORD = re.compile(r"[@#$%^&*_+=|~<>\\{}]")
-_FEW_DIGITS = re.compile(r"(?<!\d)\d{1,3}(?!\d)")
+# The number in a text of Chinese or Japanese ("at least 8 characters"), between two letters of it.
+_FEW_DIGITS = re.compile(r"(?<=[^\x00-\x7f])\d{1,3}(?=[^\x00-\x7f])")
 _LETTER = re.compile(r"[^\W\d_]")
 _END_OF_A_SENTENCE = (".", "?", "!", ":", "\u2026", "\u3002", "\u0964", "\uff1f")
 
@@ -122,10 +123,10 @@ def _names_a_secret(value: str, words: List[str], kind: str) -> bool:
         phrase = any(phrase in lowered for phrase in _PASSWORD_PHRASES)
     if not named and not phrase:
         return False
-    if phrase or (named and _written_without_spaces(value)):
-        return True
     if words[-1].isdigit() or (words[0].isdigit() and len(words) < 4):
         return False  # "password 123"
+    if phrase or (named and _written_without_spaces(value)):
+        return True
     if value.isascii() and value == lowered and len(words) > 3 and not _SMALL_WORDS.intersection(words):
         return False  # "winter thunder key river", but "the key for the app"
     return len(set(words)) > 1
@@ -212,12 +213,19 @@ class Texts:
         self._settings = [0, *itertools.accumulate(int(kind < 0) for kind in kinds)]
 
 
+_A_SIGN = re.compile(r"[\x00-@\[-`{-\x7f]")
+_LATIN = re.compile(r"[a-zA-Z]")
+
+
 def _little_more_than_the_word(one: str, kind: str) -> bool:
     """"\u043f\u0430\u0440\u043e\u043b\u0438", "\u65b0\u5bc6\u7801": the word for it with an ending or one more short word."""
-    lowered = one.lower()
+    if _A_SIGN.search(one) or not (one.isupper() or one[1:] == one[1:].lower()):
+        return False
     others = () if kind == "PASSWORD" else (*_KEY_WORDS, *_KEY_STEMS)
-    stems = (*_PASSWORD_STEMS, *_PASSWORD_PHRASES, *others)
-    return any(stem in lowered and len(one) <= len(stem) + 4 for stem in stems)
+    stems = [stem for stem in (*_PASSWORD_STEMS, *_PASSWORD_PHRASES, *others) if stem in one.lower()]
+    if _written_without_spaces(one):
+        return _LATIN.search(one) is None and any(len(one) <= len(stem) + 4 for stem in stems)
+    return any(one.lower().startswith(stem) and len(one) <= len(stem) + 2 for stem in stems)
 
 
 def is_a_text(value: str, kind: str, *, around: Optional[Tuple[Texts, int]] = None) -> bool:
@@ -230,10 +238,11 @@ def is_a_text(value: str, kind: str, *, around: Optional[Tuple[Texts, int]] = No
         return False
     one = value.strip(_AROUND_A_WORD + " ")
     if len(words) == 1:
-        if one.isascii() and one[0].isupper() and one.lower() in _ONE_WORD:
-            return True
-        if not one.isascii() and _little_more_than_the_word(one, kind):
-            return True
+        if value.strip().rstrip(":\u2026\uff1a") == one:  # "Password!" is a password
+            if one.isascii() and one[0].isupper() and one.lower() in _ONE_WORD:
+                return True
+            if not one.isascii() and _little_more_than_the_word(one, kind):
+                return True
         # "Benutzerpasswort", "API-Secret" in a language file. "mypassword" alone is a password.
         named = _names_a_secret(one, [*one.lower().split("-"), "", " "], kind)
         return around is not None and (named or not one.isascii()) and around[0].around(around[1], 3 if named else 8)
