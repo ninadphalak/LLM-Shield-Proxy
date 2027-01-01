@@ -215,7 +215,8 @@ class Texts:
 def _little_more_than_the_word(one: str, kind: str) -> bool:
     """"\u043f\u0430\u0440\u043e\u043b\u0438", "\u65b0\u5bc6\u7801": the word for it with an ending or one more short word."""
     lowered = one.lower()
-    stems = _PASSWORD_STEMS + _PASSWORD_PHRASES + (() if kind == "PASSWORD" else (*_KEY_WORDS, *_KEY_STEMS))
+    others = () if kind == "PASSWORD" else (*_KEY_WORDS, *_KEY_STEMS)
+    stems = (*_PASSWORD_STEMS, *_PASSWORD_PHRASES, *others)
     return any(stem in lowered and len(one) <= len(stem) + 4 for stem in stems)
 
 
