@@ -200,3 +200,13 @@ def test_long_texts_take_linear_time():
         vault.rehydrate(text)
         vault.tail_hold_length(text)
         assert time.perf_counter() - started < 5, unit
+
+
+def test_a_text_full_of_such_values_takes_linear_time():
+    import time
+
+    vault, stand_ins = _session(PHONE, MAIL)
+    text = f"{_digits(stand_ins[0])}, {stand_ins[1].upper()}, {stand_ins[1]}\n" * 10_000
+    started = time.perf_counter()
+    assert vault.rehydrate(text) == "4155550132, ANA.LOPEZ@ACME.IO, ana.lopez@acme.io\n" * 10_000
+    assert time.perf_counter() - started < 10

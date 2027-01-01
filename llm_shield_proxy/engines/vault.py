@@ -1341,12 +1341,13 @@ class Vault:
         if not others:
             yield from self._exact_stand_ins(text, first, stop)
             return
-        found = [*self._exact_stand_ins(text, first, stop), *others]
-        last = first
-        for start, end in sorted(found, key=lambda span: (span[0], -span[1])):
-            if start >= last and not any(start < other[1] and other[0] < end and other[1] - other[0] > end - start for other in others):
-                yield start, end
-                last = end
+        kept: list[Tuple[int, int]] = []
+        for start, end in sorted([*self._exact_stand_ins(text, first, stop), *others]):
+            if not kept or start >= kept[-1][1]:
+                kept.append((start, end))
+            elif end - start > kept[-1][1] - kept[-1][0]:
+                kept[-1] = (start, end)
+        yield from kept
 
     def stand_ins_in(self, text: str) -> list[Tuple[int, int]]:
         """The (start, end) of each stand-in that `restore_prefix` reads in `text`, in order."""
