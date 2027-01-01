@@ -340,9 +340,10 @@ Read these before you rely on it:
 - A model can rewrite a stand-in, and then you may not get your value back. In the default mode the
   reply can show a realistic value that is not yours. See
   [what a real model does with stand-ins](website/docs/features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md#what-a-real-model-does-with-stand-ins).
-- Passwords are found inside URLs (`scheme://user:password@host`) and after a label such as
-  `DB_PASS=` or `password:` (`DETECT_LABELED_SECRETS`, on by default). A password in prose, such
-  as "my password is hunter2", is not found.
+- Passwords are found inside URLs (`scheme://user:password@host`), after a label such as
+  `DB_PASS=` or `password:`, and in sentences and commands such as "my password is hunter2X9!" or
+  `mysql -p...` (`DETECT_LABELED_SECRETS`, on by default). In a sentence, a password of letters only,
+  such as "my password is sunshine", is not found.
 - Dates of birth are found only after a label such as `DOB:` or `date of birth`. Postal addresses
   are found only in the street-address and post-office-box shapes listed in
   [supported types](website/docs/features/data-protection-pii-redaction/supported-pii-types.md).

@@ -674,6 +674,8 @@ _ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
 # What can be base64 or hex of four bytes or more.
 _BASE64 = re.compile(r"[A-Za-z0-9+/_-]{6,}")
 _HEX = re.compile(r"[0-9A-Fa-f]{8,}")
+# The stand-in of a PASSWORD (_synthetic_for).
+_PASSWORD_STAND_IN = re.compile(r"ref_[a-z2-9]{12}")
 # A number so short that a long signature or id holds it by chance, with no letter or digit beside it.
 _SHORT_NUMBER = re.compile(r"(?<![^\W_])[0-9]{4,7}(?![^\W_])")
 
@@ -1217,7 +1219,10 @@ class Vault:
 
     def _is_boundary_safe_chars(self, before: str, after: str, token: str) -> bool:
         """Whether `token` stands alone between these two characters ('' at an edge of the text)."""
-        return not self._joins(token[0], before, -1, token) and not self._joins(token[-1], after, 0, token)
+        if self._joins(token[-1], after, 0, token):
+            return False
+        # The made-up value of a password is no word at all, and stands right behind the flag in "mysql -pS3cret".
+        return not self._joins(token[0], before, -1, token) or _PASSWORD_STAND_IN.fullmatch(token) is not None
 
     def _is_boundary_safe(self, text: str, start: int, end: int, token: str) -> bool:
         """`_is_boundary_safe_chars` for the token at text[start:end]."""

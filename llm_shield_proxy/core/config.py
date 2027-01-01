@@ -1151,8 +1151,8 @@ class Settings(BaseSettings):
         description=(
             "Replace as PASSWORD the password of a URL (scheme://user:PASSWORD@host) and, while "
             "DETECT_LABELED_SECRETS is on, a password after a label (DB_PASS=, password:, "
-            "--password, a JSON field named password) in text values and replies. False sends "
-            "both unchanged, as 1.11 did."
+            "--password, a JSON field named password) and a password in a sentence or on a "
+            "command line in text values and replies. False sends all of them unchanged, as 1.11 did."
         ),
     )
     DETECT_LABELED_SECRETS: bool = Field(
@@ -1161,7 +1161,8 @@ class Settings(BaseSettings):
             "Replace the value after a label that names a password or a key, in text values, "
             "the string values of JSON fields and replies: DB_PASS=, password:, --password and "
             "a JSON field named password as PASSWORD; API_KEY=, client_secret:, GITHUB_TOKEN=, "
-            "--token and Authorization: Bearer as SECRET_KEY. Only the value is replaced; the "
+            "--token and Authorization: Bearer as SECRET_KEY. Also a password in a sentence or on a "
+            "command line, such as mysql -p, as PASSWORD. Only the value is replaced; the "
             "label stays. A variable, a template, a placeholder, a path or a reference to a "
             "secret store is left alone. False sends these values unchanged, as 1.12.0 did."
         ),
