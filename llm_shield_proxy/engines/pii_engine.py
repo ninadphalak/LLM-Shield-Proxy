@@ -3017,11 +3017,30 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
     return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
 
 
+# "Wed Dec 30 01:47:30 2026 -0600" (git log), "01:47:30.123456789 -0600" (diff -u), "<ana@example.com> 1798616850 -0600"
+# (a git commit object): what stands before the number, and the number with the offset from UTC after it.
+_OFFSET = r" -(?:0[0-9]|1[0-2])(?:00|15|30|45)"
+_TIMES_WITH_AN_OFFSET = (
+    (re.compile(r"(?<![0-9:])[0-2]?[0-9]:[0-5][0-9](?::[0-6][0-9])? \Z"), re.compile(r"(?:19|20)[0-9]{2}" + _OFFSET)),
+    (re.compile(r":[0-6][0-9][.,]\Z"), re.compile(r"[0-9]{6,9}" + _OFFSET)),
+    (re.compile(r"> \Z"), re.compile(r"1[0-9]{9}" + _OFFSET)),
+)
+
+
+def _time_with_an_offset(text: str, start: int, matched: str) -> bool:
+    return any(
+        number.fullmatch(matched) is not None and before.search(text, max(0, start - 10), start) is not None
+        for before, number in _TIMES_WITH_AN_OFFSET
+    )
+
+
 def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
     if about is None:
         about = _WordsAbout(text)
+    if entity_type in ("PHONE", "CREDIT_CARD") and " -" in matched and _time_with_an_offset(text, start, matched):
+        return True
     if entity_type == "PHONE":
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"

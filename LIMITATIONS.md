@@ -94,7 +94,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   digits, `555 0132`, a Hong Kong or Singapore local number (`2345 6789`), an international number
   in one run with no `+` (`31612345678`), and a mistyped store card. Mobile numbers in one run with
   the country code of India, the United Kingdom, Germany (12 digits), France, Spain, Italy or China
-  are replaced with no word.
+  are replaced with no word. The end of a date with an offset from UTC, as `git log` and `diff -u` write
+  it (`01:47:30 2026 -0600`), is sent whatever word is near it.
 
   Where a word counts, for a number that is not two groups of four digits:
   - near it: on the same line, in the 48 characters before it or the 24 after it;
