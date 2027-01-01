@@ -545,6 +545,20 @@ def _in_a_string(url: str, value_end: int) -> Tuple[str, bool]:
     return url[start : end if end >= 0 else len(url)], end >= 0
 
 
+_MAX_ESCAPES = 4
+
+
+def _up_to_escapes(url: str) -> Iterator[str]:
+    """`url` up to each of its first backslashes. In `"mysql://root:<value>@db/shop\n"` of a source file the
+    escape is no part of the URL. In a tool call, which is JSON text, it stands there with two backslashes."""
+    end = -1
+    for _ in range(_MAX_ESCAPES):
+        end = url.find("\\", end + 1, MAX_OWN_URL)
+        if end < 0:
+            return
+        yield url[:end].rstrip(_AFTER_URL)
+
+
 class OwnUrls:
     """The URLs a caller sent in which a value was replaced, as the provider received them.
 
@@ -561,9 +575,16 @@ class OwnUrls:
     def note(self, before: str, after: str) -> Tuple[List[str], List[str]]:
         """Remembers the URLs of `after`, a text of the request, that `before` does not hold.
         Returns those not remembered before, and those dropped for them."""
-        changed = dict.fromkeys(url for url in _urls_of(after) if url and len(url) <= MAX_OWN_URL and _CUT not in url)
-        for url in _urls_of(before) if changed else ():
-            changed.pop(url, None)
+        sent = dict.fromkeys(url for url in _urls_of(after) if url and _CUT not in url)
+        known = {part for url in _urls_of(before) for part in (url, *_up_to_escapes(url))} if sent else set()
+        changed: Dict[str, None] = {}
+        for url in sent:
+            if url in known:
+                continue
+            if cut := next((part for part in _up_to_escapes(url) if part not in known), ""):
+                changed[cut] = None
+            if len(url) <= MAX_OWN_URL:
+                changed[url] = None
         return self.add(changed)
 
     def add(self, urls: Iterable[str]) -> Tuple[List[str], List[str]]:
