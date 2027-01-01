@@ -18,6 +18,8 @@ NAMES = [
     'AUTH_TOKEN: "ACME_AUTH_TOKEN"',
     '{"input_token": "nextToken", "output_token": "nextToken"}',
     "ssl_password='key_password'",
+    # In a notebook the line goes on in JSON after the comma.
+    '"    api_key=OPENAI_API_KEY,\\n",\n"    token=db_token,\\n"',
     "--token-type access_token --password-field db_password",
 ]
 SECRETS = [
@@ -25,6 +27,7 @@ SECRETS = [
     ('SECRET_KEY = "my-dev-secret-77"', "my-dev-secret-77"),
     ('client_secret: "acme_prod_secret_key"', "acme_prod_secret_key"),
     ("API_KEY=ACME-7731-LIVE-KEYS", "ACME-7731-LIVE-KEYS"),
+    ('"    api_key=Winter_Token_77,\\n"', "Winter_Token_77"),
     ("DB_PASSWORD=Winter_Token", "Winter_Token"),
     ("DB_PASSWORD=access_token1", "access_token1"),
 ]

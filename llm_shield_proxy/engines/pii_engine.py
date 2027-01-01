@@ -1334,7 +1334,7 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
     lowered = value.lower()
     if lowered in _NOT_A_SECRET_VALUE or lowered.startswith(_SECRET_REFERENCES) or "://" in value:
         return False
-    if _ENVIRON_REFERENCE.fullmatch(value) or _NAME_OF_A_SECRET.fullmatch(value):
+    if _ENVIRON_REFERENCE.fullmatch(value) or _NAME_OF_A_SECRET.fullmatch(value.rstrip(",;")):
         return False
     if value[0] in "$[{<" or _TEMPLATE.search(value) or _MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value):
         return False  # "$DB_PASS", "${PW}", "{{ .Values.pw }}", "<your-token>", "%s", "****", a stand-in
