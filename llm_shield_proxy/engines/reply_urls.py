@@ -23,7 +23,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
-from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 # The longest URL of a request that is remembered, and how much of them one session keeps.
 MAX_OWN_URL = 2048
@@ -302,8 +302,10 @@ def _url_at(text: str, at: int, json_text: bool) -> Optional[_Url]:
     if found[0][0] == ":":
         while start > at and found.start() - start < _LONGEST_SCHEME and _SCHEME.match(text, start - 1):
             start -= 1
-    if json_text and start > at and text[start - 1] == "\\" and (escape := _JSON_BLANK.match(text, start - 1)):
+    if start > at and text[start - 1] == "\\" and (escape := (_JSON_BLANK if json_text else _WRITTEN_BREAK).match(text, start - 1)):
         start = min(escape.end(), found.start())  # "\nhttps://": the "n" is no part of the scheme
+    while found[0][0] == ":" and start < found.start() and not text[start].isalpha():
+        start += 1  # "+https://" in a patch: a scheme starts with a letter
     before = text[max(start - 2, at) : start]
     closing = _CLOSING.get(before[-1:])
     if closing is None and (attribute := _ATTRIBUTE_OPEN.search(text, at, start)):
@@ -391,6 +393,7 @@ class ReplyUrls:
         places += links
         self._values = sorted({place.value for place in places if place.value}, reverse=True)  # the first one last
         self._open_values: List[Tuple[int, int, int]] = []
+        self.in_a_link = False  # whether the last answer of `around` is an address that a reader can open
 
     def around(self, place: int) -> Optional[Tuple[int, int]]:
         """The start and end of the URL that `place` is in, after its first character. A tag after
@@ -404,6 +407,7 @@ class ReplyUrls:
         self._open_values = [*open_values.values()][-3:]
         start = end = 0
         inside = [value for value in self._open_values if value[0] < place or place not in self._first]
+        self.in_a_link = bool(inside)
         if inside:
             # In a title, or with two readings of the text, it is not a URL the caller sent.
             start, end, _ = inside[-1]
@@ -546,6 +550,20 @@ def _in_a_string(url: str, value_end: int) -> Tuple[str, bool]:
 
 
 _MAX_ESCAPES = 4
+# A line break or a tab as source code writes it, also inside JSON text.
+_WRITTEN_BREAK = re.compile(r"\\+[nrt]")
+_LINE_BREAK = re.compile(r"[\r\n\t]|\\+[nrt]")
+_BLANKS = re.compile(r"[\s\\]+")
+_MAX_LINE = 96  # characters of a line before a value
+_MAX_LINES = 128
+_LINE = "\n"  # starts an entry of `OwnUrls` that is the start of a line
+
+
+def _line_up_to(text: str, value: int, end: int) -> str:
+    """The start of the line of `text` up to the value at `value` to `end`, as an entry of `OwnUrls`. No blank is in it and no
+    backslash, since each string around the code adds some, nor the "+" or "-" that a patch adds."""
+    line = _LINE_BREAK.split(text[max(0, value - 4 * _MAX_LINE) : value])[-1]
+    return _LINE + _BLANKS.sub("", line).lstrip("+-")[-_MAX_LINE:] + text[value:end]
 
 
 def _up_to_escapes(url: str) -> Iterator[str]:
@@ -599,8 +617,9 @@ class OwnUrls:
                     self._characters += len(url)
                     new.append(url)
                 self._urls[url] = None
-            while len(self._urls) > _MAX_OWN_URLS or self._characters > _MAX_OWN_CHARACTERS:
-                oldest = next(iter(self._urls))
+            lines = [url for url in self._urls if url.startswith(_LINE)] if new and new[-1].startswith(_LINE) else []
+            while len(self._urls) > _MAX_OWN_URLS or self._characters > _MAX_OWN_CHARACTERS or len(lines) > _MAX_LINES:
+                oldest = lines.pop(0) if len(lines) > _MAX_LINES else next(iter(self._urls))
                 del self._urls[oldest]
                 self._characters -= len(oldest)
                 dropped.append(oldest)
@@ -610,6 +629,26 @@ class OwnUrls:
         """The URLs, the newest last."""
         with self._lock:
             return list(self._urls)
+
+    def note_lines(self, text: str, tokens: Iterable[str]) -> Tuple[List[str], List[str]]:
+        """Remembers how the lines of `text`, as the provider received it, start up to their stand-ins.
+
+        In a string of source code a whole file is one run of text, so a URL in it reads on through `\\n` into the next
+        lines: `"APP_URL=https://a.example\\nADMIN_EMAIL=<value>"`."""
+        at = 0
+        lines: Dict[str, None] = {}
+        for token in tokens if "://" in text else ():
+            if (start := text.find(token, at)) < 0 or len(lines) == _MAX_LINES // 2:
+                break
+            at = start + len(token)
+            lines[_line_up_to(text, start, at)] = None
+        return self.add(lines)
+
+    def holds_line(self, text: str, url: int, value: int, end: int) -> bool:
+        """Whether the value at `value` to `end` is in a line after the URL that starts at `url`, and the caller sent a line
+        that starts so."""
+        after_a_break = _WRITTEN_BREAK.search(text, max(url, value - 4 * _MAX_LINE), value) is not None
+        return after_a_break and _line_up_to(text, value, end) in self._urls
 
     def holds(self, url: str, value_end: Optional[int] = None) -> bool:
         """Whether `url`, with a value that ends at `value_end`, is one of these."""
@@ -645,10 +684,10 @@ def _urls_of(text: str) -> Iterator[str]:
         url = _url_at(text, url[2], json_text)
 
 
-def note_own_urls(vault: object, before: str, after: str) -> None:
-    """For the request scan: `after` is what the provider gets for `before`."""
+def note_own_urls(vault: object, before: str, after: str, tokens: Sequence[str] = ()) -> None:
+    """For the request scan: `after` is what the provider gets for `before`, with `tokens` in it, in order."""
     urls = getattr(vault, "own_urls", None)
     if urls is not None:
-        new, dropped = urls.note(before, after)
-        if new:
-            vault.own_urls_changed(new, dropped)  # type: ignore[attr-defined]
+        for new, dropped in (urls.note(before, after), urls.note_lines(after, tokens)):
+            if new:
+                vault.own_urls_changed(new, dropped)  # type: ignore[attr-defined]

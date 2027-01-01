@@ -189,6 +189,7 @@ class StatelessCryptoVault:
         self.own_urls = OwnUrls()
         # Whether the text this restores is JSON text, as in a body Envoy hands over.
         self.json_text = False
+        self.tool_input = False  # as `Vault.tool_input`
         self.sent_url = ""  # as `Vault.sent_url`
         # Set by the Envoy listener: tool-call arguments of a stream are restored too, with each
         # value escaped for the JSON string it stands in (see `for_json`).
@@ -253,6 +254,8 @@ class StatelessCryptoVault:
         last = len(preceding)
         for token in self.TOKEN_REGEX.finditer(text, last):
             url = urls.around(token.start())
+            if url and (self.json_text or self.tool_input) and not urls.in_a_link and self.own_urls.holds_line(text, url[0], *token.span()):
+                url = None
             value = decrypt_from_token(token[0], self._context, self._cipher)
             address, host = "", None
             if url:

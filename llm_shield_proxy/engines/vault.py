@@ -671,6 +671,8 @@ _JSON_ESCAPE_LAST_CHARS = _JSON_ESCAPE_LETTERS | _HEX_DIGITS
 # No repeated group here: a possessive one is matched wrongly by Python 3.11.0 to 3.11.4
 # (python/cpython#106052), and a plain one takes memory for every round.
 _ADDRESS = re.compile(r"\]\((https?://[^\s)]+)(\)?)|\n")
+# A value of plain words: "test", "admin", "wordpress2", "Ana Silva".
+_WORDS = re.compile(r"[^\W\d_]+(?:[ ._-][^\W\d_]+)*\d{0,3}")
 # What can be base64 or hex of four bytes or more.
 _BASE64 = re.compile(r"[A-Za-z0-9+/_-]{6,}")
 _HEX = re.compile(r"[0-9A-Fa-f]{8,}")
@@ -806,6 +808,8 @@ class Vault:
 
     # Whether the text this restores is JSON text, where an escape or a quote can end a URL.
     json_text: bool = False
+    # Whether it is the input of a tool call, and no text that a client shows with its links.
+    tool_input: bool = False
     # Text sent before every text that `rehydrate` gets: a URL that is still open.
     sent_url: str = ""
 
@@ -1255,7 +1259,7 @@ class Vault:
         restored, consumed = self.restore_prefix(text, retention_length, max_output_bytes, self.sent_url)
         result = restored + text[consumed:]
         if retention_length == 0:
-            result = self.block_image_exfiltration(result)
+            result = self.check_images(result, text)[0]
         return result
 
     def _stand_ins(self, text: str, first: int, stop: int) -> Iterator[Tuple[int, int]]:
@@ -1381,7 +1385,10 @@ class Vault:
                 urls = ReplyUrls(text, self.json_text)
             token = text[pos:match_end]
             original = self._value_at(text, pos, token, tokens)
-            if not in_urls and (url := urls.around(pos)):
+            url = None if in_urls else urls.around(pos)
+            if url and (self.json_text or self.tool_input) and not urls.in_a_link and self.own_urls.holds_line(text, url[0], pos, match_end):
+                url = None  # in a line after the URL, in source code
+            if url:
                 address = text[url[0] : min(url[1], url[0] + MAX_OWN_URL + 1)]
                 host = address_is_host(text, url, (pos, match_end), original)
                 if more and url[1] == length and (host is None or self.own_urls.may_hold(address, match_end - url[0])):
@@ -1426,7 +1433,7 @@ class Vault:
         """What to write for the stand-in at `pos`. A view of the vault can go by the place."""
         return tokens[token]
 
-    def _holds_a_value(self, address: str) -> bool:
+    def _holds_a_value(self, address: str, as_written: bool = False) -> bool:
         """Whether `address` contains a value of four characters or more, or the stand-in of one.
 
         Both are looked for as written and percent-encoded, and a value in base64 and hex too. The
@@ -1438,6 +1445,11 @@ class Vault:
 
         A value of four to seven digits counts only where no letter or digit touches it: a long
         signature holds such a number by chance. Decoded text does not, so there it counts anywhere.
+
+        `as_written` is for an address that the provider wrote so, with nothing restored in it. After
+        `POSTGRES_PASSWORD: test`, "test" is a value, and a badge has ".../workflows/test.yml". The provider
+        got a stand-in for the password, so that is the word and not the value: a value of plain words counts
+        only in decoded text there.
         """
         plain = unquote_plus(address)
         if "REDACTED]" in plain:  # the marker of one (see `_in_a_url`)
@@ -1447,12 +1459,17 @@ class Vault:
         decoded = "\n".join([*_decoded(unquote(address)), ""])
         address = written + decoded
         numbers = set(_SHORT_NUMBER.findall(written))
+
+        def counts(part: str, in_written: bool) -> bool:
+            if not in_written:
+                return True
+            return not (as_written and _WORDS.fullmatch(part)) and (part in numbers or not _SHORT_NUMBER.fullmatch(part))
+
         with self._lock:
             values = self.original_to_token
             if len(values) <= 200:
                 return any(
-                    len(part) >= 4
-                    and (part in numbers or part in (decoded if _SHORT_NUMBER.fullmatch(part) else address))
+                    len(part) >= 4 and (part in decoded or (part in written and counts(part, True)))
                     for value in values
                     for part in _parts(value)
                 )
@@ -1470,7 +1487,7 @@ class Vault:
                 self._values_seen = len(values)
             return any(
                 ((part := address[at : at + length]) in values or part in self._value_starts)
-                and (at >= len(written) or part in numbers or not _SHORT_NUMBER.fullmatch(part))
+                and counts(part, at < len(written))
                 for at in range(len(address) - 3)
                 for length in self._value_lengths.get(address[at : at + 4], ())
             )
@@ -1490,16 +1507,18 @@ class Vault:
         """Replaces the address of a Markdown image that holds a value."""
         return self.check_images(result)[0]
 
-    def check_images(self, text: str) -> Tuple[str, int]:
+    def check_images(self, text: str, provider_text: str = "") -> Tuple[str, int]:
         """`text` with the address of each Markdown image that holds a value replaced, and where in
         it an image starts that more text could still finish (its length if none).
 
-        An address that the caller sent is shown: whoever wrote it knew the value in it.
+        An address that the caller sent is shown: whoever wrote it knew the value in it. `provider_text` is
+        what `text` was before its values were restored (see `_holds_a_value`).
 
         An image runs from a "![" to the first address on its line that ends in ")". The text is
         read once: an address that does not end so is passed over whole.
         """
         pieces: list[str] = []
+        as_written: Optional[set[str]] = None
         done = 0
         at = image = text.find("![")
         while image >= 0 and (found := _ADDRESS.search(text, at)):
@@ -1508,6 +1527,11 @@ class Vault:
             if address and not found[2]:
                 continue
             if address and self._holds_a_value(address) and not self._is_the_callers(address):
+                if as_written is None:
+                    as_written = {found[1] for found in _ADDRESS.finditer(provider_text)}
+                if address in as_written and not self._holds_a_value(address, True):
+                    at = image = text.find("![", at)
+                    continue
                 pieces += text[done : found.start(1)], "[IMAGE_EXFILTRATION_BLOCKED]"
                 done = found.end(1)
             at = image = text.find("![", at)

@@ -268,6 +268,13 @@ class _JsonStringVaultView:
         return self._escaped
 
 
+def vault_for_tool_input(vault: Any) -> Any:
+    """`vault` for a tool's input that is no JSON text: code, a patch or a command."""
+    view = copy.copy(vault)
+    view.tool_input = True
+    return view
+
+
 def json_escaped_vault(vault: Any, json_text: bool = True) -> Any:
     """A vault whose restored values are escaped for a JSON string context. `json_text` says
     whether the URLs of the text are read as in JSON text too (see `reply_urls`)."""
@@ -841,6 +848,7 @@ class SSERehydrationBuffer:
         # Restored text not sent yet: a Markdown image that is not finished, whose address is
         # checked whole. `_mark` is the "!" sent last, which a "[" may make an image.
         self._image: str = ""
+        self._image_as_written: str = ""  # the end of the provider's text, up to where `_image` ends
         self._mark: str = ""
         # The model's text not sent yet, as it came or as scanned: nothing restored is kept here.
         # With the reply scan on, the scan holds the rest of it: `unsent` is all of it.
@@ -921,10 +929,12 @@ class SSERehydrationBuffer:
         if self._scan is not None:
             self._scan.forget_sent()
 
-    def _hold_unfinished_image(self, restored: str, is_final: bool) -> str:
+    def _hold_unfinished_image(self, restored: str, is_final: bool, provider_text: str) -> str:
         """`restored` after the text held before it, with its images checked as in a whole reply,
-        up to an image that is not finished. That one is held, up to MAX_HELD_IMAGE characters."""
-        text, start = self.vault.check_images(self._mark + self._image + restored)
+        up to an image that is not finished. That one is held, up to MAX_HELD_IMAGE characters.
+        `restored` was `provider_text`."""
+        provider_text = self._image_as_written + provider_text
+        text, start = self.vault.check_images(self._mark + self._image + restored, provider_text)
         if is_final:
             start = len(text)
         elif len(text) - start > MAX_HELD_IMAGE:
@@ -935,6 +945,7 @@ class SSERehydrationBuffer:
         self._image = text[max(start, sent) :]
         if start:
             self._mark = "!" if not self._image and text.endswith("!") else ""
+        self._image_as_written = provider_text[-2 * MAX_HELD_IMAGE :] if self._image else ""
         return text[sent:start]
 
     def _restore_start(self, retention_length: int, is_final: bool = False) -> str:
@@ -952,7 +963,7 @@ class SSERehydrationBuffer:
             self._place.read(self.content_buffer[:consumed])
         # A vault without a token map (STATELESS_CRYPTO) has no image check of its own.
         if tokens := getattr(self.vault, "token_to_original", None):
-            restored = self._hold_unfinished_image(restored, is_final)
+            restored = self._hold_unfinished_image(restored, is_final, self.content_buffer[:consumed])
         if tokens or tokens is None:
             sent = self._sent_end + self.content_buffer[:consumed]
             self._sent_end = text_to_keep(sent, self.vault.json_text)

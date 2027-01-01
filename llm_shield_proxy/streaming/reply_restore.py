@@ -38,7 +38,13 @@ from typing import AbstractSet, Any, Dict, List, Optional, Protocol, Tuple
 from llm_shield_proxy.core import jsonio
 from llm_shield_proxy.engines.json_text import FILE_TEXT_KEYS
 from llm_shield_proxy.streaming.logprobs import match_text
-from llm_shield_proxy.streaming.streaming import _is_sealed, _is_sealed_reasoning, json_escaped_vault, sealed_keys
+from llm_shield_proxy.streaming.streaming import (
+    _is_sealed,
+    _is_sealed_reasoning,
+    json_escaped_vault,
+    sealed_keys,
+    vault_for_tool_input,
+)
 
 # Bounds the walk so a crafted reply cannot make it unbounded. The walk counts from the root:
 # an Anthropic tool input sits three levels down, and the walk that restored it before counted
@@ -153,6 +159,8 @@ class _Walk:
         # A field that only happens to hold JSON: a client may show it as text, so its URLs are
         # read as in text.
         self.escaping_vault = json_escaped_vault(vault, json_text=False)
+        self.input_vault = vault_for_tool_input(vault)
+        self.escaping_input_vault = json_escaped_vault(self.input_vault, json_text=False)
         self.budget = budget
         self.handled = handled
         # A vault with no restorable value restores nothing: no string is parsed as JSON.
@@ -171,12 +179,12 @@ class _Walk:
         """A string of a tool's arguments that came as an object. With a value held as JSON text writes
         it, it is restored as in arguments that came as JSON text."""
         if not any(token in value for token in self.json_written):
-            return self.string(value, key in _JSON_TEXT_KEYS)
+            return self.string(value, key in _JSON_TEXT_KEYS, tool_input=True)
         name = f'"{key}"' if f'"{key}"' in FILE_TEXT_KEYS else '""'  # another name says nothing, and is not restored
         restored = self.string("{" + name + ": " + json.dumps(value, ensure_ascii=False) + "}", True)
         return json.loads(restored).popitem()[1]
 
-    def string(self, value: str, json_text: bool) -> str:
+    def string(self, value: str, json_text: bool, tool_input: bool = False) -> str:
         if not self.restorable:
             return value
         stand_ins = self.stand_ins
@@ -185,7 +193,11 @@ class _Walk:
         if json_text:
             vault = self.json_vault
         else:
-            vault = self.escaping_vault if self.escapable and _is_json_text(value) else self.vault
+            escaped = self.escapable and _is_json_text(value)
+            if tool_input:
+                vault = self.escaping_input_vault if escaped else self.input_vault
+            else:
+                vault = self.escaping_vault if escaped else self.vault
         return self.budget.rehydrate(vault, value)
 
     def node(self, node: Any, in_arguments: bool = False, parent: Any = None) -> Any:
@@ -214,7 +226,8 @@ class _Walk:
             if value.__class__ in _PLAIN or _is_sealed(key, value, sealed) or (handled and (id(node), key) in handled):
                 out[key] = value
             elif isinstance(value, str):
-                out[key] = self.argument(value, key) if in_arguments else self.string(value, key in _JSON_TEXT_KEYS)
+                is_input = key == "input" and node.get("type") == "custom_tool_call"
+                out[key] = self.argument(value, key) if in_arguments else self.string(value, key in _JSON_TEXT_KEYS, is_input)
             else:
                 out[key] = self.node(value, in_arguments or key in TOOL_ARGUMENT_KEYS, key)
         if not in_arguments and (node.get("logprobs") or node.get("logprobsResult")):

@@ -478,7 +478,11 @@ reports may add narrower constraints; none should imply a broader assurance than
 - The other exception is a URL the caller sent, or the address of a link, an image or an HTML tag there, a
   relative one included. The proxy remembers, per session, those of the request in which it replaced a value, as the provider received them: the newest 256, up to 2,048
   characters each and 65,536 in all. A reply gets the values back in exactly such a URL, when a space,
-  punctuation, an HTML tag or an escape of source code (`\n`) follows it. In a stream,
+  punctuation, an HTML tag or an escape of source code (`\n`) follows it. Source code in a tool call
+  can hold a whole file in one string, with `\n` for its line breaks. There a value in a line after a URL
+  is restored when the caller sent a line that starts the same, up to the value: the newest 128 are
+  remembered. In an answer it shows a placeholder, because a link that a client shows can read on over
+  the `\n`. In a stream,
   the rest of the reply waits while a URL can still become one of these. The URLs are kept with
   the session: in Redis with `REDIS_URL`, so every replica knows them, else in the memory of the one
   process. A request without a session id, and `STATELESS_CRYPTO` mode, have no stored session. There
@@ -583,7 +587,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - In a reply, the `http://` or `https://` address of an inline Markdown image is replaced with
   `[IMAGE_EXFILTRATION_BLOCKED]` when it holds a value of the session of four characters or more, or
   its stand-in, because a client that shows the image fetches the address. An address that the caller
-  sent is shown as it was, when the reply repeats it exactly. The address is read as
+  sent is shown as it was, when the reply repeats it exactly. So is an address that the provider wrote
+  out with a value of plain words in it, and with no stand-in: after `POSTGRES_PASSWORD: test` that is the
+  word "test" in the address of a badge, and not the password. The address is read as
   written and in the usual encodings. An address that holds no value is shown, also with a query
   (a chart, a resized photo, a signed storage link). A short number of the session that turns up
   inside a long signature or id does not count. A stream holds the text back from the `![` until

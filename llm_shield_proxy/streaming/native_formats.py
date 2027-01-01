@@ -59,6 +59,7 @@ from llm_shield_proxy.streaming.streaming import (
     redact_model_originated_text,
     restore_past_windows,
     restore_unread_event,
+    vault_for_tool_input,
 )
 
 logger = logging.getLogger(__name__)
@@ -214,15 +215,16 @@ class NativeRestorer:
         if self.growth > self._growth_limit:
             raise StreamCapacityExceeded("Rehydrated native reply exceeded maximum safe length")
 
-    def _whole(self, text: str) -> str:
+    def _whole(self, text: str, vault: Any = None) -> str:
         """One whole string, checked for the canary as the client will read it, then restored."""
+        vault = vault or self._vault
         if self._canary and text_holds_canary(text, self._canary):
             raise CanaryTripped("Canary token found in the reply")
         try:
-            if getattr(type(self._vault), "rehydrate", None) is Vault.rehydrate:
-                out = self._vault.rehydrate(text, retention_length=0, max_output_bytes=self._max_output_bytes)
+            if getattr(type(vault), "rehydrate", None) is Vault.rehydrate:
+                out = vault.rehydrate(text, retention_length=0, max_output_bytes=self._max_output_bytes)
             else:
-                out = self._vault.rehydrate(text, retention_length=0)
+                out = vault.rehydrate(text, retention_length=0)
         except ValueError as exc:
             if "maximum safe length" in str(exc):
                 raise StreamCapacityExceeded("Rehydrated native reply exceeded maximum safe length") from exc
@@ -237,7 +239,7 @@ class NativeRestorer:
         Two keys that become equal both stay: the later one gets `#2`, `#3`, ... after it.
         """
         if isinstance(node, str):
-            return self._whole(node)
+            return self._whole(node, vault_for_tool_input(self._vault))
         if depth > _MAX_DEPTH:
             return node
         if isinstance(node, dict):
