@@ -3106,7 +3106,7 @@ _DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH + r"?[0-9]){1,23}")
 _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
 
 
-_TWO_NUMBERS = re.compile(r"[1-9][0-9]* [1-9][0-9]*")
+_TWO_NUMBERS = re.compile(r"[1-9][0-9]{0,18} [1-9][0-9]{0,18}")
 
 
 def _whole_numbers(words: List[str]) -> List[str]:
