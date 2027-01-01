@@ -2650,7 +2650,9 @@ _WORD_PART = re.compile(
 )
 _CONTEXT_BEFORE = 48
 _CONTEXT_AFTER = 24
-_FOUR_FOUR = re.compile(r"[0-9]{4}[ .-][0-9]{4}")
+_FOUR_FOUR = re.compile(r"[0-9]{4}(?:[ .]|" + _DASH + r")[0-9]{4}")
+# "2019\u20132023: Senior Engineer": the years of a job, a licence or a war.
+_YEARS = re.compile(r"((?:1[5-9]|20)[0-9]{2})" + _DASH + r"((?:1[5-9]|20)[0-9]{2})")
 _DIGIT_NEXT_BEFORE = re.compile(r"[0-9][ .\-_/]?\Z")
 _DIGIT_NEXT_AFTER = re.compile(r"[ .\-_/]?[0-9]")
 
@@ -3017,6 +3019,16 @@ def _wrapped(text: str, span: _Span, gap: str) -> bool:
     return matched[0] == "+" or text[max(0, start - 1) : start] == "+" or _near(text, start, end, _PHONE_WORDS)
 
 
+def _a_range_of_years(text: str, start: int, matched: str) -> bool:
+    """Whether a phone shape is two years. "2019-2023, mobile apps" is one, and "Tel: 2019-2023" is not."""
+    years = _YEARS.fullmatch(matched)
+    if years is None or years[1] > years[2]:
+        return False
+    before = text[max(0, start - 16) : start]
+    label = before.rstrip(" .:#(")
+    return not any(word.end() == len(label) for word in _PHONE_WORDS.finditer(before))
+
+
 def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> bool:
     """Whether `span` is a lookalike of its type, not the type (see `_without_lookalikes`)."""
     start, end, entity_type, matched = span
@@ -3028,6 +3040,8 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
             number = matched.strip("(")
             nine = len(number) == 9 and number.isdigit()
             return _FIELD_NAMES_A_NUMBER.get() not in (("any", "nine") if nine else ("any",)) and not about.say(start, end, nine)
+        if _a_range_of_years(text, start, matched):
+            return True
         if about.near(start, end, _PHONE_WORDS, _IDENTITY_WORDS, _CARD_WORDS):
             return False
         before = text[max(0, start - 2) : start]

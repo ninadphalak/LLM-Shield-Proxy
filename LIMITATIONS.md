@@ -124,7 +124,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   like count in all of these places: `536228147` under a `Tax` heading is replaced, and so is a
   nine-digit amount there. For a number of another length these words do not count (`Tax 1204500`).
 
-  Two groups of four digits need the word near them or in that question. A number that a word gave
+  Two groups of four digits need the word near them or in that question. Two years (`2019-2023`) need it right before them (`Tel: 2019-2023`). A number that a word gave
   away is replaced in every text of the request and in later requests of the session, where it is
   written the same and stands alone. With no session and no labelled place in the request, it is
   sent, unless it answers a question as above. A phone or card
