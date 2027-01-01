@@ -370,6 +370,10 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
   as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced
   together with that digit, and the reply does not get the original back.
+- A private network written with its size (`10.0.0.0/16`, `fd00:10:1::/48`, `192.168.4.0 255.255.255.0`) is sent as
+  written, so the provider sees how your networks are divided. A single address, a private one too
+  (`10.0.0.5`, `10.0.0.5/16`), and a public network are replaced. `REDACT_LOOKALIKES=true` replaces them all. Subnet
+  masks, addresses that start with `0.` and `169.254.169.254` name no machine and are always sent.
 
 ## The privacy boundary is configured, not universal
 

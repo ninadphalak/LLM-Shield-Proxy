@@ -1,4 +1,4 @@
-"""Loopback, "any address" and broadcast addresses are sent unchanged: they identify no one."""
+"""Loopback, "any address", broadcast, subnet masks and private networks are sent unchanged: they name no machine."""
 
 from __future__ import annotations
 
@@ -24,6 +24,20 @@ UNCHANGED = [
     '::ffff:127.0.0.1 - "GET / HTTP/1.1" 200 and ::ffff:127.0.0.1:52344',
     "first line\\n127.0.0.1 localhost",
     "http://127.0.0.1:8000/v1 and redis://127.0.0.1:6379/0",
+    "netmask 255.255.255.0 or 255.255.240.0, 255.0.0.0, 255.128.0.0, 255.255.255.252",
+    "access-list 10 permit any 0.0.0.255, ospf area 0.0.0.1, 0.255.255.255",
+    "curl http://169.254.169.254/latest/meta-data/",
+]
+# A private network with its size: no host part, so no machine.
+NETWORKS = [
+    'vpc_cidr = "10.0.0.0/16"\nsubnets = ["10.0.101.0/24", "10.0.102.0/24"]',
+    "- subnet: 172.20.0.0/16",
+    "podSubnet: 10.244.0.0/16\nserviceSubnet: 10.96.0.0/12",
+    "allow 10.0.0.0/8; allow 192.168.0.0/16; deny all;",
+    '{"10.0.7.0\\/24": [], "nat": "100.64.0.0/10"}',
+    "fc00::/7, fe80::/10 and fd00:10:1::/48",
+    "route 10.8.0.0 255.255.255.0\nnetwork 10.9.0.0 mask 255.255.0.0\nsubnet 192.168.4.0 netmask 255.255.252.0",
+    "permit 10.1.0.0 0.0.0.255",
 ]
 # An address of a machine, private or public, is replaced as before.
 REPLACED = [
@@ -42,6 +56,21 @@ REPLACED = [
     ("127.0.0.1 -> 203.0.113.7:443", "203.0.113.7"),
     # A longer dotted number that starts like one is not one.
     ("node 127.0.0.1.44", "127.0.0.1.44"),
+    ("mask 255.255.1.0", "255.255.1.0"),
+    # A machine with the size of its network, one address, two addresses, and sizes that do not fit.
+    ("Address = 10.8.0.1/24", "10.8.0.1"),
+    ("gateway 172.20.0.1 in 172.20.0.0/16", "172.20.0.1"),
+    ("AllowedIPs = 10.8.0.2/32", "10.8.0.2"),
+    ("link 10.8.0.2/31", "10.8.0.2"),
+    ("odd 10.0.0.0/33", "10.0.0.0"),
+    ("odd 10.0.0.0/7", "10.0.0.0"),
+    ("odd 10.0.0.0/16.5", "10.0.0.0"),
+    ("alone 10.0.0.0 here", "10.0.0.0"),
+    ("address 192.168.4.7 255.255.255.0", "192.168.4.7"),
+    ("host fe80::1/64", "fe80::1"),
+    # A public network says whose it is.
+    ("allow 203.0.113.0/24", "203.0.113.0"),
+    ("allow 2001:db8:200::/64", "2001:db8:200::"),
 ]
 
 
@@ -96,9 +125,25 @@ def test_a_header_value_with_a_loopback_address_has_no_finding():
     assert pii_engine.detect_spans("127.0.0.1", tier1_only=True, formats_of_1_8=True) == []
 
 
-def test_a_network_is_restored_with_its_prefix_length():
-    text = "allow 10.0.0.0/8 and 192.168.0.0/16"
+@pytest.mark.parametrize("mode", [None, "SCRUB", "HMAC", "STATELESS_CRYPTO"])
+def test_a_private_network_reaches_the_provider(mode, httpx_mock):
+    text = "\n".join(NETWORKS)
+    assert _forwarded(text, mode, httpx_mock) == text
+
+
+@pytest.mark.parametrize("text", ["allow 10.0.0.0/8 and 192.168.0.0/16", "allow 203.0.113.0/24 and 198.51.100.0/22"])
+def test_a_replaced_network_is_restored_with_its_prefix_length(text, monkeypatch):
+    monkeypatch.setattr(settings, "REDACT_LOOKALIKES", True)
     vault = Vault()
     sent = pii_engine.redact_text(text, vault)
-    assert "10.0.0.0" not in sent and "/8 and " in sent and sent.endswith("/16")
+    assert text.split()[1].partition("/")[0] not in sent and sent[-3:] == text[-3:]
+    assert vault.rehydrate(sent) == text
+
+
+@pytest.mark.parametrize("value", ["4111-1111-1111-1111", "415-555-0134", "203.0.113.7", "ana@example.com"])
+def test_a_value_next_to_a_private_network_is_replaced(value):
+    text = f"allow 10.0.0.0/8, {value} and 172.16.0.0/12, {value}"
+    vault = Vault()
+    sent = pii_engine.redact_text(text, vault)
+    assert value not in sent and sent.startswith("allow 10.0.0.0/8, ") and "172.16.0.0/12" in sent
     assert vault.rehydrate(sent) == text
