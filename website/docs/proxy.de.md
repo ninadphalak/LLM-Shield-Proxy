@@ -50,12 +50,19 @@ Ein Container bedient OpenAI und Anthropic. Der Pfad, den Ihr Client aufruft, en
 Dafür ist Version 1.16.0 oder neuer nötig.
 
 ```bash
+export SHIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)   # once; then keep it
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e SHIELD_ENCRYPTION_KEY \
   -e OPENAI_API_KEY \
   -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
+
+Erzeugen Sie den Schlüssel einmal und behalten Sie ihn: Mit demselben Schlüssel bekommt ein Wert nach dem nächsten
+Start denselben Ersatzwert, und offene Chats laufen weiter wie zuvor. Ohne Schlüssel entstehen bei jedem Start
+andere Ersatzwerte: Der Prompt-Cache des Anbieters beginnt von vorn, und die neueren Claude-Modelle lehnen ihr
+eigenes früheres Nachdenken ab.
 
 Ein Anbieterschlüssel reicht, denn `-e NAME` übergibt nichts, wenn die Variable nicht gesetzt ist:
 
@@ -108,6 +115,7 @@ geht jede Anfrage an eine einzige Adresse.
 
 ```bash
 export VALID_VIRTUAL_KEYS=sk-my-client-key
+export SHIELD_ENCRYPTION_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")   # once; then keep it
 export OPENAI_API_KEY=sk-your-openai-key
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
@@ -117,6 +125,7 @@ llm-shield-proxy --host 127.0.0.1 --port 8000
 
 ```powershell
 $env:VALID_VIRTUAL_KEYS = "sk-my-client-key"
+$env:SHIELD_ENCRYPTION_KEY = python -c "import secrets; print(secrets.token_hex(32))"   # once; then keep it
 $env:OPENAI_API_KEY = "sk-your-openai-key"
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```

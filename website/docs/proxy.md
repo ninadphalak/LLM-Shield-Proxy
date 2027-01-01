@@ -45,12 +45,18 @@ One container serves OpenAI and Anthropic. The path your client calls decides wh
 This needs version 1.16.0 or later.
 
 ```bash
+export SHIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)   # once; then keep it
 docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e SHIELD_ENCRYPTION_KEY \
   -e OPENAI_API_KEY \
   -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest
 ```
+
+Make a key once and keep it: with the same key a value has the same stand-in after the next start, so open
+chats go on as they were. Without one, each start makes other stand-ins: the provider's prompt cache starts
+again, and Claude's newer models refuse their own earlier thinking.
 
 One provider key is enough, because `-e NAME` passes nothing when the variable is not set:
 
@@ -103,6 +109,7 @@ request to one address.
 
 ```bash
 export VALID_VIRTUAL_KEYS=sk-my-client-key
+export SHIELD_ENCRYPTION_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")   # once; then keep it
 export OPENAI_API_KEY=sk-your-openai-key
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```
@@ -112,6 +119,7 @@ llm-shield-proxy --host 127.0.0.1 --port 8000
 
 ```powershell
 $env:VALID_VIRTUAL_KEYS = "sk-my-client-key"
+$env:SHIELD_ENCRYPTION_KEY = python -c "import secrets; print(secrets.token_hex(32))"   # once; then keep it
 $env:OPENAI_API_KEY = "sk-your-openai-key"
 llm-shield-proxy --host 127.0.0.1 --port 8000
 ```

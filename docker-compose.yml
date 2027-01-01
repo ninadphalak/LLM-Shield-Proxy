@@ -20,6 +20,9 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       # The key clients send to the proxy. examples/demo.py sends demo-key.
       - VALID_VIRTUAL_KEYS=${SHIELD_VIRTUAL_KEY:-demo-key}
+      # Optional. 64 hex characters that you make once and keep (openssl rand -hex 32). With it, a value keeps
+      # its stand-in after a restart, so open chats go on as they were.
+      - SHIELD_ENCRYPTION_KEY=${SHIELD_ENCRYPTION_KEY:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')\" || exit 1"]
