@@ -192,8 +192,9 @@ _ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 
 # JSON text writes a newline as a backslash and "n". Tool-call arguments, the FAIL_OPEN pass
 # over the serialized body and streamed tool arguments are such text. There, the letter of an
-# escape (backslash + b, f, n, r or t, or backslash + u and four hex digits, the backslash not
-# itself escaped) is not a word character before a value, and a value does not start on it.
+# escape (backslash + b, f, n, r or t, or backslash + u and four hex digits) is not a word character
+# before a value, and a value does not start on it. After two backslashes and more it is no word
+# character either: source code or JSON inside JSON text writes its line breaks so.
 # Any other backslash is a boundary, as above: "C:\export\123-45-6789.pdf" still holds an SSN.
 # These forms cost more per character, so they are used only on text that holds a backslash
 # (_escape_aware).
@@ -202,14 +203,14 @@ _ENTROPY_CANDIDATE_LEFT_BOUNDARY = r"(?<![A-Za-z0-9_\-+=])"
 # "CORP\u1234@corp.example.com". So each pattern is also scanned in a form that matches only
 # where the pattern as it was would start on such an escape letter, and the match includes the
 # backslash (_on_an_escape). The value is then replaced whole, with the escape before it. In a
-# request text that is a JSON object or array, an escape that spells white space or a control
-# character is not part of the value, and keep_escapes leaves it in place. Any other goes into the
-# placeholder, which holds no backslash, so the JSON stays valid and restoring the value puts the
+# request text, an escape that spells white space or a control character is not part of the value
+# unless the text before it reads as a path, and keep_escapes leaves it in place. Any other goes into
+# the placeholder, which holds no backslash, so JSON stays valid and restoring the value puts the
 # escape back.
 # What follows the backslash of an escape. _WORD_CHAR_NOT_ENDING_AN_ESCAPE spells it out again,
 # one lookbehind per width (a lookbehind has a fixed width): change the two together.
 _ESCAPE_BODY = r"(?:[bfnrt]|u[0-9A-Fa-f]{4})"
-_WORD_CHAR_NOT_ENDING_AN_ESCAPE = r"(?<!(?<!\\)\\[bfnrt])(?<!(?<!\\)\\u[0-9A-Fa-f]{4})"
+_WORD_CHAR_NOT_ENDING_AN_ESCAPE = r"(?<!\\[bfnrt])(?<!\\u[0-9A-Fa-f]{4})"
 _NOT_ON_AN_ESCAPE_LETTER = r"(?<!(?<!\\)\\(?=" + _ESCAPE_BODY + "))"
 # A single backslash (the character before it is not a backslash), then an escape letter.
 # Written with the backslash first, so a scan skips ahead from one backslash to the next.

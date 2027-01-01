@@ -248,15 +248,53 @@ def _past_escapes(text: str, start: int, end: int) -> int:
     return max(start, at)
 
 
+# The last word before a line break written as an escape. It is short: the scan stays linear.
+_WORD_BEFORE = re.compile(r"[^\s\"'`,;(<=]{0,200}\Z")
+_LINE_BREAKS = re.compile(r"\\+[nrt](?:\\+[nrt])*(?=[^\s@])")
+_A_DOMAIN = re.compile(r"[A-Z][A-Z0-9-]{1,14}")
+
+
+def _in_a_path(text: str, slash: int, count: int) -> bool:
+    """Whether the `count` backslashes at `slash` go on a path or a login: "C:\\temp", "\\\\server\\share", "CORP"."""
+    found = _WORD_BEFORE.search(text, max(0, slash - 200), slash)
+    word = found[0] if found is not None else ""
+    if word[1:2] == ":" and word[0].isalpha() and word[0].isascii():
+        return True
+    slashes = len(word) - len(word.lstrip("\\"))
+    return slashes == 2 * count or _A_DOMAIN.fullmatch(word) is not None
+
+
+def _past_line_breaks(text: str, start: int, end: int, entity_type: str) -> int:
+    """Where the value of the span `start` to `end` starts in text that is not JSON as a whole, or after an
+    escaped backslash in any text: "\\nana@example.com" is a line break in source code, a log or a part of a
+    JSON file, unless a path stands before it."""
+    slash = start
+    while slash and text[slash - 1] == "\\":
+        slash -= 1
+    if slash < start and entity_type != "EMAIL":
+        return start  # "\\\\n" before a key that starts with "n", such as npm_
+    breaks = _LINE_BREAKS.match(text, slash, end)
+    if breaks is None or breaks.end() <= start:
+        return start
+    count = len(breaks[0]) - len(breaks[0].lstrip("\\"))
+    return start if _in_a_path(text, slash, count) else breaks.end()
+
+
 def keep_escapes(text: str, spans: List[Span]) -> List[Span]:
     """`spans` of `text`, where a span that takes in the line break or tab before its value starts after it.
 
-    In plain text "\\nancy@example.com" can be the end of a path, so the detector takes the backslash
-    and the "n" too. In a JSON object or array they are a line break, which is no part of the value."""
+    "\\nancy@example.com" can be the end of a path, so the detector takes the backslash and the "n" too.
+    In a JSON object or array they are a line break, and elsewhere unless they stand in a path. A line
+    break is no part of the value: taken for one, it is missing in what the model reads."""
     if "\\" not in text:
         return spans
     starts = [_past_escapes(text, start, end) for start, end, _entity_type, _value in spans]
-    if all(start == span[0] for start, span in zip(starts, spans)) or not is_json(text):
+    if any(start != span[0] for start, span in zip(starts, spans)) and not is_json(text):
+        starts = [span[0] for span in spans]
+    starts = [
+        start if start != span[0] else _past_line_breaks(text, start, span[1], span[2]) for start, span in zip(starts, spans)
+    ]
+    if all(start == span[0] for start, span in zip(starts, spans)):
         return spans
     return [
         span if start == span[0] else (start, span[1], span[2], text[start : span[1]])

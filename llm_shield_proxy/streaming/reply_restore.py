@@ -13,6 +13,9 @@ follow a list of known shapes, so a field a provider adds is restored like the o
 - A string that is JSON text (`arguments` and `partial_json` by name, and any other string that
   starts with `{` or `[` and parses as JSON) is restored with the values escaped for a JSON
   string, so the client can still parse it. Every other string gets the values as they are.
+- A whole number in a tool call's decoded arguments that is a stand-in is restored as a number:
+  `{"customer_id": 9841867543}` in the caller's text reaches the provider with another number, and
+  the model passes that one on as a number, not as a string.
 - Log probabilities repeat the text token by token: where a restore changes the text, the token
   list beside it is dropped (see `logprobs.py`).
 - Every restore draws on one budget, so a reply that repeats one short stand-in cannot grow
@@ -62,6 +65,8 @@ _SEALED_BY_PARENT = {
     "reasoningText": frozenset({"signature"}),
     "reasoningContent": frozenset({"redactedContent"}),
 }
+# A whole number below this is no stand-in: those have four digits or more, and most numbers of a reply are small.
+_NUMBERS_FROM = 1000
 # Strings at least this long are searched one by one, not joined into one text.
 _JOIN_BELOW = 4096
 # Values with nothing to restore, passed on without a call (an embedding is a long list of them).
@@ -101,6 +106,8 @@ def _strings_of(root: Any) -> Tuple[List[str], List[str]]:
         below: List[Any] = []
         for node in level:
             if node.__class__ in _PLAIN:  # most values of a logprobs or embedding reply
+                if node.__class__ is int and abs(node) >= _NUMBERS_FROM:
+                    short.append(str(node))
                 continue
             if isinstance(node, str):
                 (short if len(node) < _JOIN_BELOW else long_strings).append(node)
@@ -144,6 +151,18 @@ def _stand_ins(root: Any, vault: Any) -> Optional[Tuple[str, ...]]:
     # to look for, never one less); a long one (an image) is searched where it is, not copied.
     text = "\n".join(short)
     return tuple(token for token in listed if token in text or any(token in value for value in long_strings))
+
+
+def restored_number(number: Any, vault: Any) -> Any:
+    """`number`, a value in a tool call's arguments, or the one it stands for when it is a stand-in: as a
+    number too, or as the text it was when it cannot be one ("0612345678")."""
+    if number.__class__ is not int or abs(number) < _NUMBERS_FROM:
+        return number
+    tokens = getattr(vault, "token_to_original", None)
+    value = tokens.get(str(number)) if isinstance(tokens, dict) else None
+    if value is None:
+        return number
+    return int(value) if value.isascii() and value.isdigit() and value[0] != "0" else value
 
 
 class _Walk:
@@ -192,13 +211,14 @@ class _Walk:
         if isinstance(node, str):
             return self.argument(node, "") if in_arguments else self.string(node, False)
         if not isinstance(node, (dict, list)):
-            return node
+            return restored_number(node, self.vault) if in_arguments else node
         handled = self.handled
         if handled and (id(node), None) in handled:
             return node
         if isinstance(node, list):
             if not handled:
-                return [item if item.__class__ in _PLAIN else self.node(item, in_arguments) for item in node]
+                plain = frozenset() if in_arguments else _PLAIN
+                return [item if item.__class__ in plain else self.node(item, in_arguments) for item in node]
             return [
                 item if (id(node), index) in handled else self.node(item, in_arguments)
                 for index, item in enumerate(node)
@@ -211,7 +231,9 @@ class _Walk:
             sealed = sealed_keys(node) | _REPLY_SEALED_KEYS | _SEALED_BY_PARENT.get(parent, frozenset())
         out: Dict[Any, Any] = {}
         for key, value in node.items():
-            if value.__class__ in _PLAIN or _is_sealed(key, value, sealed) or (handled and (id(node), key) in handled):
+            if in_arguments and value.__class__ is int:
+                out[key] = restored_number(value, self.vault)
+            elif value.__class__ in _PLAIN or _is_sealed(key, value, sealed) or (handled and (id(node), key) in handled):
                 out[key] = value
             elif isinstance(value, str):
                 out[key] = self.argument(value, key) if in_arguments else self.string(value, key in _JSON_TEXT_KEYS)

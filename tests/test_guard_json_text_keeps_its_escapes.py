@@ -5,6 +5,9 @@ and "n". The detector reads an email or a key there from the backslash on, becau
 the same characters can be a path ("C:\\temp\\nancy@example.com"). So the stand-in took the place
 of the line break too, stood against the word before it, and was not restored.
 
+Source code, a log or a part of a JSON file is no JSON as a whole, and "\\n" is a line break there too. So it is
+one everywhere but after a drive, a network share or a domain name in capitals.
+
 An escape that spells a letter or a sign can be the start of the value: json.dumps writes every
 letter of a Cyrillic password so. It is replaced with the value.
 Backslashes are built with chr(92) so no tool or editor can collapse them.
@@ -244,15 +247,32 @@ def test_the_texts_litellm_sends_for_a_tool_call(guard):
     [
         pytest.param("see " + PATH, "see C:" + BS + "temp", id="path"),
         pytest.param('"' + PATH + '"', '"C:' + BS + "temp", id="path-in-quotes"),
-        pytest.param("Hi," + BS + "n" + EMAIL, "Hi,", id="plain-text"),
-        pytest.param('{"n":"Hi,' + BS + "n" + EMAIL, '{"n":"Hi,', id="json-cut-short"),
+        pytest.param(BS * 2 + "files" + BS + "it" + BS + "nancy@example.com", BS * 2 + "files" + BS + "it", id="share"),
+        pytest.param("login CORP" + BS + "nancy@example.com", "login CORP", id="domain"),
     ],
 )
-def test_text_that_is_not_json_is_redacted_from_the_backslash_as_before(guard, text, before):
-    [redacted], _ = _both(guard, text)
+def test_a_path_in_plain_text_is_redacted_from_the_backslash_as_before(guard, text, before):
+    [redacted], [restored] = _both(guard, text)
 
     assert redacted.startswith(before)
-    assert BS not in redacted[len(before) :] and "nancy" not in redacted and EMAIL not in redacted
+    assert BS not in redacted[len(before) :] and "ancy@" not in redacted
+    assert restored == text
+
+
+@pytest.mark.parametrize("breaks", [BS + "n", BS + "t", BS + "r" + BS + "n", BS + "n" + BS + "n", BS * 2 + "n"])
+@pytest.mark.parametrize(
+    "before", ["Hi,", "Nora Berg", '{"n":"Hi,', 'print("Contact:', "    12" + chr(9) + '"signature": "Nora Berg', "a=b", ""]
+)
+def test_a_line_break_in_text_that_is_not_json_stays_and_the_value_comes_back(guard, before, breaks):
+    text = before + breaks + EMAIL + BS + 'nBerlin"'
+
+    [redacted], [restored] = _both(guard, text)
+
+    assert redacted.startswith(before + breaks) and redacted.endswith(BS + 'nBerlin"')
+    stand_in = redacted[len(before + breaks) : -len(BS + 'nBerlin"')]
+    assert re.fullmatch(r"[^\\]+@example\.\w+", stand_in) and EMAIL not in redacted
+    assert guard("rehydrate", {"texts": [stand_in]})["texts"] == [EMAIL]
+    assert restored == text
 
 
 def test_a_path_in_json_is_replaced_whole(guard):
@@ -275,19 +295,18 @@ def test_an_escape_that_spells_a_character_of_the_value_is_replaced_with_it(guar
     assert restored == text
 
 
-def test_a_line_break_in_json_inside_json_is_replaced_with_the_value_as_before(guard):
-    """Only the outer JSON is read: there the "n" follows an escaped backslash."""
+def test_a_line_break_in_json_inside_json_stays(guard):
+    """There the "n" follows an escaped backslash. The value is the address alone, so the model can write it elsewhere."""
     text = json.dumps({"inner": json.dumps({"n": "one\n" + EMAIL})})
 
     [redacted], [restored] = _both(guard, text)
 
-    # The made-up address is random and may start with "n" too, so the first letter after the backslash says nothing.
     inner = json.loads(redacted)["inner"]
-    head, tail = '{"n": "one' + BS, '"}'
+    head, tail = '{"n": "one' + BS + "n", '"}'
     assert inner.startswith(head) and inner.endswith(tail)
     stand_in = inner[len(head) : -len(tail)]
     assert EMAIL not in redacted
-    assert guard("rehydrate", {"texts": [stand_in]})["texts"] == ["n" + EMAIL]
+    assert guard("rehydrate", {"texts": [stand_in]})["texts"] == [EMAIL]
     assert restored == text
 
 

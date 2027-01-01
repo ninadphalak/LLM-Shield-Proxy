@@ -698,11 +698,12 @@ def _parts(value: str) -> Tuple[str, ...]:
 
 
 def json_escape_ends_at(text: str, end: int) -> bool:
-    """Whether ``text[:end]`` ends with a whole JSON escape whose backslash is not escaped.
+    """Whether ``text[:end]`` ends with a whole JSON escape, however many backslashes start it.
 
-    The escape is a backslash and b, f, n, r or t, or a backslash, "u" and four hex digits.
-    The backslash is not escaped when the run of backslashes it ends has an odd length:
-    after two backslashes (one escaped backslash) the "n" is a letter.
+    The escape is a backslash and b, f, n, r or t, or a backslash, "u" and four hex digits. A model
+    that writes a file with "\\n" in it, such as source code or JSON, sends two backslashes in its tool
+    arguments, and JSON inside those has four. The "n" could also be the first letter of a folder
+    ("C:\\\\new"), but no folder is named "n" and then a stand-in.
     """
     for width in (2, 6):
         slash = end - width
@@ -713,10 +714,7 @@ def json_escape_ends_at(text: str, end: int) -> bool:
                 continue
         elif text[slash + 1] != "u" or not all(c in _HEX_DIGITS for c in text[slash + 2 : end]):
             continue
-        start = slash
-        while start > 0 and text[start - 1] == "\\":
-            start -= 1
-        return (slash - start) % 2 == 0
+        return True
     return False
 
 
@@ -735,14 +733,9 @@ def hold_with_whole_escape(text: str, hold: int) -> int:
 def text_before_next(text: str) -> str:
     """The end of `text` that decides how a stand-in right after it is read.
 
-    That is the longest JSON escape, and one backslash more when the run of backslashes
-    there would otherwise change between odd and even.
+    That is the longest JSON escape.
     """
-    start = max(0, len(text) - 6)
-    run = start
-    while run > 0 and text[run - 1] == "\\":
-        run -= 1
-    return text[start - (start - run) % 2 :]
+    return text[-6:]
 
 
 # The longest run of backslashes a stream holds back at the end of its text (see below).
@@ -754,10 +747,8 @@ def open_json_escape_length(text: str) -> int:
 
     That is a run of backslashes, or a run whose last backslash starts "\\u" and up to three
     hex digits. A stream holds them back, so the escape and the placeholder after it reach
-    `Vault.rehydrate` in one piece. Whether the last backslash is escaped depends only on
-    whether the run is odd or even, so a run longer than MAX_HELD_BACKSLASHES is not held
-    whole: the hold keeps its last MAX_HELD_BACKSLASHES backslashes, or one fewer, so the
-    held part is odd or even as the whole run is. The backslashes before it can be emitted.
+    `Vault.rehydrate` in one piece. Of a run longer than MAX_HELD_BACKSLASHES only the end is
+    held: the backslashes before it decide nothing and can be emitted.
     """
     end = len(text)
     cut = end
@@ -771,13 +762,7 @@ def open_json_escape_length(text: str) -> int:
     while start > 0 and text[start - 1] == "\\":
         start -= 1
     run = cut - start
-    if run == 0:
-        return 0
-    if cut < end and run % 2 == 0:
-        # An even run before "u": its last backslash is escaped, so no escape is open.
-        return 0
-    held = run if run <= MAX_HELD_BACKSLASHES else MAX_HELD_BACKSLASHES - (run - MAX_HELD_BACKSLASHES) % 2
-    return end - cut + held
+    return end - cut + min(run, MAX_HELD_BACKSLASHES) if run else 0
 
 
 def _session_entry_cap() -> Optional[int]:
@@ -1293,6 +1278,10 @@ class Vault:
                         # the stand-in after "\n" is restored.
                         before in escape_last_chars
                         and json_escape_ends_at(text, pos)
+                        and boundary_safe("", after, candidate)
+                    ) or (
+                        # The value took a backslash with it, which stood after a letter: "CORP\\nancy@example.com".
+                        tokens[candidate][:1] == "\\"
                         and boundary_safe("", after, candidate)
                     ):
                         match_end = end
