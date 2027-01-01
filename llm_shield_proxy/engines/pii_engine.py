@@ -59,6 +59,7 @@ from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
+from llm_shield_proxy.security.tied_values import KEY_IN_A_HEADING, in_a_column, is_a_spaced_setting, value_after
 from llm_shield_proxy.security.written_passwords import find as find_written_passwords
 from llm_shield_proxy.security.written_passwords import possible as may_hold_a_written_password
 
@@ -1612,6 +1613,13 @@ def _is_word_with_digits(value: str) -> bool:
     return value[-3:].isdigit() if _SECRET_NAME_WORDS.intersection(words) else digits > 1
 
 
+_ENDS_A_CELL = frozenset(("", " ", "|", "\t", ",", ";", '"', "\r", "\n"))
+
+
+def _is_tied_literal(kind: str, value: str) -> bool:
+    return bool(value) and _is_literal_setting(value, kind)
+
+
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
     """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
     found: List[Tuple[int, int, str]] = []
@@ -1636,11 +1644,19 @@ def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
             continue  # the user of a URL ("https://x-access-token:PW@host"): the URL rule reads it
         label = text[start:end].rstrip(".-")
         kind = _label_kind(label) if label else None
+        if kind is None and label.lower() == "key" and (words := KEY_IN_A_HEADING.search(text, max(0, start - 16), start)):
+            heading = words.start("words")  # "| service | API key |"
+            values, resume = in_a_column(text, heading, start + len(label), functools.partial(_is_tied_literal, "SECRET_KEY"))
+            found += [(*value, "SECRET_KEY") for value in values]
         if kind is None:
             continue
         span, resume = _value_after_label(text, start, end, kind)
         if span is not None:
             found.append(span)
+        elif kind != "AUTHORIZATION" and text[end : end + 1] in _ENDS_A_CELL:
+            values, after = in_a_column(text, start, start + len(label), functools.partial(_is_tied_literal, kind))
+            found += [(*value, kind) for value in values]
+            resume = max(resume, after)
         position = max(position, resume)
 
 
@@ -1677,7 +1693,8 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     elif flag and spaced and index < size and text[index] != "-":
         spaced = False  # "--password VALUE"
     else:
-        return None, end
+        tied = None if kind == "AUTHORIZATION" else value_after(text, start, end, functools.partial(_is_tied_literal, kind))
+        return (None, end) if tied is None else ((*tied, kind), tied[1])
     if index < size and text[index] in " \t":
         spaced = spaced or not colon
         while index < size and text[index] in " \t":
@@ -1718,6 +1735,9 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
         code, colon, line_ends = False, False, True
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
+        if code and not (quote or colon or keyword_argument) and _is_literal_setting(value, kind):
+            if is_a_spaced_setting(text, start, value_start, value_end):
+                return (value_start, value_end, kind), value_end
         return None, value_end if _ENVIRON_REFERENCE.fullmatch(value) else end
     if not quote and not flag and _is_code_syntax(value, text[value_end : value_end + 1]):
         return None, value_end
@@ -1760,7 +1780,7 @@ class _LabeledFinder(_Gated):
     __slots__ = ("kind",)
 
     def __init__(self, kind: str) -> None:
-        super().__init__(_LABEL_WORD, ("=", ":", "--"))
+        super().__init__(_LABEL_WORD, ("",))  # any text: the sign after a name can be a space
         self.kind = kind
         self.regex = self  # type: ignore[assignment]  # scanned through finditer below
 

@@ -295,6 +295,17 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
+- In settings files and code a `PASSWORD` or a key is also found where another sign ties it to its name: a
+  second field that is called the value (`name: DB_PASSWORD` and `value: ...`, in YAML, JSON, Terraform and
+  XML attributes), an XML element (`<password>...</password>`), the next argument of a call
+  (`getenv("DB_PASSWORD", "...")`), a fallback (`process.env.DB_PASSWORD || "..."`), a setter
+  (`setPassword("...")`), a space after `ENV` or `SetEnv`, the heading of a column (CSV, tabs, Markdown), a
+  line of `.pgpass`, and `password = ...` alone in its line. NOT found there: a value with a space in it, a
+  value that comes before its name (`value="..." name="password"`), a heading that is no single name
+  (`Initial password`), a table of fixed width or without a heading, and, where the sign does not say that a
+  value follows (the text of `<string name="db_password">`, a Markdown table, a lower-case name before `||`, a
+  function that only names a password), a value of letters only. `password = sunshine` is found under a
+  `[section]` of an ini file only, because in code it names a variable.
 - A password, key, date of birth, address, phone, SSN or card number that is found by what
   stands beside it (a label, a heading, the name of its JSON field) is also replaced where the
   same value of 4 characters or more stands alone in any other text of the request, and in later

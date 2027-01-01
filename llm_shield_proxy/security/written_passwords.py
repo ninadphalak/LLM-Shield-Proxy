@@ -127,7 +127,7 @@ _NO_START = "$<{([%/\\@.-,;:#&|>+=~*"
 _BARE_NUMBER = re.compile(r"\d{6,12}")
 
 
-def _looks_like_a_password(value: str, *, sure: bool) -> bool:
+def looks_like_a_password(value: str, *, sure: bool) -> bool:
     """Whether a word of a sentence can only be a password there. `sure`: the sentence says what
     follows is one ("is", ":"); else ("password X", "password to X") a name with one digit is none."""
     if not 6 <= len(value) <= _TOKEN_MAX_CHARS or "://" in value or value.count("/") > 1:
@@ -220,7 +220,7 @@ def in_sentences(text: str, literal: Literal) -> Iterator[Tuple[int, int]]:
             value = text[start:end]
             if _HALF.match(text, end):
                 break  # the rest is written as "\\u00f6": found in the copy of the text without escapes
-            if _looks_like_a_password(value, sure=sure) and literal(value):
+            if looks_like_a_password(value, sure=sure) and literal(value):
                 yield start, end
                 done = end
                 break
@@ -575,10 +575,22 @@ _PASSWORD_WORD_PARTS = ("pass", "pwd", "pw", "kennwort", "mdp", "contrase", "cla
 
 
 
+# A line of .pgpass.
+_PGPASS = re.compile(r"(?m)^(?P<host>[\w.-]{1,128}|\*):(?P<port>\d{2,5}|\*):[^:\s]{1,128}:[^:\s]{1,128}:(?P<value>(?:[^\s:\\]|\\[:\\]){1,256})[ \t]{0,8}\r?$")
+
+
+def in_pgpass(text: str, literal: Literal) -> Iterator[Tuple[int, int]]:
+    """The last field of each line of a .pgpass file: host:port:database:user:password."""
+    for line in _PGPASS.finditer(text):
+        certain = line["port"] == "5432" or line["host"] in ("*", "localhost")
+        if literal(line["value"]) and (certain or looks_like_a_password(line["value"], sure=False)):
+            yield line.span("value")
+
+
 def possible(text: str) -> bool:
     """Whether `text` holds a word that can start a find."""
     lowered = text.lower()
-    return any(part in lowered for part in _PASSWORD_WORD_PARTS) or _holds_a_program(text)
+    return any(part in lowered for part in _PASSWORD_WORD_PARTS) or _holds_a_program(text) or _PGPASS.search(text) is not None
 
 
 def _holds_a_program(text: str) -> bool:
@@ -589,3 +601,4 @@ def find(text: str, literal: Literal) -> Iterator[Tuple[int, int]]:
     yield from in_sentences(text, literal)
     yield from in_commands(text, literal)
     yield from in_statements(text, literal)
+    yield from in_pgpass(text, literal)
