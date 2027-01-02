@@ -4224,10 +4224,43 @@ def _named_by_a_label(raw_spans: List[_Span], disabled: Collection[str]) -> List
 # Loopback (127.0.0.0/8), "any address" and broadcast name no machine or person. The form with
 # "::ffff:" is how Node.js logs a local client.
 _LOCAL_ADDRESS = re.compile(r"(?i)(?:::ffff:)?(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|255\.255\.255\.255)")
+# Nor do a subnet mask, its reverse ("0.0.0.255"), an OSPF area ("0.0.0.1"; 0.0.0.0/8 is no one's), and the address at
+# which every cloud machine asks about itself.
+_NO_MACHINE = re.compile(
+    r"0(?:\.(?:0|[1-9]\d{0,2})){3}|169\.254\.169\.254"
+    r"|255\.(?:0\.0|(?:128|192|224|240|248|252|254|255)\.0|255\.(?:128|192|224|240|248|252|254|255))\.0"
+    r"|255\.255\.255\.(?:128|192|224|240|248|252|254)"
+)
+# The ranges anyone may use inside a network of their own (RFC 1918, RFC 6598, RFC 3927, RFC 4193, RFC 4291).
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10")
+)
+# The size of a network, as it stands after its address: "/16", "\/24" in JSON, " netmask 255.255.0.0", " 0.0.0.255".
+_NETWORK_SIZE = re.compile(
+    r"\\?/(\d{1,3})(?![\d.])|[ \t]{1,8}(?:(?:net)?mask[ \t]{1,8})?((?:255|0)(?:\.\d{1,3}){3})(?![\d.])", re.IGNORECASE
+)
 
 
-def _without_local_addresses(spans: List[_Span]) -> List[_Span]:
-    """`spans` without those that are exactly a local address.
+def _a_private_network(text: str, end: int, matched: str) -> bool:
+    """Whether the address `matched`, which ends at `end`, is a private network written with its size: "10.0.0.0/16",
+    "fd00:10:1::/48", "192.168.4.0 255.255.255.0". It has no host part, so it names no machine, and it holds at least
+    four addresses. "10.0.0.5/16" is a machine with the size of its network."""
+    size = _NETWORK_SIZE.match(text, end)
+    if size is None:
+        return False
+    try:
+        network = ipaddress.ip_network(f"{matched}/{size[1] or size[2]}")
+    except ValueError:
+        return False
+    return network.max_prefixlen - network.prefixlen >= 2 and any(
+        network.version == private.version and network.subnet_of(private)  # type: ignore[arg-type]
+        for private in _PRIVATE_NETWORKS
+    )
+
+
+def _without_local_addresses(text: str, spans: List[_Span], networks: bool) -> List[_Span]:
+    """`spans` without those that are exactly a local address or, with `networks`, a private network with its size.
 
     Last, after overlaps are resolved, so what stands next to such an address is found as it is
     next to any other. What touched it is then replaced from its first digit or letter on: the
@@ -4237,7 +4270,9 @@ def _without_local_addresses(spans: List[_Span]) -> List[_Span]:
     dropped_end = -1
     for start, end, entity_type, matched in spans:
         touches = bool(kept) and kept[-1][1] == start
-        if entity_type == "IP_ADDRESS" and not touches and _LOCAL_ADDRESS.fullmatch(matched):
+        if entity_type == "IP_ADDRESS" and not touches and (
+            _LOCAL_ADDRESS.fullmatch(matched) or _NO_MACHINE.fullmatch(matched) or (networks and _a_private_network(text, end, matched))
+        ):
             dropped_end = end
             continue
         if start == dropped_end:
@@ -4382,7 +4417,7 @@ def _resolve_overlaps(
                 end, matched_text = grown, text[start:grown]
         completed.append((start, end, entity_type, matched_text))
 
-    spans = _without_local_addresses(completed)
+    spans = _without_local_addresses(text, completed, not formats_of_1_8 and not settings.REDACT_LOOKALIKES)
     return spans if formats_of_1_8 else [_at_its_edges(span) for span in spans]
 
 
