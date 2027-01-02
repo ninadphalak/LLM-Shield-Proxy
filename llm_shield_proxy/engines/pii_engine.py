@@ -99,6 +99,16 @@ from llm_shield_proxy.engines.json_text import (
     runs_in_json,
     written_in_json,
 )
+from llm_shield_proxy.engines.known_phone_forms import (
+    ESCAPED_SPACE,
+    MORE_PHONE_WORD_PARTS,
+    MORE_PHONE_WORDS,
+    NATIONAL_PHONE,
+    NATIONAL_PHONE_GATE,
+    national_phone,
+    phones_near_a_word,
+    says_another_kind,
+)
 from llm_shield_proxy.engines.known_values import KnownValues, ValueIndex, with_known
 from llm_shield_proxy.engines.national_ids import (
     CODICE_FISCALE,
@@ -2265,6 +2275,8 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
             ("07",),
         ),
     ),
+    # The national forms of six European countries that their groups tell (DETECT_NATIONAL_PHONES).
+    ("PHONE", _Checked(NATIONAL_PHONE, ("",), national_phone, NATIONAL_PHONE_GATE)),
     (
         # OpenAI project, service-account and admin keys and Anthropic keys carry a prefix
         # and use "-" and "_" in the body. The body is bounded (real keys are well under 256
@@ -2929,7 +2941,7 @@ _PRIVATE_HOST_SUFFIXES = frozenset({"internal", "local", "localhost", "localdoma
 # A number with one of these near it is replaced whatever its shape.
 # Latin letters, for the end of a word: "tel" is no part of "h\u00f4tel".
 _LATIN = r"a-z\u00e0-\u00f6\u00f8-\u024f"
-_PHONE_WORDS = re.compile(
+_ANY_PHONE_WORDS = re.compile(
     r"(?i)(?<![" + _LATIN + r"])(?:"
     r"(?:tele|cell|mobile|work|home|hand|office)?phones?(?:no|nr|num|number)?|"
     r"(?:tel|mob|mobile|cell|fax|contact)(?:no|nr|num|number)|"
@@ -2951,6 +2963,22 @@ _PHONE_WORDS = re.compile(
     # Part of a name in camel case: "homePhone", "phoneNumber". An iPhone is none.
     r"|(?-i:(?<=[a-z][a-z])(?:Phone|Mobile|Fax|Tel)(?![a-z])|(?<![A-Za-z])(?:[pP]hone|[mM]obile|[fF]ax|[tT]el)(?=[A-Z][a-z]))"
 )
+
+
+class _PhoneWords:
+    """_ANY_PHONE_WORDS, and with DETECT_NATIONAL_PHONES on the further ones of known_phone_forms."""
+
+    def search(self, text: str) -> Optional[re.Match[str]]:
+        found = _ANY_PHONE_WORDS.search(text)
+        if found is not None or not settings.DETECT_NATIONAL_PHONES:
+            return found
+        if "\\" in text:  # "\\nTel." in JSON text: the n is no letter of the word
+            text = ESCAPED_SPACE.sub("  ", text)
+            found = _ANY_PHONE_WORDS.search(text)
+        return found or MORE_PHONE_WORDS.search(text)
+
+
+_PHONE_WORDS: Any = _PhoneWords()
 _IDENTITY_WORDS = re.compile(
     r"(?i)(?<![a-z])(?:ssn|ssns|social|security|sin|tin|itin|ein|taxpayer|tax id|tax number|"
     r"national id|id number|identity|tax|taxes|irs|w-2|w2|(?<![0-9.,])1099(?![0-9]))(?![a-z])"
@@ -2983,6 +3011,7 @@ _NUMBER_WORDS = re.compile(
 # In lower case, a part of every word of the four sets: finds in a long table, much faster than the
 # words themselves, where one of them can be. Short parts end a word, for speed.
 _WORD_PART = re.compile(
+    MORE_PHONE_WORD_PARTS + "|"
     r"phon|fon|foon|f\u00f3n|tel|t\u00e9l|mob|mbl|cel(?![a-z])|cell|celular|call|contact|vil|landline|msisdn|gsm|whatsapp|viber|imessage|wa\.me|"
     r"fax|sms|dial|ring(?![a-z])|we text|i text|we can text|i can text|reach me|text me|my number|my \#|ph(?![a-z])|puhelin|portable|handy|rufn|[mtpf](?<![\w.-][mtpf])\.?:|"
     r"\u0442\u0435\u043b|\u043c\u043e\u0431|\u96fb\u8a71|\u7535\u8bdd|\u624b\u673a|\u624b\u6a5f|\u643a\u5e2f|\uc804\ud654|\ud734\ub300\ud3f0|"
@@ -3229,6 +3258,12 @@ class _WordsAbout:
             return False
         return any(_near(self.text, start, end, words) for words in word_sets)
 
+    def says_a_phone(self, start: int, end: int) -> bool:
+        """As `say`, where the word near text[start:end] names a phone. Another word near it says no."""
+        if self.near(start, end, _PHONE_WORDS):
+            return True
+        return not self.near(start, end, _NUMBER_WORDS) and self.say(start, end, False)
+
     def say(self, start: int, end: int, nine: bool) -> bool:
         """Whether a word near text[start:end] or the heading over it says it is a phone, identity,
         account or card number (_says_a_number)."""
@@ -3378,6 +3413,8 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
     if about is None:
         about = _WordsAbout(text)
     if entity_type == "PHONE":
+        if NATIONAL_PHONE.fullmatch(matched) is not None and national_phone(matched) is not None:
+            return says_another_kind(text, start) and not about.near(start, end, _PHONE_WORDS)
         if _FOUR_FOUR.fullmatch(matched) is None and _ordinary_number(text, start, end, matched):
             # "1204500", "HTTP 200 1534 ms", "What is 1500000 / 12?", "Order 857436502"
             number = matched.strip("(")
@@ -3512,7 +3549,7 @@ def _labeled_national_phones(text: str) -> List[_Span]:
     """National phone numbers in groups with a word that says so (_WordsAbout.say). Rows of ordinary
     numbers have the shape too, so it needs both the trunk 0 and the word."""
     about = _WordsAbout(text)
-    return [
+    return [*phones_near_a_word(text, about.says_a_phone)] + [
         (*match.span(), "PHONE", match.group())
         for match in _NATIONAL_PHONE.finditer(text)
         if 9 <= len(_digits(match.group())) <= 12 and about.say(*match.span(), False)
