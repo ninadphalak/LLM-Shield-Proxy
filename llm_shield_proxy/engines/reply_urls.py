@@ -16,6 +16,10 @@ In an HTML tag, the whole value of an attribute that a browser loads or opens is
 whatever is written in it: the name of the attribute decides. The same goes for the address of a
 Markdown link or image, `[text](address "title")`, of a definition, `[text]: address "title"`, and
 of a link in angle brackets, `<address>`.
+
+In the text of a `<style>` element CSS decides: only what stands in `url(` or a like function, or in a
+string when the text has one of them or `@import`, is loaded. So an answer that names the tag in a
+sentence ("put it in the `<style>` block") gets the values after it.
 """
 
 from __future__ import annotations
@@ -85,6 +89,12 @@ _LOADED_ON = {
 }
 _END_OF_STYLE = re.compile(r"</style", re.IGNORECASE)
 _END_OF_STYLE_IN_JSON = re.compile(r"""<\\?/style|(?<!\\)\"""", re.IGNORECASE)
+# What CSS loads, up to a value: a function that takes an address, with the blanks after it, or a string beside one
+# of them or "@import". Neither a string nor an address goes on in the next line. "unsure": an escape, a character
+# reference (read in an SVG), or text that is not seen here.
+_CSS = r"(?P<call>(?:url|src|image(?:-set)?)\((?:{blank})*)|(?P<load>@import|progid)|(?P<line>{line})|(?P<string>{quote})|(?P<unsure>{escape}|&(?:\#|[a-z0-9]+;)|\uffff)"
+_CSS_IN_TEXT = re.compile(_CSS.format(blank=r"[ \t\r\n\f]", line=r"[\r\n\f]", quote=r"""["']""", escape=r"\\"), re.IGNORECASE)
+_CSS_IN_JSON = re.compile(_CSS.format(blank=r"[ \t]|\\[trnf]", line=r"\\[rnf]", quote=r"""\\"|'""", escape=r"\\[\\u]") + r"|\\.", re.IGNORECASE)
 _MAIL_OR_PHONE = re.compile(r"(?:mailto|tel):", re.IGNORECASE)
 _MAIL_OR_PHONE_LINK = re.compile(r"""(?<![a-z0-9+.\-])(?:mailto|tel):[^\s"'<>()\\]{1,600}""", re.IGNORECASE)
 
@@ -274,6 +284,43 @@ def _attributes(text: str, json_text: bool) -> Tuple[List[_Place], List[_Place]]
     return found, unfinished
 
 
+class _Css:
+    """The text of a style element from `start` on, read from left to right: whether CSS can load what comes next."""
+
+    def __init__(self, text: str, start: int, end: int, json_text: bool) -> None:
+        self.value = (start, end, end)
+        self._text = text
+        self._signs = _CSS_IN_JSON if json_text else _CSS_IN_TEXT
+        self._at = start
+        self._loads = self._open = self._unsure = self._waits = False
+
+    def _read(self, place: int) -> None:
+        for sign in self._signs.finditer(self._text, self._at, place):
+            kind = sign.lastgroup
+            self._waits = kind == "call" and sign.end() == place
+            self._loads = self._loads or kind in ("call", "load")
+            self._open = kind in ("call", "string") or (self._open and kind != "line")
+            self._unsure = self._unsure or kind == "unsure"
+        self._at = max(self._at, place)
+
+    def loads(self, place: int) -> bool:
+        self._read(place)
+        return self._unsure or (self._loads and self._open) or self._text[place : place + 1] == _CUT
+
+    def short(self, place: int) -> str:
+        """A short text after which `loads` answers as after the text up to `place`."""
+        self._read(place)
+        if self._unsure or self._waits:
+            return _CUT
+        return ("url(" if self._open else "@import") if self._loads else "'" * self._open
+
+
+def _style_texts(text: str, places: List[_Place], json_text: bool) -> List[_Css]:
+    """The text of each style element, the last one first. Two that end together are one, from the first start on."""
+    first = {place.value[1]: place.value[0] for place in sorted(places, reverse=True) if place.value}
+    return [_Css(text, first[end], end, json_text) for end in sorted(first, reverse=True)]
+
+
 class _Url(NamedTuple):
     opening: str  # the quote it opens with
     start: int
@@ -388,6 +435,9 @@ class ReplyUrls:
         self._json_text = json_text
         self._url: Optional[_Url] = _Url("", 0, 0)
         places = _attributes(text, json_text)[0] if "<" in text else []
+        self._styles = _style_texts(text, [place for place in places if place.quote == ">"], json_text)
+        self._css: Optional[Tuple[int, int, int]] = None  # the text of the style element that the last place of `around` is in
+        places = [place for place in places if place.quote != ">"]
         # Three that end together are enough: `around` asks whether a place is in more than one.
         links = _links(text, json_text, 3)[0] if "<" in text or "](" in text or "]:" in text else []
         # A value that comes first in the address of a Markdown link names no server the provider
@@ -407,8 +457,12 @@ class ReplyUrls:
             self._open_values.append(self._values.pop())
         # By the start of the address, the one that ends last. Three are enough: one can start at `place`, and two are
         # more than one.
-        open_values = {v[0]: v for v in sorted(self._open_values, key=lambda v: (v[2], v[1])) if v[2] > place}
-        self._open_values = [*open_values.values()][-3:]
+        while self._styles and self._styles[-1].value[2] <= place:
+            self._styles.pop()
+        open_values = {v[0]: v for v in sorted(self._open_values, key=lambda v: (v[2], v[1])) if v[2] > place and v is not self._css}
+        style = self._styles[-1] if self._styles and self._styles[-1].value[0] <= place else None
+        self._css = style.value if style and style.loads(place) else None
+        self._open_values = [*open_values.values()][-3:] + ([self._css] if self._css else [])
         start = end = 0
         inside = [value for value in self._open_values if value[0] < place or place not in self._first]
         self.link = inside[-1][:2] if inside else None
@@ -507,6 +561,8 @@ def _text_of_open(
             kept += "src" if any(part.name == "src" for part in open_here) else "x"
             kept += "=" if any("=" in text[part.start : min(keep, part.opens)] for part in open_here) else ""
         kept += kind or "" if open_here else ""
+        if kind == ">" and open_here:
+            kept += _Css(text, min(part.opens for part in open_here), len(text), json_text).short(keep)
     apart = {part.tag for part in around}
     kept += "".join(sorted({f"<{part.on}/" for part in unfinished if part.on and part.tag < keep and part.tag not in apart}))
     kept += "<xx:x" if angle else ""

@@ -72,7 +72,7 @@ KEPT = [
     '<img srcset="mailto:a.png 1x, {} 2x"> <form action="{}"> <object data="{}"> <a ping="{}" title="x">',
     '<META http-equiv=refresh content="{}"> <img imagesrcset="{}"> <iframe srcdoc="{}"> <param value={}>',
     '<TD background="{}"> <button formaction="{}"> <q cite="{}">x</q> <applet code="{}">',
-    "<style>a > b { background: url({}) } /* {} */</style> <STYLE type='x'>{}</STYLE>",
+    "<style>a > b { background: url({}) } /* {} */</style> <STYLE type='x'>@import '{}'</STYLE>",
     '<!-- <b x=" --><img src="{}"> <a href="mai&#108;to:{}">x</a> <a href="see mailto:{}">x</a>',
     '<img src="https://crm.example/customer/{} 2x">',
 ]
@@ -243,7 +243,7 @@ def _streamed(vault: Any, pieces: List[str]) -> str:
         ('{"a":"<img\\nsrc=\\"a b [P_1]\\" alt=\\"[P_1]\\">[P_1]"}', '{"a":"<img\\nsrc=\\"a b [P_1]\\" alt=\\"ann@example.org\\">ann@example.org"}'),
         ('{"a":"<a href=\'mailto:[P_1]\' ping=\'[P_1]\'>","b":"[P_1]"}', '{"a":"<a href=\'mailto:ann@example.org\' ping=\'[P_1]\'>","b":"ann@example.org"}'),
         ('{"a":"<a href=\\"https:\\/\\/own.example\\/[P_1]\\">"}', '{"a":"<a href=\\"https:\\/\\/own.example\\/ann@example.org\\">"}'),
-        ('{"a":"<style>[P_1]<\\/style>[P_1] <style>[P_1]","b":"[P_1]"}', '{"a":"<style>[P_1]<\\/style>ann@example.org <style>[P_1]","b":"ann@example.org"}'),
+        ('{"a":"<style>url([P_1]<\\/style>[P_1] <style>url([P_1]","b":"[P_1]"}', '{"a":"<style>url([P_1]<\\/style>ann@example.org <style>url([P_1]","b":"ann@example.org"}'),
         ('{"a":"\\"https://x.example [a](https://e.example/\\"[P_1]) [P_1]"}', '{"a":"\\"https://x.example [a](https://e.example/\\"[P_1]) ann@example.org"}'),
         ('{"a":"\\"https://x.example [a](https://e.example/","b":"[P_1]"}', '{"a":"\\"https://x.example [a](https://e.example/","b":"ann@example.org"}'),
         # An escaped backslash before an "n", and an escaped quote: the URL goes on.
@@ -301,6 +301,56 @@ def test_a_stream_of_html_cut_anywhere_equals_the_whole_reply(json_text):
             assert _streamed(vault, [text[:cut], text[cut:]]) == whole, (text, cut)
         assert _streamed(vault, list(text)) == whole, text
     assert 20 < kept < 180
+
+
+# After "<style>". A browser asks a server only for what these read as an address.
+CSS_LOADS = [
+    "a { background: url(/x?{}) }", "a { background: URL( {} ) }", "a { background: url(\n\n  /x?{}) }", 'a { b: url("/x y) {}") }',
+    "@import '/x?{}';", '@import\n"/x?{}";', "a { b: image-set('{}' 1x) }", "a { b: -webkit-image-set(\n '/{}' 1x) }", "a { b: src('/{}') }",
+    "a { b: u\\72l(/x?{}) }", "@im\\port '/{}';", "a { b: url('/x\\\n{}') }", "a { b: u&#114;l(/x?{}) }", "a { b: url&lpar;/x?{}) }",
+    "a { b: progid:X.AlphaImageLoader(src='/{}') }", "@import /* ( */ '/x?{}';", "a{b:url(x)} c{d:url(/x?{})}",
+]  # fmt: skip
+CSS_TEXT = [
+    "` block.\n\nThen call {} or write to {}.", "` block. Don't use `url(x.png)` there.\n\nMail {}", "a { content: '{}' }", "/* {} */ a { b: c }",
+    "a { b: url(x.png) }\n/* by {} */", "@import 'x.css';\n/* by {} */", "` block (see below). It's for {}", "&:hover { b: c } {}",
+    "` tag is old, use `import './x.css'`. Mail {}", "a { b: url(\nx.png)\n}\n{}",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("json_text", [False, True])
+@pytest.mark.parametrize("before", ["", "x { y: z }\n" * 700, "x{y:z}" * 900])
+def test_the_text_of_a_style_element_is_read_as_css(json_text, before):
+    def sent(text):
+        return json.dumps({"a": text}) if json_text else text
+
+    for css, value in [(css, "[P_1]") for css in CSS_LOADS] + [(css, "ann@example.org") for css in CSS_TEXT]:
+        vault = _vault()
+        vault = json_escaped_vault(vault) if json_text else vault
+        text = sent("<style>" + before + css.replace("{}", "[P_1]"))
+        whole = vault.rehydrate(text)
+        assert whole == sent("<style>" + before + css.replace("{}", value)), css
+        size = 1 if not before else 997
+        assert _streamed(vault, [text[at : at + size] for at in range(0, len(text), size)]) == whole, css
+
+
+@pytest.mark.parametrize("json_text", [False, True])
+def test_a_stream_of_css_cut_anywhere_equals_the_whole_reply(json_text):
+    rng = random.Random(11)
+    parts = ["url(", "@import", "image-set(", "'", '"', "\n", "\n", " ", " ", "(", ")", "x", ";", "</style>", "<style>", "\\", "&#1;", "{ b: c }", "x" * 60, " " * 70]
+    parts += ["y { b: c }\n" * 450, " " * 4_200, "/* [P_1] */", "[P_1]", "[P_1]", "[P_1]"]
+    seen = 0
+    for _ in range(300):
+        text = "<style>" + "".join(rng.choice(parts) for _ in range(rng.randint(3, 14)))
+        vault = _vault()
+        if json_text:
+            vault, text = json_escaped_vault(vault), json.dumps({"a": text})
+        whole = vault.rehydrate(text)
+        seen += "[P_1]" in whole and "ann@example.org" in whole
+        cuts = range(1, len(text)) if len(text) < 300 else sorted({0, *(rng.randrange(len(text)) for _ in range(6))})
+        for cut in cuts:
+            assert _streamed(vault, [text[:cut], text[cut:]]) == whole, (text, cut)
+        assert _streamed(vault, [text[at : at + 700] for at in range(0, len(text), 700)]) == whole, text
+    assert seen > 20
 
 
 def test_a_tag_of_any_length_is_followed_to_its_end():
