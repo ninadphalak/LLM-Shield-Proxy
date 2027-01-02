@@ -41,6 +41,19 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.confusables import CONFUSABLE_TO_ASCII
+from llm_shield_proxy.engines.french_nir import (
+    NIR,
+    NIR_AFTER_LABEL,
+    NIR_ANY,
+    NIR_GATE,
+    NIR_LABEL,
+    NIR_LABEL_PARTS,
+    NIR_NAME,
+    nir,
+    nir_after_label,
+    nir_ok,
+    nir_stand_in,
+)
 from llm_shield_proxy.engines.json_text import (
     DecodedCopy,
     before_an_escaped_quote,
@@ -2180,6 +2193,12 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     )),
     # IPv6, the same type as IPv4, so a setting or a policy that names IP_ADDRESS covers both.
     ("IP_ADDRESS", _Checked(_IPV6_CANDIDATE, (":",), _ipv6_address, _IPV6_GATE)),
+    # The French social security number, anywhere and after a label (DETECT_EU_IDS).
+    ("FR_NIR", _WholeNumber(NIR, ("",), nir, NIR_GATE, nir_stand_in)),
+    ("FR_NIR", _LabeledNumber(
+        NIR_AFTER_LABEL, nir_after_label, nir_stand_in,
+        parts=NIR_LABEL_PARTS, label=NIR_LABEL, name=NIR_NAME, number=NIR_ANY, valid=nir_ok, setting="DETECT_EU_IDS",
+    )),
     # The password of a URL. Its own type, not SECRET_KEY: REDACTION_ALLOW_VALUES may keep a
     # listed password, but never a key.
     ("PASSWORD", _PasswordFinder(_URL_WITH_USER, ("://", ":\\/\\/"), _url_passwords)),
