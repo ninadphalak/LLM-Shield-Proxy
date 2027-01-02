@@ -3817,6 +3817,48 @@ def _digits(value: str) -> str:
     return "".join(character for character in value if character.isdigit())
 
 
+# "5835 2026-01-01 08:44" (tar -tv, ls with an ISO date), "08:44:10 +0100 1228)" (git blame): a number and a
+# date, or an offset from UTC and a line number. Together they have the digits of a card or a phone.
+_ISO_DATE = re.compile(r"(?<![0-9-])(?:19|20)[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?![0-9-])")
+_ISO_DATE_CHARS = 10
+_DATE_BEFORE = re.compile(_ISO_DATE.pattern + r"(?:[ T][0-2][0-9]:[0-5][0-9](?::[0-6][0-9])?)? \Z")
+_OFFSET_AND_A_NUMBER = re.compile(r"[+-]?(?:0[0-9]|1[0-4])(?:00|15|30|45) [0-9]{1,6}")
+_A_TIME_BEFORE = re.compile(r"(?<![0-9:])[0-2][0-9]:[0-5][0-9](?::[0-6][0-9])? [+-]?\Z")
+
+
+def _beside_a_date(text: str, raw_spans: List[_Span]) -> List[_Span]:
+    """`raw_spans`, where a phone or card shape that takes in a date, or a part of it, gives way to what
+    stands beside the date."""
+    kept: List[_Span] = []
+    for span in raw_spans:
+        start, end, entity_type, matched = span
+        if entity_type not in ("PHONE", "CREDIT_CARD") or " " not in matched:
+            kept.append(span)
+            continue
+        if _OFFSET_AND_A_NUMBER.fullmatch(matched) and _A_TIME_BEFORE.search(text, max(0, start - 12), start):
+            continue
+        if (
+            _FOUR_FOUR.fullmatch(matched)
+            and _DATE_BEFORE.search(text, max(0, start - 21), start)
+            and not _near(text, start, end, _PHONE_WORDS)
+        ):
+            continue  # "2026-01-01 3150 9305": a row of a table
+        window = (max(0, start - _ISO_DATE_CHARS), min(len(text), end + _ISO_DATE_CHARS))
+        dates = [date.span() for date in _ISO_DATE.finditer(text, *window) if date.start() < end and date.end() > start]
+        if not dates:
+            kept.append(span)
+            continue
+        for first, last in zip([start, *(last for _, last in dates)], [*(first for first, _ in dates), end]):
+            part = text[first:last].strip(" ")
+            if len(_digits(part)) >= (_CARD_MIN_DIGITS if entity_type == "CREDIT_CARD" else 7):
+                first = text.index(part, first)
+                kept.append((first, first + len(part), entity_type, part))
+            elif part and last == end:
+                card = _card_inside(text, (text.index(part, first), end, entity_type, part))
+                kept += [card] if card is not None else []
+    return kept
+
+
 def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans` without lookalikes: ordinary numbers and the user and private host of a URL with
     a port. Version and build numbers that look like an IP address or a phone are not covered, since
@@ -3825,7 +3867,7 @@ def _without_lookalikes(text: str, raw_spans: List[_Span]) -> List[_Span]:
     if settings.REDACT_LOOKALIKES:
         return raw_spans
 
-    raw_spans = _phones_in_a_cell(text, raw_spans)
+    raw_spans = _beside_a_date(text, _phones_in_a_cell(text, raw_spans))
     about = _WordsAbout(text)
     lookalikes = [_lookalike(text, span, about) for span in raw_spans]
     if not any(lookalikes):
