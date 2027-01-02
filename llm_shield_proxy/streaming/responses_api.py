@@ -30,6 +30,7 @@ from llm_shield_proxy.streaming.streaming import (
     _SiblingPathTails,
     drain_window,
     json_escaped_vault,
+    vault_for_tool_input,
 )
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,7 @@ def _restore_part(part: Any, restore: Restore) -> None:
         match_text(part, part != before, restore)
 
 
-def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> None:
+def restore_output_item(item: Any, restore: Restore, restore_json: Restore, restore_input: Optional[Restore] = None) -> None:
     """One `output[]` item, in place. Item types not listed here pass through as sent."""
     if not isinstance(item, dict):
         return
@@ -95,7 +96,7 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
     elif kind == "function_call" and isinstance(item.get("arguments"), str):
         item["arguments"] = restore_json(item["arguments"])
     elif kind == "custom_tool_call" and isinstance(item.get("input"), str):
-        item["input"] = restore(item["input"])
+        item["input"] = (restore_input or restore)(item["input"])
     elif kind == "image_generation_call" and isinstance(item.get("revised_prompt"), str):
         item["revised_prompt"] = restore(item["revised_prompt"])
     elif kind == "reasoning":
@@ -109,10 +110,10 @@ def restore_output_item(item: Any, restore: Restore, restore_json: Restore) -> N
             item["action"]["command"] = [restore(arg) if isinstance(arg, str) else arg for arg in command]
 
 
-def restore_response_object(response: Dict[str, Any], restore: Restore, restore_json: Restore) -> None:
+def restore_response_object(response: Dict[str, Any], restore: Restore, restore_json: Restore, restore_input: Optional[Restore] = None) -> None:
     """A whole Responses API response object, in place."""
     for item in _list(response.get("output")):
-        restore_output_item(item, restore, restore_json)
+        restore_output_item(item, restore, restore_json, restore_input)
     if isinstance(response.get("output_text"), str):
         response["output_text"] = restore(response["output_text"])
 
@@ -147,6 +148,7 @@ class ResponsesStreamRestorer:
         self._vault = vault
         self.past_url = ""  # see `streaming.restore_past_windows`
         self._json_vault: Any = json_escaped_vault(vault)
+        self._input_vault: Any = vault_for_tool_input(vault)
         self._max_output_bytes = max_output_bytes
         self._canary = canary
         self._tails = tails
@@ -189,8 +191,9 @@ class ResponsesStreamRestorer:
             return existing[0]
         if len(self._windows) >= MAX_STREAM_WINDOWS:
             raise StreamCapacityExceeded(f"Responses stream opened more than {MAX_STREAM_WINDOWS} retention windows")
+        is_input = key[1] == "response.custom_tool_call_input"
         window = SSERehydrationBuffer(
-            self._json_vault if is_json else self._vault, max_output_bytes=self._max_output_bytes, canary=self._canary
+            self._json_vault if is_json else self._input_vault if is_input else self._vault, max_output_bytes=self._max_output_bytes, canary=self._canary
         )
         window.forget_sent(self.past_url)
         identity: Dict[str, Any] = {"type": f"{key[1]}.delta"}
@@ -262,6 +265,7 @@ class ResponsesStreamRestorer:
             event = swept
         self._budget = self._max_output_bytes
         restore, restore_json = self._restorer(self._vault), self._restorer(self._json_vault)
+        restore_input = self._restorer(self._input_vault)
         output_index = _index(event, "output_index")
 
         if channel is not None and suffix == "delta" and event.get("delta"):
@@ -287,15 +291,15 @@ class ResponsesStreamRestorer:
         try:
             if channel is not None and suffix == "done" and isinstance(event.get(channel[1]), str):
                 text = event[channel[1]]
-                event[channel[1]] = (restore_json if channel[2] else restore)(text)
+                event[channel[1]] = (restore_json if channel[2] else restore_input if channel[1] == "input" else restore)(text)
                 if event.get("logprobs"):
                     match_text(event, event[channel[1]] != text, restore)
             if isinstance(event.get("item"), dict):
-                restore_output_item(event["item"], restore, restore_json)
+                restore_output_item(event["item"], restore, restore_json, restore_input)
             if isinstance(event.get("part"), dict):
                 _restore_part(event["part"], restore)
             if kind in _RESPONSE_EVENTS and isinstance(event.get("response"), dict):
-                restore_response_object(event["response"], restore, restore_json)
+                restore_response_object(event["response"], restore, restore_json, restore_input)
         except (TypeError, KeyError, AttributeError) as exc:
             logger.warning("A Responses event was not fully restored (%s); sent as scanned", type(exc).__name__)
         return frames, event if self._changed else None
