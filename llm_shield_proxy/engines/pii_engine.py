@@ -1369,6 +1369,14 @@ _NOT_A_SECRET_VALUE = frozenset(
         "auto", "generated", "random",
     }
 ) | _PASSWORD_WORDS
+# The name of a secret, not the secret: GRANT = "refresh_token", auth_method = "client_secret_post",
+# {"input_token": "nextToken"}, and the name of an environment variable: ENV_API_KEY = "ACME_API_KEY".
+_NAME_OF_A_SECRET = re.compile(
+    r"(?i:(?:(?:access|refresh|id|auth|client|api|csrf|xsrf|session|bearer|private|public|secret|user|db|database"
+    r"|ssl|tls|app|service|webhook|device|key|new|old|current|next|page|input|output)[_-]?){1,4}"
+    r"(?:token|key|secret|password|passphrase)(?:_(?:post|basic|jwt|hash))?)"
+    r"|[A-Z][A-Z0-9]{0,30}(?:_[A-Z0-9]{1,30}){0,6}_(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD)"
+)
 # A reference to a secret held elsewhere, not the secret: a secret manager, a vault, SOPS.
 _SECRET_REFERENCES = ("arn:", "vault:", "op://", "sm://", "ref+", "secret://", "enc[", "azurekeyvault")
 # LiteLLM's reference to an environment variable, matched whole: "api_key: os.environ/OPENAI_API_KEY".
@@ -1506,7 +1514,7 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
     lowered = value.lower()
     if lowered in _NOT_A_SECRET_VALUE or lowered.startswith(_SECRET_REFERENCES) or "://" in value:
         return False
-    if _ENVIRON_REFERENCE.fullmatch(value):
+    if _ENVIRON_REFERENCE.fullmatch(value) or _NAME_OF_A_SECRET.fullmatch(value.rstrip(",;")):
         return False
     if value[0] in "$[{<" or _TEMPLATE.search(value) or _MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value):
         return False  # "$DB_PASS", "${PW}", "{{ .Values.pw }}", "<your-token>", "%s", "****", a stand-in

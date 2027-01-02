@@ -220,7 +220,7 @@ reports may add narrower constraints; none should imply a broader assurance than
   After a label, a value is left alone when it is a variable or a call in code
   (`password = user_password`, `connect(password=pw)`, `settings.DB_PASSWORD`, `os.getenv(`), a
   template or placeholder (`${DB_PASS}`, `{{ pw }}`, `<your-password>`, `your_token_here`,
-  `changeme`, `****`), a file path, a reference to a secret store (`arn:`, `vault:`, `op://`,
+  `changeme`, `****`), the name of a secret (`refresh_token`, `db_password`, `ACME_API_KEY`), a file path, a reference to a secret store (`arn:`, `vault:`, `op://`,
   `ENC[`, and LiteLLM's `os.environ/OPENAI_API_KEY`), a YAML tag, a TypeScript type (`password: string`), a word or name after a colon when
   more text follows on the line (`Password: see below`), or a value with no letters or digits
   only; a value of letters only that starts with `my`, `your` or `enter` reads as a placeholder too.
