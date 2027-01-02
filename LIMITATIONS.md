@@ -443,6 +443,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   written without spaces, and a model that writes it in groups of four changes it, so it is not
   restored. An amount or a date after an IBAN with only a space between (`... 500 EUR`) is read as part
   of it: the provider does not see that number, and the reply gets it back with the IBAN.
+- A setting whose name does not say password, key or token and whose value is made of words
+  (`CMAKE_BUILD_TYPE=RelWithDebInfo`, `AWS_PROFILE=acme-gbl-admin`) is sent, so a passphrase of words with such a name is
+  sent too. The digits in a UUID are sent, also next to a word such as `key`; after a label (`api_key: <uuid>`) the whole
+  UUID is replaced. `REDACT_LOOKALIKES=true` replaces them as before.
 - A synthetic stand-in for a token with a known prefix (`ghp_`, `sk-`, `xoxb-`) shows the provider the
   kind of the token and whether it is made of digits, small letters or capitals. It keeps the public
   prefix and not the length: it is 20 characters long (`sk-ant-api03-...` gets `sk-ant-...`). A JWT, a private
