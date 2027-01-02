@@ -68,7 +68,7 @@ The proxy switches off the usage reporting of the ONNX Runtime that the local na
 
 Version 1.12.0 and earlier do not set the variable. There, set `ORT_DISABLE_TELEMETRY=1` yourself.
 
-On the [detection scorecard](../detection-scorecard.md), this model finds every labeled name and raises the share of all values caught from 88.8% to 97.9%. About one name finding in five is wrong, mostly capitalised team and system names such as `Payroll`, and each text takes far longer than with the default patterns (the scorecard gives the time it measured). Measure it on your own traffic before you rely on it.
+On the [detection scorecard](../detection-scorecard.md), this model finds every labeled name and raises the share of all values caught from 88.8% to 97.9%. About one name finding in five is wrong, mostly capitalised team and system names such as `Payroll`, and each text takes far longer than with the default patterns (the scorecard gives the time it measured). Measure it on your own traffic before you rely on it. For German, French, Spanish, Italian, Dutch and Polish, see [Names in European languages](names-in-european-languages.md).
 
 ## Long texts
 

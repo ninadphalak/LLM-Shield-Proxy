@@ -122,7 +122,7 @@ not fail readiness. The metrics `llm_shield_ner_plugin_calls_total{result}` (`ok
 | `NER_PLUGIN_URL` | none | The service's URL. Setting it turns name redaction on. |
 | `NER_PLUGIN_ON_ERROR` | `refuse` | `refuse` or `warn`, as above. |
 | `NER_PLUGIN_TIMEOUT_SECONDS` | `2.0` | How long to wait for one answer. |
-| `NER_PLUGIN_LANGUAGE` | `en` | The `language` sent with each text. |
+| `NER_PLUGIN_LANGUAGE` | `en` | The `language` sent with each text. What the local name model finds in seven languages is in [Names in European languages](names-in-european-languages.md). |
 | `NER_PLUGIN_API_KEY` | none | Sent as `Authorization: Bearer <key>`. |
 | `NER_PLUGIN_ALLOW_PUBLIC_HOST` | `false` | Allow a host outside private ranges. |
 | `NER_PLUGIN_CACHE_ENTRIES` | `10000` | Answers kept in memory; `0` turns it off. |
