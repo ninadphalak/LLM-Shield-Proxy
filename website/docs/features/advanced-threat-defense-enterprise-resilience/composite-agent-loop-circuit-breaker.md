@@ -36,7 +36,7 @@ For each virtual key and `X-Session-ID`, the proxy keeps one record: a keyed dig
 
 The request scan runs first, and the breaker gets only the digest from it, made from the body as the client sent it, before any value is replaced. So the comparison is the same in every masking mode, including `SCRUB` (every value becomes the same token) and `STATELESS_CRYPTO` (every token is different). An agent that calls one tool for a different customer on each turn is not refused. A step the breaker refuses has been scanned first, so a looping agent costs one scan per refused step.
 
-The breaker never keeps request text. The digests are HMAC-SHA256 under a secret: derived from `SHIELD_ENCRYPTION_KEY` when it is set, otherwise a random key that the replicas sharing one Redis create there once. The session id is stored only as a digest. Two virtual keys that send the same session id have separate state.
+The breaker never keeps request text. The digests are HMAC-SHA256 under a secret: derived from `SHIELD_ENCRYPTION_KEY` when it is set, else from the first key of `STORED_VALUES_ENCRYPTION_KEYS` (while that key is being changed, replicas with different first keys count a loop separately), otherwise a random key that the replicas sharing one Redis create there once. The session id is stored only as a digest. Two virtual keys that send the same session id have separate state.
 
 ```mermaid
 flowchart TD

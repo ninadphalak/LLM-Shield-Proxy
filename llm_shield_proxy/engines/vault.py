@@ -3,10 +3,9 @@
 Provides bidirectional deterministic mapping between sensitive original PII values
 and session-bound tokens (or realistic synthetic values), with namespace isolation
 across tenants. Note: `Vault.original_to_token`/`token_to_original` are held in
-plaintext for the vault's lifetime -- in process memory for `VaultStore`, and as
-plaintext hash fields in Redis for `RedisVaultStore` (protected only by Redis ACLs/TLS
-and TTL expiry, not application-layer encryption). See the `Vault` class docstring
-below for detail.
+plaintext in process memory for the vault's lifetime. In Redis (`RedisVaultStore`) the
+values are plaintext too, unless STORED_VALUES_ENCRYPTION_KEYS is set (see
+`engines/stored_values.py`).
 """
 
 from __future__ import annotations
@@ -39,6 +38,7 @@ from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.engines.known_values import KnownValues
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
 from llm_shield_proxy.engines.scan_cache import state_digest
+from llm_shield_proxy.engines.stored_values import SessionFields, keys_in_force
 from llm_shield_proxy.security.egress_guard import is_public_ip
 
 if TYPE_CHECKING:
@@ -1756,6 +1756,9 @@ class VaultStore:
 # 1.7.3 kept one JSON document under `<virtual key id>:<session id>`. It is still read
 # (and its TTL renewed), never written, so 1.7.3 and 1.8.0 replicas can share a Redis
 # during a rolling upgrade.
+# With STORED_VALUES_ENCRYPTION_KEYS the fields that hold a value are encrypted (see
+# stored_values.py). Everything here works on their clear form; `SessionFields` translates.
+# A 1.7.3 document is not encrypted: it goes with its session.
 REDIS_VAULT_KEY_PREFIX = "vault:v2:"
 
 
@@ -1918,18 +1921,40 @@ class RedisVault(Vault):
     the synchronous client.
     """
 
-    def __init__(self, client: Any, redis_key: str, ttl: int, session_id: str, virtual_key_id: str) -> None:
+    def __init__(
+        self,
+        client: Any,
+        redis_key: str,
+        ttl: int,
+        session_id: str,
+        virtual_key_id: str,
+        fields: Optional[SessionFields] = None,
+    ) -> None:
         super().__init__(session_id=session_id, virtual_key_id=virtual_key_id)
         self._client = client
         self._redis_key = redis_key
         self._ttl = ttl
+        self._fields = SessionFields(redis_key) if fields is None else fields
+
+    def _stored(self, fields: Dict[str, str]) -> Dict[str, str]:
+        """`fields`, by their clear names, as they are written to Redis."""
+        return dict(self._fields.stored(name, content) for name, content in fields.items())
+
+    def _put(self, pipe: Any, fields: Dict[str, str]) -> None:
+        """Writes `fields`, whose names hold a value, and removes the same fields in their other forms, in clear
+        text or under another key. So the last one written is the only one, whichever replica reads it."""
+        stored = self._stored(fields)
+        pipe.hset(self._redis_key, mapping=stored)
+        others = [name for field in fields for name in self._fields.names(field) if name not in stored]
+        if others:
+            pipe.hdel(self._redis_key, *others)
 
     def own_urls_changed(self, new: list[str], dropped: list[str]) -> None:
         try:
             with self._client.pipeline(transaction=False) as pipe:
-                pipe.hset(self._redis_key, mapping={"u:" + url: time.time_ns() for url in new})
+                self._put(pipe, {"u:" + url: str(time.time_ns()) for url in new})
                 if dropped:
-                    pipe.hdel(self._redis_key, *("u:" + url for url in dropped))
+                    pipe.hdel(self._redis_key, *(name for url in dropped for name in self._fields.names("u:" + url)))
                 pipe.expire(self._redis_key, self._ttl)
                 pipe.execute()
         except Exception as exc:  # noqa: BLE001
@@ -1939,7 +1964,7 @@ class RedisVault(Vault):
     def _store_json_written(self, new: list[str]) -> None:
         try:
             with self._client.pipeline(transaction=False) as pipe:
-                pipe.hset(self._redis_key, mapping={"j:" + value: "1" for value in new})
+                self._put(pipe, {"j:" + value: "1" for value in new})
                 pipe.expire(self._redis_key, self._ttl)
                 pipe.execute()
         except Exception as exc:  # noqa: BLE001
@@ -1955,12 +1980,13 @@ class RedisVault(Vault):
         """
         field = "t:" + token
         with self._client.pipeline(transaction=False) as pipe:
-            pipe.hsetnx(self._redis_key, field, claim)
+            pipe.hsetnx(self._redis_key, *self._fields.stored(field, claim))
             pipe.expire(self._redis_key, self._ttl)
             won, _ = pipe.execute()
         if won:
             return "new"
-        if self._client.hget(self._redis_key, field) == claim:
+        held = self._client.hget(self._redis_key, field)
+        if held is not None and self._fields.open(held, field) == claim:
             return "existing"
         self._reserved_tokens.add(token)
         return None
@@ -1972,8 +1998,7 @@ class RedisVault(Vault):
         new = {field: record for field, record in records.items() if self.stored_known.get(field[2:]) != record}
         if new:
             with self._client.pipeline(transaction=False) as pipe:
-                for field, record in new.items():
-                    pipe.hset(self._redis_key, field, record)
+                self._put(pipe, new)
                 pipe.expire(self._redis_key, self._ttl)
                 pipe.execute()
             self.stored_known.update({field[2:]: record for field, record in new.items()})
@@ -2023,6 +2048,10 @@ class RedisVault(Vault):
                 outcome = self._claim(candidate, claim)
                 if outcome:
                     return candidate, outcome
+
+
+# With encryption on, a hash with more fields than this is read in a worker thread.
+_FIELDS_READ_INLINE = 500
 
 
 def _log_unreadable(drop: bool, skip: bool) -> None:
@@ -2080,21 +2109,23 @@ class RedisVaultStore:
 
     def _build(
         self, session_id: str, virtual_key_id: str, key: str, fields: Any, legacy_raw: Any
-    ) -> Tuple[RedisVault, Dict[str, int], Optional[int], Dict[str, int]]:
-        """(vault, tag counters to seed, entry count to seed or None, counters to repair)."""
+    ) -> Tuple[RedisVault, Dict[str, int], Optional[int], Dict[str, int], Dict[str, str]]:
+        """(vault, tag counters to seed, entry count to seed or None, counters to repair, fields to encrypt again)."""
+        translate = SessionFields(key)
+        fields, unreadable, outdated = translate.read(fields if isinstance(fields, dict) else {})
         state, reserved, seed_counters = _parse_redis_vault(fields, legacy_raw)
-        vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id)
+        vault = RedisVault(self.sync_client, key, self.ttl, session_id, virtual_key_id, translate)
         vault.load_state(state)
-        vault._reserved_tokens = reserved
+        vault._reserved_tokens = reserved | unreadable
         sent = {n[2:]: str(at) for n, at in (fields or {}).items() if isinstance(n, str) and n.startswith("u:")}
         vault.own_urls.add(sorted(sent, key=lambda url: (len(sent[url]), sent[url])))
         vault.max_entries = _session_entry_cap()
         # The first 1.8.0 load of a session starts the count at the entries already held,
         # in the hash and in a 1.7.3 document. HSETNX: a count that exists is never reset.
-        held = len(state["token_to_original"]) + len(set(state["one_way_original_to_token"].values()))
+        held = len(state["token_to_original"]) + len(set(state["one_way_original_to_token"].values())) + len(unreadable)
         has_count = isinstance(fields, dict) and "n" in fields
         repairs = _counter_repairs(fields, held, state["type_counters"])
-        return vault, seed_counters, (held if held and not has_count else None), repairs
+        return vault, seed_counters, (held if held and not has_count else None), repairs, outdated
 
     def _read(self, key: str, legacy_key: str) -> Tuple[Any, Any]:
         """(hash fields, 1.7.3 document) for one session, renewing both TTLs."""
@@ -2172,6 +2203,40 @@ class RedisVaultStore:
             except redis_errors("WatchError"):
                 pass
 
+    def _encrypt_again(self, key: str, outdated: Dict[str, str], fields: SessionFields) -> None:
+        """Writes fields that are in clear text, or under an older key, again under the key that encrypts.
+
+        In a WATCH/MULTI transaction and only while they are as they were read, so a session that is
+        deleted meanwhile does not come back. The request goes on when it fails: the fields can still
+        be read, and the next load of the session tries again. A field that is there under the key that
+        encrypts already is newer, so only the outdated one is removed.
+        """
+        write, delete = fields.renewed(outdated)
+        names, new_names = list(outdated), [name for name in write if name not in outdated]
+        try:
+            with self.sync_client.pipeline(transaction=True) as pipe:
+                for _ in range(3):
+                    try:
+                        pipe.watch(key)
+                        held = pipe.hmget(key, names + new_names)
+                        if held[: len(names)] != [outdated[name] for name in names]:
+                            return
+                        there = {name for name, content in zip(new_names, held[len(names) :]) if content is not None}
+                        missing = {name: content for name, content in write.items() if name not in there}
+                        pipe.multi()
+                        if missing:
+                            pipe.hset(key, mapping=missing)
+                        if delete:
+                            pipe.hdel(key, *delete)
+                        pipe.expire(key, self.ttl)
+                        pipe.execute()
+                        return
+                    except redis_errors("WatchError"):
+                        continue  # another request of the session wrote a value
+        except Exception as exc:  # noqa: BLE001
+            # Type name only: a redis-py pipeline error quotes the failed command.
+            logger.warning("Stored values could not be encrypted again (%s)", type(exc).__name__)
+
     def _repair(self, key: str, repairs: Dict[str, int]) -> None:
         """Sets counters HINCRBY cannot count from, unless another request changed the hash first."""
         with self.sync_client.pipeline(transaction=True) as pipe:
@@ -2216,7 +2281,7 @@ class RedisVaultStore:
 
         key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
         fields, legacy_raw = self._read(key, legacy_key)
-        vault, seed_counters, seed_count, repairs = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        vault, seed_counters, seed_count, repairs, outdated = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
         if seed_counters or seed_count is not None:
             with self.sync_client.pipeline(transaction=False) as pipe:
                 for entity_type, count in seed_counters.items():
@@ -2227,6 +2292,8 @@ class RedisVaultStore:
                 pipe.execute()
         if repairs:
             self._repair(key, repairs)
+        if outdated:
+            self._encrypt_again(key, outdated, vault._fields)
         return vault
 
     async def get_vault_async(self, session_id: Optional[str] = None, virtual_key_id: str = "default") -> Vault:
@@ -2238,7 +2305,11 @@ class RedisVaultStore:
 
         key, legacy_key = _redis_vault_keys(session_id, virtual_key_id)
         fields, legacy_raw = await self._read_async(key, legacy_key)
-        vault, seed_counters, seed_count, repairs = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        if fields and len(fields) > _FIELDS_READ_INLINE and keys_in_force().by_id:
+            built = await asyncio.to_thread(self._build, session_id, virtual_key_id, key, fields, legacy_raw)
+        else:
+            built = self._build(session_id, virtual_key_id, key, fields, legacy_raw)
+        vault, seed_counters, seed_count, repairs, outdated = built
         if seed_counters or seed_count is not None:
             # Tag numbers continue after the ones 1.7.3 handed out in this session, and the
             # entry count starts at the entries already held.
@@ -2251,6 +2322,8 @@ class RedisVaultStore:
                 await pipe.execute()
         if repairs:
             await self._repair_async(key, repairs)
+        if outdated:
+            await asyncio.to_thread(self._encrypt_again, key, outdated, vault._fields)
         return vault
 
     async def get_existing_vault_async(

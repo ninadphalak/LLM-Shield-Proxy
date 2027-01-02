@@ -791,8 +791,10 @@ def _session_store_state(settings: Any) -> str:
     The line does not name REDIS_URL: the warning above it does, and a URL problem is named
     on one line only.
     """
+    from llm_shield_proxy.engines import stored_values
+
     if settings.REDIS_URL:
-        return "Redis, shared by the processes that use it (connection not checked at start)"
+        return f"Redis, shared by the processes that use it (connection not checked at start), {stored_values.describe()}"
     replicas = int(settings.EXPECTED_REPLICAS or 1)
     if replicas > 1:
         return f"this process only, though EXPECTED_REPLICAS is {replicas}"

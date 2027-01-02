@@ -1092,6 +1092,14 @@ class Settings(BaseSettings):
     SHIELD_ENCRYPTION_KEY: Optional[str] = Field(
         default=None, description="256-bit AES-GCM encryption key for stateless cryptographic masking (base64 or hex)"
     )
+    STORED_VALUES_ENCRYPTION_KEYS: Optional[str] = Field(
+        default=None,
+        description=(
+            "256-bit keys (hex or base64, comma-separated) for the real values that the proxy stores in Redis. "
+            "The first one encrypts, all of them decrypt. Unset: the values are stored in clear text. The word "
+            "'none' in the first place stores new values in clear text and still reads encrypted ones."
+        ),
+    )
     ENABLE_SYNTHETIC_SWAPPING: bool = Field(
         default=True, description="Enable Faker-based realistic synthetic entity swapping instead of token placeholders"
     )
@@ -1583,6 +1591,8 @@ class Settings(BaseSettings):
         env_file=(_ENV_FILE_PATH, ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
+        # Started with uvicorn directly, pydantic's own error is printed. It must not show a key.
+        hide_input_in_errors=True,
     )
 
     @field_validator("SHIELD_PROFILE")
@@ -1609,6 +1619,14 @@ class Settings(BaseSettings):
         from llm_shield_proxy.core.extra_providers import parse
 
         parse(value, frozenset(name.upper() for name in cls.model_fields) | ENVIRONMENT_ONLY_SETTINGS)
+        return value
+
+    @field_validator("STORED_VALUES_ENCRYPTION_KEYS")
+    @classmethod
+    def stored_values_keys_are_usable(cls, value: Optional[str]) -> Optional[str]:
+        from llm_shield_proxy.security.stored_values_keys import parse
+
+        parse(value)
         return value
 
     @field_validator("SHIELD_DEFAULT_MASKING_MODE")

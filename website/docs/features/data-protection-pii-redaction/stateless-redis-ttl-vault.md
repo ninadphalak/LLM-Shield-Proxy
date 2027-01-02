@@ -30,8 +30,8 @@ In the OpenAI Responses API a client can send only its new question and name the
 The proxy restores such a value without `X-Session-ID`. It keeps the values of each Responses request under the id of
 the reply, and the next request that names this id gets them back, over any number of turns.
 
-- **What is kept:** the real values with their stand-ins, in clear text, like a session. `SHIELD_ENCRYPTION_KEY` does
-  not encrypt them.
+- **What is kept:** the real values with their stand-ins, like a session. In Redis they are in clear text unless you
+  [encrypt the stored values](#encrypt-the-stored-values).
 - **How long:** `NEXT_TURN_VALUES_SECONDS` after the last use, 8 hours by default. `SESSION_TTL_SECONDS` is for sessions
   only and does not change this. In memory each process keeps at most `MAX_SESSION_VAULTS` replies and 32 MiB in all.
   Callers share both limits fairly: past one, the caller that holds the most loses its least recently used reply. All
@@ -78,6 +78,62 @@ This covers `previous_response_id` in the masking modes `SYNTHETIC` and `STRUCTU
 stored values. Not covered are the `conversation` field, an `item_reference` in the input, a stored reply read again with
 `GET /v1/responses/{id}` (also the result of a request with `"background": true`), and the Assistants API.
 
+## Encrypt the stored values
+By default the real values stand in Redis in clear text. From 1.18.0 the proxy can encrypt them with a key of your own, so
+that a Redis snapshot, a backup or a person who can only read Redis does not show them. Generate a key and give it to every
+replica, from the same place as your other keys:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+```dotenv
+STORED_VALUES_ENCRYPTION_KEYS=<the key>
+```
+
+The start-up summary then ends its `Session store:` line with `values encrypted`. A key that cannot be used stops the start.
+`SHIELD_ENCRYPTION_KEY` has other uses and does not encrypt stored values. With `ENABLE_VAULT_SECRETS` the list can also be
+an entry of the same name in the HashiCorp Vault secret. If that entry is missing after a refresh, the proxy keeps the last keys and logs an error.
+
+**What is encrypted.** The values of a session, those kept for a [follow-up turn](#follow-up-turns-without-a-session-id), the
+passwords and other values that a session looks for again, and the URLs that a caller sent. The method is AES-256-GCM. Each
+session and each reply has a key derived from yours, so an entry that is copied to another session cannot be read there.
+
+**What is not.** The stand-ins, which the provider sees too, how many values there are, how long each one is, the types
+of numbered tags, the session id and the fingerprint of the client key. So do not put a name or an email address in a session id.
+The proxy itself has the values and the key in its memory. Without `REDIS_URL` the values are only there, and the
+setting does nothing.
+
+**Values stored before.** They stay readable. Each session and each reply is encrypted when it is next used, and one that is
+not used expires as before. A session that version 1.7.3 or earlier started stays as it is until it expires. Old snapshots
+and backups keep what they hold.
+
+**With several replicas,** a replica that does not know the key yet cannot restore what another one encrypted, and shows
+the stand-in. To avoid that, take two steps:
+
+1. Set `STORED_VALUES_ENCRYPTION_KEYS=none,<the key>` on every replica. New values are still stored in clear text, and
+   encrypted ones can be read.
+2. When all of them run with it, set `STORED_VALUES_ENCRYPTION_KEYS=<the key>` on every replica.
+
+**To change the key,** keep the old one in the list until nothing needs it. The first key encrypts, and all of them decrypt:
+
+1. Set `<old>,<new>` on every replica.
+2. Set `<new>,<old>` on every replica. What is used from now on is encrypted with the new key.
+3. After the longer of `SESSION_TTL_SECONDS` and `NEXT_TURN_VALUES_SECONDS` (8 hours by default), set `<new>`.
+
+One replica can go straight to step 2. If a key leaked, remember that what it encrypted can be read by whoever has both the key and a copy of
+the data, also after the change.
+
+**When a value cannot be decrypted,** because its key was removed too early or a replica has another list, the reply shows the
+stand-in and the proxy logs a warning, at most once a minute. A follow-up turn is refused with `earlier_turn_expired`, as when its values
+are gone. With the key back in the list the values can be read again, until they expire. [Deleting](#delete-stored-values-early) works without the key.
+
+**To go back** to clear text, set `none,<the key>`, and remove the setting after the same time as in step 3.
+
+**Limits.** Encryption protects what Redis holds from being read. It does not replace access control: someone who can write to Redis can still
+delete values, or add one in clear text. Reading a session takes about 3 microseconds more for each value on the machine it was measured on. An earlier version
+of the proxy on the same Redis does not know this form. It restores none of these values and gives none of their stand-ins to another value.
+
 ## Delete stored values early
 From 1.18.0 you do not have to wait for the TTL. Run the
 [`delete-values` command](/docs/cli#delete-values), or send the request from your own code:
@@ -117,6 +173,7 @@ it is `false` and `0`.
 | Environment Variable | Description | Linked Guide |
 | :--- | :--- | :--- |
 | `REDIS_URL` | The connection string for the Redis cluster. | [View in deployment.md](/docs/deployment) |
+| `STORED_VALUES_ENCRYPTION_KEYS` | Your keys for [encrypting the stored values](#encrypt-the-stored-values) (default: none, clear text). | [View in deployment.md](/docs/deployment) |
 | `SESSION_TTL_SECONDS` | Duration before the vault automatically evicts session data (default 3600). | [View in deployment.md](/docs/deployment) |
 | `KEEP_VALUES_FOR_NEXT_TURN` | Keeps the values of a Responses request without a session id for the next turn (default `true`). | [View in deployment.md](/docs/deployment) |
 | `NEXT_TURN_VALUES_SECONDS` | How long after their last use those values are kept (default 28800, 8 hours). | [View in deployment.md](/docs/deployment) |
@@ -140,10 +197,10 @@ A: The TTL is refreshed when the vault is read and when a new value is written. 
 A: Nothing. The session keeps its placeholders until the TTL, as after a reply that was read to its end, so a later turn that relies on state kept by the provider (such as `previous_response_id`) is still restored. A request without `X-Session-ID` has a mapping of its own, which is dropped with the request, except for [follow-up turns](#follow-up-turns-without-a-session-id) in the Responses API.
 
 **Q: Are the original PII strings stored in Redis?**
-A: Yes, the mapping values contain the original plaintext. You must secure your Redis cluster using network isolation (VPC), strong authentication, TLS in-transit, and storage encryption.
+A: Yes, in clear text unless you [encrypt the stored values](#encrypt-the-stored-values). Either way you must secure your Redis cluster using network isolation (VPC), strong authentication, TLS in-transit, and storage encryption.
 
 ## Practical Effect
 This feature enables multi-node scalability for stateful redaction modes, backed by an auto-expiring datastore. Security relies heavily on your infrastructure's Redis configuration.
 
 ## Related Tests
-Tests: [`tests/test_stored_values_can_be_deleted.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stored_values_can_be_deleted.py), [`tests/test_vault.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_vault.py), [`tests/test_redis_vault_writes_and_concurrency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_vault_writes_and_concurrency.py), [`tests/test_redis_integration.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_integration.py).
+Tests: [`tests/test_stored_values_are_encrypted.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stored_values_are_encrypted.py), [`tests/test_stored_values_can_be_deleted.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_stored_values_can_be_deleted.py), [`tests/test_vault.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_vault.py), [`tests/test_redis_vault_writes_and_concurrency.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_vault_writes_and_concurrency.py), [`tests/test_redis_integration.py`](https://github.com/ninadphalak/LLM-Shield-Proxy/blob/main/tests/test_redis_integration.py).
