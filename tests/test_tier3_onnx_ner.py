@@ -279,3 +279,22 @@ def test_a_hindi_name_at_a_cut_for_the_tokenizer_is_found_whole(onnx_engine):
         whole = tokenizer.encode(text)
         assert (ids, offsets) == (whole.ids[1:-1], whole.offsets[1:-1]), shift
     assert any(name in value for _entity, value in _entities(onnx_engine, text))
+
+
+def test_full_names_are_found_in_european_languages(onnx_engine):
+    """The published figures (benchmarks/european-names) are 59 or 60 of 60 in each language. The floor
+    leaves room for another processor and another runtime version."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "benchmarks" / "european-names" / "corpus.py"
+    spec = importlib.util.spec_from_file_location("european_names_corpus", path)
+    corpus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(corpus)
+
+    found = dict.fromkeys(corpus.LANGUAGES, 0)
+    for text in corpus.texts():
+        if text.kind == "full":
+            covered = {at for start, end, _, _ in onnx_engine.detect_spans(text.text) for at in range(start, end)}
+            start, end = text.names[0]
+            found[text.language] += all(at in covered for at in range(start, end) if text.text[at].isalnum())
+    assert all(count >= 54 for count in found.values()), found

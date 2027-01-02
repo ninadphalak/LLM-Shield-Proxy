@@ -17,7 +17,9 @@ Detection is not complete. A value the detectors miss reaches the provider as wr
 synthetic text.
 
 - **Names of people**, unless you set up a
-  [name model or a name service](features/data-protection-pii-redaction/bring-your-own-name-model.md).
+  [name model or a name service](features/data-protection-pii-redaction/bring-your-own-name-model.md). The tested
+  model misses most names in lower case or in capitals:
+  [what it finds in seven languages](features/data-protection-pii-redaction/names-in-european-languages.md).
 - **Text in images.** PDF and Word documents are read only with `DOCUMENT_SCAN` on. It is off by
   default, and it does not read text in their pictures.
 - **Some bare numbers.** An SSN without dashes (`536228147`) or a phone number of seven, eight or nine

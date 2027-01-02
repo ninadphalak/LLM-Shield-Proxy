@@ -8,6 +8,9 @@ sends names as written. It adds to the file for the way of running.
 - It costs memory, and time for each request.
 - **No model finds every name.** It misses some, and it takes some other words for names, such as names of teams or
   systems. A name that is missed is sent.
+- The local name model misses most names in lower case or in capitals. The page
+  [Names in European languages](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/names-in-european-languages)
+  has figures for seven languages.
 - Names in a streamed reply are not looked for with a name service. Names that the proxy replaced in the request are
   put back in every reply.
 
