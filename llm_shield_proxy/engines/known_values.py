@@ -19,9 +19,14 @@ Span = Tuple[int, int, str, str]
 
 # The types a label, a heading, a field name or a word nearby can give. The others are found
 # by their own shape wherever they stand. A person's name is not here: "Will" is also a word.
-_CONTEXT_TYPES = frozenset(
-    {"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS", "PHONE", "SSN", "CREDIT_CARD"}
-)
+_CONTEXT_TYPES = {"PASSWORD", "SECRET_KEY", "DATE_OF_BIRTH", "POSTAL_ADDRESS", "PHONE", "SSN", "CREDIT_CARD"}
+
+
+def add_context_types(types: Iterable[str]) -> None:
+    """More of them: the numbers of a fixed length (see vault.made_up_by)."""
+    _CONTEXT_TYPES.update(types)
+
+
 _MIN_CHARS = 4
 # "summer", "my-app-secret", "March 12", "12 March", "2026", "12345": a short number is also a count.
 _ORDINARY = re.compile(

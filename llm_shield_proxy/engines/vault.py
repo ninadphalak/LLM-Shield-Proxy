@@ -35,7 +35,7 @@ from urllib.parse import unquote, unquote_plus
 from faker import Faker
 
 from llm_shield_proxy.core.config import settings
-from llm_shield_proxy.engines.known_values import KnownValues
+from llm_shield_proxy.engines.known_values import KnownValues, add_context_types
 from llm_shield_proxy.engines.reply_urls import MAX_OWN_URL, OwnUrls, ReplyUrls, address_is_host
 from llm_shield_proxy.engines.scan_cache import state_digest
 from llm_shield_proxy.engines.stored_values import SessionFields, keys_in_force
@@ -209,6 +209,17 @@ _ORDINARY_WORD_NAMES = frozenset(
 )
 
 
+# Type -> what makes a stand-in for a value of it, from the value and a seed (VAT_NUMBER).
+_MADE_UP_NUMBERS: Dict[str, Callable[[str, int], str]] = {}
+
+
+def made_up_by(makers: Dict[str, Callable[[str, int], str]]) -> None:
+    """The makers of the stand-ins of some types: `pii_engine` gives those of its numbers of a fixed length,
+    once, on import. A label can give such a number away, so it is also replaced where it stands without one."""
+    _MADE_UP_NUMBERS.update(makers)
+    add_context_types(makers)
+
+
 def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
     """The stand-in Faker produces for one entity type, at an already-applied seed."""
     if entity_type == "DATE_OF_BIRTH":
@@ -216,6 +227,8 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
         return fake.date_of_birth(minimum_age=18, maximum_age=90).strftime("%m/%d/%Y")
     if entity_type == "POSTAL_ADDRESS":
         return fake.street_address()
+    if entity_type in _MADE_UP_NUMBERS:  # before the tests below, which read parts of the name ("IP", "PAT")
+        return _MADE_UP_NUMBERS[entity_type]("", seed)
     if "PERSON" in entity_type or "NAME" in entity_type:
         while (name := fake.first_name()) in _ORDINARY_WORD_NAMES:
             pass  # the next draw of the same seed, so the value keeps one stand-in
@@ -563,6 +576,8 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         return fake.ipv6()
     if entity_type == "PHONE" and (phone := _same_phone(original, seed)):
         return phone
+    if entity_type in _MADE_UP_NUMBERS:
+        return _MADE_UP_NUMBERS[entity_type](_LEADING_JSON_ESCAPES.sub("", original), seed)
     if entity_type == "IBAN" and (iban := _same_iban(original, seed)):
         return iban
     if entity_type in _TOKEN_TYPES and (token := _same_token(original, seed)):
