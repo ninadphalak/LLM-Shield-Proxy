@@ -818,9 +818,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   `QUERY_PARAMETER_DROPPED` audit record (name and reason, never the value). A random-looking secret in a
   cursor or id cannot be told from a cursor and is forwarded. `QUERY_FORWARD=none` drops the whole
   query, as 1.8.0 did.
-- Thinking text sent back by a client is scanned like any other text. A value the model wrote in
-  its own thinking reaches the client unchanged, and is replaced when the client sends that
-  block back, so the provider receives text that differs from what it wrote.
+- A signed thinking block that a client sends back goes to the provider with the text the provider signed,
+  values the model made up included. The proxy knows such a block by a hash, for `NEXT_TURN_VALUES_SECONDS`
+  after its last use. A block whose text the client changed, and one the proxy does not know (any more), is
+  scanned like any other text. This covers the `thinking` blocks of the Messages API (on Bedrock and Vertex AI
+  too), `reasoningText` of Bedrock Converse, and `reasoning_details` and `thinking_blocks` with a signature. A
+  summary beside encrypted reasoning (Responses API) and a Gemini thought are scanned.
+- A value that only a later message gives away ("the token is abcd1234") is replaced from that turn on. An
+  earlier message that holds it and went to the provider before goes out as it did then, so the chat and its
+  prompt cache stay as they are. In a history that the proxy has not sent, the value is replaced everywhere.
+- After a restart without Redis, or without `SHIELD_ENCRYPTION_KEY`, an earlier message can read otherwise than
+  before. Claude's newer models refuse a request then, because their thinking is tied to the text before it.
+  The proxy sends such a request once more without the earlier thinking: the chat goes on, but the model no
+  longer sees what it thought before. `STATELESS_CRYPTO` and the Envoy listener give a value another stand-in in
+  each request. With the first this happens on each turn, and the Envoy listener passes the refusal on.
+  Anthropic's own API was not tried: the rule is taken from its documentation.
 - `multipart/form-data` requests, such as file uploads, are refused with HTTP 400.
 - Websocket requests, such as the Realtime API, are refused with HTTP 426, on the HTTP listener and on the Envoy
   `ext_proc` listener. Envoy itself refuses them, with its own answer, unless `upgrade_configs` allows them.

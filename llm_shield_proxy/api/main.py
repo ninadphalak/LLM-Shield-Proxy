@@ -41,6 +41,7 @@ from llm_shield_proxy.adapters.anthropic_adapter import AnthropicAdapter, ToolCo
 from llm_shield_proxy.adapters.provider_factory import is_anthropic_host, resolve_provider
 from llm_shield_proxy.api import (
     bedrock_sigv4,
+    earlier_turns,
     file_upload,
     previous_turns,
     provider_routes,
@@ -2461,6 +2462,12 @@ async def _proxy_catch_all_internal(
         turn = previous_turns.Turn(vault_store, virtual_key_id, applied_role_name, vault, bool(x_session_id))  # type: ignore[arg-type]
         await turn.load(body_bytes)
 
+    chat = earlier_turns.Chat(
+        vault_store, f"{virtual_key_id} {upstream_host}", masking_mode == MaskingMode.STATELESS_CRYPTO
+    )
+    if request.method == "POST":
+        await chat.look_up(body_bytes)
+
     # The one request scan: headers (control headers removed, the rest scanned) and the
     # body, before anything below reads, edits, logs or audits the request. Every branch
     # below forwards copies of what it returns.
@@ -2485,6 +2492,8 @@ async def _proxy_catch_all_internal(
     except request_scan.RequestRefused as refusal:
         setattr(request.state, url_scan.LOG_TARGET_KEY, refusal.logged_target)
         return _refusal_response(refusal)
+    if request.method == "POST":
+        await chat.scanned(body_bytes, scanned.body)
     expired = turn.scanned(scanned.body, path) if turn is not None else None
     if expired is not None:
         setattr(request.state, url_scan.LOG_TARGET_KEY, scanned.logged_target)
@@ -2906,6 +2915,7 @@ async def _proxy_catch_all_internal(
                         await record_step_answered(breaker_ticket)
                     if turn is not None:
                         await turn.keep(res_json)
+                    await chat.keep(upstream_body, rehydrated_res)
                     return JSONResponse(
                         content=rehydrated_res,
                         status_code=upstream_res.status_code,
@@ -2990,8 +3000,10 @@ async def _proxy_catch_all_internal(
                     attempt_error_body: Optional[bytes] = None
                     try:
                         await _sign_for_bedrock(req, aws_sign)
-                        upstream_res, attempt_error_body = await upstream_io.send_stream_bounded(
-                            http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                        upstream_res, attempt_error_body = await chat.sending(
+                            upstream_io.send_stream_bounded(
+                                http_client, req, _UPSTREAM_ERROR_MAX_BODY_BYTES, client_receive=request.receive
+                            )
                         )
                         upstream_res.raise_for_status()
                         break
@@ -3018,6 +3030,9 @@ async def _proxy_catch_all_internal(
                             await upstream_res.aclose()
 
                         status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) else 503
+                        if status_code == 400 and (shorter := chat.without_refused_thinking(upstream_error_body, redacted_bytes)):
+                            redacted_bytes = shorter
+                            continue
                         if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
                             break
 
@@ -3115,6 +3130,8 @@ async def _proxy_catch_all_internal(
                 res_headers = _without_framing_headers(upstream_res.headers) | (turn.headers if turn else {})
                 if turn is not None:
                     provider_bytes = turn.watch(provider_bytes)
+                if not native_format:
+                    provider_bytes = chat.read_provider(provider_bytes)
 
                 async def wrapped_stream() -> AsyncGenerator[bytes, None]:
                     if upstream_res is None:
@@ -3142,6 +3159,7 @@ async def _proxy_catch_all_internal(
                                 finish=finish,
                                 meter=meter,
                             )
+                            reader = chat.read_client(reader)
                         answer = StreamAnswer(breaker_ticket, done_line_counts=not converted_to_anthropic)
                         async for b_chunk in reader:
                             await answer.sending(b_chunk)
@@ -3189,11 +3207,13 @@ async def _proxy_catch_all_internal(
                             extensions={"sni_hostname": current_sni_hostname} if current_sni_hostname else None,
                         )
                         await _sign_for_bedrock(req, aws_sign)
-                        upstream_res, upstream_body = await upstream_io.send_bounded(
-                            http_client,
-                            req,
-                            _UPSTREAM_ERROR_MAX_BODY_BYTES,
-                            client_receive=request.receive,
+                        upstream_res, upstream_body = await chat.sending(
+                            upstream_io.send_bounded(
+                                http_client,
+                                req,
+                                _UPSTREAM_ERROR_MAX_BODY_BYTES,
+                                client_receive=request.receive,
+                            )
                         )
                         upstream_res.raise_for_status()
                         break
@@ -3219,6 +3239,9 @@ async def _proxy_catch_all_internal(
                             upstream_error_headers = dict(current_headers)
 
                         status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) else 503
+                        if status_code == 400 and (shorter := chat.without_refused_thinking(upstream_body, redacted_bytes)):
+                            redacted_bytes = shorter
+                            continue
                         if isinstance(err, httpx.HTTPStatusError) and status_code in (400, 401, 403):
                             break
 
