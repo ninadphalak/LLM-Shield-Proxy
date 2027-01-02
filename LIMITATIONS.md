@@ -255,7 +255,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`Hash::make($request->password)`), where a password in quotes (`Hash::make('Winter2025!')`) is still replaced.
   So a password that reads like such a text is NOT found: `"My secret horse"` under `token`, `"my horse is strong"`, or, inside a language
   file, `"Correct horse battery staple"`. Anywhere else in quotes that one is replaced, and so is
-  `"correct horse battery staple"` everywhere. `REDACT_LOOKALIKES=true` goes on replacing all of them.
+  `"correct horse battery staple"` everywhere. Two to four words with a number in quotes (`"Sunny porch 42"`) are
+  replaced in a language file too, so a short text with a number stays hidden there (`"Mindestens 8 Zeichen"`), unless
+  it holds the word for a password or reads as a rule for a field (`"Min 8 characters"`).
+  `REDACT_LOOKALIKES=true` goes on replacing all of them.
   After a comma in a list of settings, a password or key without quotes, made only of letters and
   digits, is replaced when it has at least 8 characters and either two or more digits or a digit right
   before a small letter (`host=db1, user=app, password=hunter2pass, port=5432`). These are usually

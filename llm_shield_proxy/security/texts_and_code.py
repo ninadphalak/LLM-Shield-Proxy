@@ -330,6 +330,12 @@ def _of_a_command_or_an_environment(before: str) -> bool:
     return label[0].startswith("--") or (label[0] == label[0].upper() and before.rstrip("\"'\\").endswith("="))
 
 
+def _few_words_with_a_number(value: str) -> bool:
+    """"Sunny porch 42": many a password is made like this, so the texts around it say nothing about it."""
+    words = _words(_decoded(value))
+    return words is not None and 1 < len(words) < 5 and any(word.isdigit() for word in words)
+
+
 _TO_THE_END_OF_THE_LINE = re.compile(r"[^\r\n\"<>{}]{1,200}")
 _QUOTES = ("'", '"', "`")
 
@@ -338,15 +344,16 @@ def what_is_secret(text: str, start: int, end: int, kind: str, texts: Texts) -> 
     """The part of text[start:end] that is the secret: all of it, the password inside a call, or None when it
     is a text or code. The value was found after the name of a secret."""
     value, before = text[start:end], text[max(0, start - 100) : start]
+    around = None if _few_words_with_a_number(value) else (texts, start)
     if before.endswith(_QUOTES):
-        if not is_quoted_code(value) and not is_a_text(value, kind, around=(texts, start)):
+        if not is_quoted_code(value) and not is_a_text(value, kind, around=around):
             return start, end
     elif is_bare_code(text, start, assigned=_assigns(before)):
         return hashed_literal(text, start)
     elif not is_a_text(value, kind):  # only "Passwort" is read of "reset.password=Passwort zur\u00fccksetzen"
         line = _TO_THE_END_OF_THE_LINE.match(text, start)
         whole = text[start : max(end, line.end() if line else end)]
-        if not is_a_text(whole, kind, around=(texts, start)):
+        if not is_a_text(whole, kind, around=around):
             return start, end
         # "password: Sunshine is the password for the door" can be a note, so the lines around it have to be texts.
         if " " in whole.strip() and not texts.around(start, 3):
