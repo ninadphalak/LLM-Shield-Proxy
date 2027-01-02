@@ -38,8 +38,10 @@ Canadian phone number.
 
 ## What it does not restore
 
-- A made-up value that the model shortens, rewrites or encodes may not be turned back into the real
-  one. The reader can then see a realistic value that is not the real one.
+- A made-up value that the model shortens or changes may not be turned back into the real one, such as
+  "card ending in 4242" or the domain of an e-mail address alone. The reader can then see a realistic
+  value that is not the real one. From 1.18.0, another layout of the whole value is recognised: a phone
+  number as digits in a `tel:` link, a card with dashes, an e-mail address in capitals.
 - A value in your **system prompt** does not come back with the default settings. See
   [the quick start](proxy.md#if-your-system-prompt-holds-contact-details).
 - A replaced value inside a URL of a reply shows a placeholder. The main exceptions are a URL that

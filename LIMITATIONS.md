@@ -567,8 +567,19 @@ reports may add narrower constraints; none should imply a broader assurance than
 
 ## Rehydration and structured output are conditional
 
+- From 1.18.0, a stand-in in another layout is recognised when all of it is there, and the value comes
+  back in the layout the model chose. That holds for phone numbers, card numbers and other numbers of
+  seven digits or more (other separators, brackets or none, with or without the country code), IBANs (with
+  or without blanks, small letters) and e-mail addresses (capitals, `%40`, a backslash
+  before a dot). Not recognised are:
+  - A part of a value: "card ending in 4242", `**** 4242`, the area code, the name or the domain of an
+    e-mail address alone. The reader sees that part of the made-up value.
+  - A value in words or changed: "ana at example dot com", a date in another order, the next IP address
+    or its network (`/24`), a name in capitals.
+  - A number with another number right beside it (`12-415.555.0132`, `4155550132-22`), and one of seven to
+    nine digits with any other number beside it. It can be a part of something longer.
 - Rehydration covers registered substitutions that survive in the inspected response path.
-  Paraphrased, truncated, normalized, encoded, or omitted values may not match.
+  Paraphrased, truncated, encoded, or omitted values may not match.
 - A real model does rewrite stand-ins, and in `SYNTHETIC` mode the reader can then see a realistic
   value that is not the real one; see
   [what a real model does with stand-ins](website/docs/features/data-protection-pii-redaction/4-mode-per-request-masking-pipeline.md#what-a-real-model-does-with-stand-ins).
@@ -595,8 +606,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   sends what is in it to a server the provider chose. What a reader sees there is a placeholder: the
   tag (`[EMAIL_1]`) or the token (`[ENC_v2_...]`) as it is, and in `SYNTHETIC` mode a marker with the
   type (`[EMAIL_REDACTED]`, or `[REDACTED]` when the type is not known) in place of the made-up value,
-  so nobody takes that for a real one. A made-up value the model writes in another form, such as
-  `name%40example.com`, is not recognised: it stays as the model wrote it, in a URL and outside. This holds for links, images, HTML and plain text, for
+  so nobody takes that for a real one. The same goes for a made-up value in another layout, such as
+  `name%40example.com`. This holds for links, images, HTML and plain text, for
   whole replies and streams, in every mode that restores. No setting turns it off. A URL is read as
   `scheme://...` with any scheme, `http:` or `https:` before a host, or two or more slashes
   before a host (`//host...`, where a backslash next to a slash counts as one), up to the next
