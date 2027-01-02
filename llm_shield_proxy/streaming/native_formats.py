@@ -38,7 +38,7 @@ from llm_shield_proxy.observability.usage_meter import UsageMeter
 from llm_shield_proxy.security.canary import json_holds_canary, text_holds_canary
 from llm_shield_proxy.streaming.logprobs import match_text
 from llm_shield_proxy.streaming.provider_values import GEMINI_METHODS, GEMINI_ROOT, ROOT
-from llm_shield_proxy.streaming.reply_restore import restore_reply
+from llm_shield_proxy.streaming.reply_restore import restore_reply, restored_number
 from llm_shield_proxy.streaming.reply_scan import ReplyScanFailed
 from llm_shield_proxy.streaming.responses_api import RESPONSES_INLINE_EVENT_CHARS
 from llm_shield_proxy.streaming.streaming import (
@@ -254,7 +254,9 @@ class NativeRestorer:
             return out
         if isinstance(node, list):
             return [self._walk(item, depth + 1) for item in node]
-        return node
+        number = restored_number(node, self._vault)
+        self._changed = self._changed or number is not node
+        return number
 
     def _restore_whole_fields(self, event: Dict[str, Any]) -> None:
         """Tool arguments and code, which arrive whole in one event."""
