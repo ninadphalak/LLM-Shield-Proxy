@@ -157,6 +157,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   in other groups, such as the columns of `df`, are sent with no card word near them. So is a card that
   somebody wrote in such groups (`411111 1111111111`).
 
+  Three or more years in a row (`2021 2022 2023 2024`) are sent, and so are five or more four-digit numbers
+  in a row, unless a card stands among them or a card word is near.
+
   A card with other digits before or after it is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
   Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;
   it is written in one run, or in its usual groups (such as 4-4-4-4 or 4-6-5) joined by one space

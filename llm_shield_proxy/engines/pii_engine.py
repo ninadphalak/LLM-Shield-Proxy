@@ -3509,6 +3509,25 @@ _FOUR_FOUR_ACROSS = re.compile(r"[0-9]{4}\s[0-9]{4}")
 _PHONE_MAX_CHARS = 48
 
 
+_FOURS = re.compile(r"[0-9]{4}(?: [0-9]{4})+")
+_FOUR_BEFORE = re.compile(r"(?<![0-9])[0-9]{4} \Z")
+_FOUR_AFTER = re.compile(r" [0-9]{4}(?![0-9])")
+_YEARS_IN_A_ROW = re.compile(r"(?:19|20)[0-9]{2}(?: (?:19|20)[0-9]{2})+")
+
+
+def _numbers_of_four_digits(text: str, start: int, end: int, matched: str) -> int:
+    """How many groups of four digits stand in a row, one space between them, when `matched` is some of
+    them, and else 0. In "1204 3391 4120 1350 2210", a row of a table, no two are a phone, and a card has four."""
+    if _FOURS.fullmatch(matched) is None:
+        return 0
+    first, last = start, end
+    while start - first < 40 and _FOUR_BEFORE.search(text, max(0, first - 6), first):
+        first -= 5
+    while last - end < 40 and _FOUR_AFTER.match(text, last):
+        last += 5
+    return (last - first + 1) // 5
+
+
 def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
     """`raw_spans`, where a phone shape that takes in a tab or a line break gives way to the phone
     shapes inside its parts. One that is a phone or a card wrapped at the end of a line stays."""
@@ -3516,6 +3535,12 @@ def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
     pattern = _escape_aware(_PHONE_IN_A_CELL) if "\\" in text else _PHONE_IN_A_CELL
     for span in raw_spans:
         start, end, entity_type, matched = span
+        if (
+            entity_type in ("PHONE", "CREDIT_CARD")
+            and _YEARS_IN_A_ROW.fullmatch(matched)
+            and _numbers_of_four_digits(text, start, end, matched) > 2
+        ):
+            continue  # "2021 2022 2023 2024", the heads of a table: no card starts with 19 or 20
         gap = _CELL_BREAK.search(matched) if entity_type == "PHONE" else None
         if gap is None or _wrapped(text, span, gap.group()):
             kept.append(span)
@@ -3661,7 +3686,7 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         # Part of a longer run of digit groups ("4111 1111 1111 1111"): the run may be a card
         # or a phone the patterns split, so it is not judged by this piece alone.
         if _DIGIT_NEXT_BEFORE.search(text, max(0, start - 2), start) or _DIGIT_NEXT_AFTER.match(text, end):
-            return False
+            return _numbers_of_four_digits(text, start, end, matched) > 4
         # "Order 857436502": nine digits with nothing around them that says phone or SSN. A
         # nine-digit SSN or a phone written without separators next to such a word is still
         # replaced.
@@ -3673,6 +3698,8 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
     if entity_type == "IP_ADDRESS":
         return _a_version(text, start, end, matched)
     if entity_type == "CREDIT_CARD":
+        if _numbers_of_four_digits(text, start, end, matched) > 4 and not about.near(start, end, _CARD_WORDS):
+            return True  # a card among them is still found (_card_inside)
         # "Batch code 2325411616183968": card-shaped, but no card issuer starts with these
         # digits and the Luhn check digit is wrong, so it cannot be charged. A number with a
         # known issuer prefix, or one that passes Luhn, is still replaced.
