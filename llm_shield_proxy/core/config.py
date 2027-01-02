@@ -1131,8 +1131,8 @@ class Settings(BaseSettings):
             "algorithm's name and a colon ('sha256 of the tarball: <hex>'). 'keep' (default) "
             "sends them unchanged when they sit inside larger text with no key-like word or "
             "credential label near them, which includes a password hash written with its "
-            "algorithm prefix. 'redact' replaces them, as 1.12.0 did. Bare hex is replaced "
-            "either way."
+            "algorithm prefix. 'redact' replaces them, as 1.12.0 did. Bare hex is replaced, "
+            "but with 'keep' not a hash that the request already sends in one of these shapes."
         ),
     )
     REDACT_LOOKALIKES: bool = Field(

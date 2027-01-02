@@ -2,7 +2,7 @@
 
 A model writes a value as the page needs it. "415-555-0132" becomes `tel:+14155550132` in a link and
 "(415) 555-0132" beside it, an IBAN gets or loses its groups of four, an e-mail address is written in
-capitals or as "name%40example.com". The model does that with a stand-in too, and a stand-in that is not
+capitals or as "name%40example.com", a git hash with its first seven characters. The model does that with a stand-in too, and a stand-in that is not
 recognised is somebody else's number in the caller's text.
 
 `OtherLayouts` holds pairs of values, (from, to). In a text it finds each "from" by all of its digits or
@@ -45,6 +45,9 @@ _LOCAL = re.compile(r"[A-Za-z0-9._%+\-\\]{1,100}\Z")
 _DOMAIN = re.compile(r"[A-Za-z0-9.\-\\]{1,120}")
 _EMAIL_AT_THE_END = re.compile(r"[A-Za-z0-9._%+\-\\]{0,100}(?:@[A-Za-z0-9.\-\\]{0,120})?\Z")
 _ESCAPED_SIGN = re.compile(r"\\{1,16}(?=[.@+\-])")
+# A hash that is hex digits, and the first of them: git shows seven or more.
+_HASH = re.compile(r"[0-9a-f]{32,64}")
+_SHORT_HASH = re.compile(r"[0-9a-f]{7,63}")
 _WORD_IN_EMAIL = re.compile(r"(?<![0-9A-Za-z_])(?=[0-9A-Za-z_])|(?<=%[0-9A-Fa-f]{2})")
 
 # Country codes (ITU-T E.164).
@@ -86,14 +89,23 @@ class _Sorted:
         self._new.append(key)
 
     def has_start(self, text: str) -> bool:
+        at = self._place(text)
+        return at < len(self.keys) and self.keys[at].startswith(text)
+
+    def only_one(self, text: str) -> Optional[str]:
+        """The key that is longer than `text` and starts with it, when there is one and no other."""
+        at = self._place(text)
+        found = [key for key in self.keys[at : at + 2] if key.startswith(text)]
+        return found[0] if len(found) == 1 and found[0] != text else None
+
+    def _place(self, text: str) -> int:
         if len(self._new) < 20:
             for key in self._new:
                 bisect.insort(self.keys, key)
         else:
             self.keys = sorted([*self.keys, *self._new])
         self._new = []
-        at = bisect.bisect_left(self.keys, text)
-        return at < len(self.keys) and self.keys[at].startswith(text)
+        return bisect.bisect_left(self.keys, text)
 
 
 def _digits(text: str) -> str:
@@ -107,10 +119,48 @@ def _is_word_char(character: str, side: int = 0) -> bool:
     return touching.isascii() and (touching.isalnum() or touching == "_")
 
 
+EscapeEndsAt = Callable[[str, int], bool]
+
+
+class ShortHashes:
+    """Hashes, and where a text has the first characters of one. Those of two hashes are not found."""
+
+    def __init__(self, escape_ends_at: EscapeEndsAt) -> None:
+        self._escape_ends_at = escape_ends_at
+        self._hashes: Set[str] = set()
+        self._sorted = _Sorted()
+
+    def __bool__(self) -> bool:
+        return bool(self._hashes)
+
+    def add(self, value: str) -> None:
+        if value not in self._hashes:
+            self._hashes.add(value)
+            self._sorted.add(value)
+
+    def whole(self, short: str) -> Optional[str]:
+        return self._sorted.only_one(short) if _SHORT_HASH.fullmatch(short) else None
+
+    def find(self, text: str, first: int = 0) -> Iterator[Tuple[int, int, str]]:
+        """(start, end, the whole hash) of each, in order."""
+        for run in _SHORT_HASH.finditer(text, first) if self._hashes else ():
+            start, end = run.span()
+            if _is_word_char(text[end : end + 1]):
+                continue
+            if _is_word_char(text[start - 1 : start], -1) and not self._escape_ends_at(text, start):
+                continue
+            if whole := self._sorted.only_one(run[0]):
+                yield start, end, whole
+
+
+def is_hash(value: str) -> bool:
+    return _HASH.fullmatch(value) is not None
+
+
 class OtherLayouts:
     """Pairs of values. Not safe for threads: the vault has a lock."""
 
-    def __init__(self, phone_form: PhoneForm, escape_ends_at: Callable[[str, int], bool], to_stand_ins: bool = False) -> None:
+    def __init__(self, phone_form: PhoneForm, escape_ends_at: EscapeEndsAt, to_stand_ins: bool = False) -> None:
         self._phone_form = phone_form
         self._escape_ends_at = escape_ends_at
         self._to_stand_ins = to_stand_ins
@@ -126,6 +176,8 @@ class OtherLayouts:
         self._with_letters: Dict[str, Tuple[str, str]] = {}
         self._emails: Dict[str, Tuple[str, str]] = {}
         self._domains: Set[str] = set()
+        self._hashes: Dict[str, str] = {}
+        self._short_hashes = ShortHashes(self._escape_ends_at)
         self._starts = {"number": _Sorted(), "letters": _Sorted(), "email": _Sorted()}
 
     def read(self, pairs: Dict[str, str], types: Mapping[str, str]) -> "OtherLayouts":
@@ -141,13 +193,17 @@ class OtherLayouts:
         return self
 
     def __bool__(self) -> bool:
-        return bool(self._numbers or self._with_letters or self._emails)
+        return bool(self._numbers or self._with_letters or self._emails or self._hashes)
 
     def _add(self, source: str, target: str, entity_type: str) -> None:
         if source[:1] == "[":
             return
         source_form, target_form = (re.sub(r"\A(?:\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))+", "", value) for value in (source, target))
-        if _EMAIL.fullmatch(source_form):
+        if is_hash(source):
+            if is_hash(target) and len(source) == len(target):
+                self._hashes[source] = target
+                self._short_hashes.add(source)
+        elif _EMAIL.fullmatch(source_form):
             if _EMAIL.fullmatch(target_form):
                 self._emails.setdefault(source_form.lower(), (source, target_form))
                 self._starts["email"].add(source_form.lower())
@@ -217,6 +273,7 @@ class OtherLayouts:
             *(self._find_numbers(text, begin) if self._numbers else ()),
             *(self._find_with_letters(text, begin) if self._with_letters else ()),
             *(self._find_emails(text, begin) if self._emails else ()),
+            *(Found(at, end, whole, self._hashes[whole][: end - at]) for at, end, whole in self._short_hashes.find(text, first)),
         ]
         kept: List[Found] = []
         for one in sorted(found, key=lambda each: (each.start, -each.end)):
@@ -229,6 +286,8 @@ class OtherLayouts:
         if sign := re.search(r"\\{0,16}(?:@|%40)", written):
             pair = self._emails.get(_plain_email(written))
             return Found(0, len(written), pair[0], _email_in_layout(written, sign[0], spelled(pair[1]))) if pair else None
+        if written not in self._numbers and (whole := self._short_hashes.whole(written)):
+            return Found(0, len(written), whole, self._hashes[whole][: len(written)])
         if written[:1].isalpha():
             pair = self._with_letters.get(_NOT_IN_IT.sub("", written).upper())
             return Found(0, len(written), pair[0], _letters_in_layout(written, pair[1])) if pair else None

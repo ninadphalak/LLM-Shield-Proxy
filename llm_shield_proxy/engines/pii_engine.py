@@ -151,6 +151,7 @@ from llm_shield_proxy.engines.remaining_vat_numbers import (
     other_vat_with_country_code,
 )
 from llm_shield_proxy.engines.reply_urls import note_own_urls
+from llm_shield_proxy.engines.same_value import ShortHashes, is_hash
 from llm_shield_proxy.engines.vat_numbers import (
     VAT_AFTER_LABEL,
     VAT_ANY,
@@ -165,7 +166,7 @@ from llm_shield_proxy.engines.vat_numbers import (
     vat_stand_in,
     vat_with_country_code,
 )
-from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault, made_up_by
+from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault, json_escape_ends_at, made_up_by
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
 from llm_shield_proxy.security.tied_values import (
@@ -3085,6 +3086,53 @@ def _find_known(known: KnownValues, text: str, decoded: Optional[DecodedCopy]) -
     return spans if decoded is None else joined(text, spans, decoded.spans(known.find(decoded.text)))
 
 
+def _without_sent_hashes(text: str, spans: List[_Span], known: KnownValues, left: Optional[List[_Span]]) -> List[_Span]:
+    """`spans` of `text` without a bare hash that this request has as "commit <hash>" here or in a text
+    before it, and sends there as written: the provider has it, and a stand-in would be another hash to
+    the model. One beside a key-like word, and one that was replaced before, is replaced.
+
+    Only texts before this one count, so a turn reads the same in every later request."""
+    if settings.SYNTAX_HASHES != "keep":
+        return spans
+    bare = [span for span in spans if span[2] in syntax_hashes.HASH_EXEMPT_TYPES and is_hash(span[3])]
+    if not bare:
+        return spans
+    sent: Set[str] = set()
+    if (budget := _scan_budget.get()) is not None:
+        sent = budget.sent_hashes
+        for read in budget.texts[budget.read_for_hashes :]:
+            replaced = {span[3] for span in read.spans}
+            sent.update(digest for digest in syntax_hashes.hashes_in(read.working) if digest not in replaced)
+        budget.read_for_hashes = len(budget.texts)
+    sent = sent.union(syntax_hashes.hashes_in(text))
+    as_written = [
+        span for span in bare
+        if span[3] in sent and span[3] not in known.values and not syntax_hashes.beside_key_word(text, span[0], span[1])
+    ]
+    replaced_beside_a_label = {span[3] for span in bare} - {span[3] for span in as_written}
+    as_written = [span for span in as_written if span[3] not in replaced_beside_a_label]
+    if left is not None:
+        left.extend(as_written)
+    places = {span[:2] for span in as_written}
+    return [span for span in spans if span[:2] not in places]
+
+
+def _short_hashes(text: str, spans: List[_Span], vault: Any, mint: Callable[[str, str], str]) -> List[_Span]:
+    """The first characters of a hash that is replaced in `text` or in a text before it, as spans.
+
+    The reply gives the caller "4b2945b" for the "e0ee886" of the model, and the next request sends the
+    model's own word back. Only texts before this one count, as above."""
+    if getattr(vault, "synthetic", False) is not True:
+        return []
+    budget = _scan_budget.get()
+    hashes = budget.replaced_hashes if budget is not None else ShortHashes(json_escape_ends_at)
+    for _start, _end, entity_type, value in spans:
+        # The whole one first: the short one takes the start of its stand-in.
+        if entity_type == "SECRET_KEY" and is_hash(value) and is_hash(mint(value, entity_type)):
+            hashes.add(value)
+    return [(start, end, "SECRET_KEY", text[start:end]) for start, end, _whole in hashes.find(text)]
+
+
 def _with_tokens(text: str, spans: List[_Span], tokens: List[str], written: str) -> str:
     """`text`, which the detectors read, with `tokens` for `spans`, and the rest as it stands in `written`."""
     starts = [0, *(span[1] for span in spans)]
@@ -5164,7 +5212,8 @@ class _ScanBudget:
     PAYLOAD_MAX_SCAN_CHARS only applies once the key's policy is in context.
     """
 
-    __slots__ = ("_limit", "spent", "allowed", "known", "known_before", "texts", "own_spans", "only")
+    __slots__ = ("_limit", "spent", "allowed", "known", "known_before", "texts", "own_spans", "only",
+                 "sent_hashes", "read_for_hashes", "replaced_hashes")
 
     def __init__(self) -> None:
         self._limit: Optional[int] = None
@@ -5177,6 +5226,10 @@ class _ScanBudget:
         # values known from others. And the values to look for in place of those found later.
         self.own_spans: Dict[int, Tuple[str, List[_Span]]] = {}
         self.only: Optional[KnownValues] = None
+        # The hashes sent as written in the first `read_for_hashes` texts, and the hashes replaced so far.
+        self.sent_hashes: Set[str] = set()
+        self.read_for_hashes = 0
+        self.replaced_hashes = ShortHashes(json_escape_ends_at)
 
     @property
     def limit(self) -> int:
@@ -5995,19 +6048,21 @@ class PIIEngine:
             spans = self.detect_spans(working_text, active_profile, metered=metered)
         spans = _each_line_of_an_address(keep_escapes(working_text, spans), working_text)
         known = _known_values(vault) if metered else None
+        mint = _token_minter(vault, restorable)
         if known is not None:
-            _note_own_spans(text, spans)
+            spans = own_spans = _without_sent_hashes(working_text, spans, known, left)
             for _start, _end, entity_type, matched_text in spans:
                 if entity_type == "POSTAL_ADDRESS" and european_addresses.is_a_flat(matched_text):
                     continue  # "Apt 4B" on a line of its own says nothing elsewhere
                 spelled = decoded_copy(matched_text, normalize_and_desmuggle) if decoded is not None else None
                 known.add(matched_text if spelled is None else spelled.text, entity_type)
             spans = keep_escapes(working_text, with_known(working_text, spans, _find_known(known, working_text, decoded)))
+            if restorable and (short := _short_hashes(working_text, spans, vault, mint)):
+                spans, own_spans = (with_known(working_text, each, short) for each in (spans, own_spans))
+            _note_own_spans(text, own_spans)
         if sent_as_written is not None and left:
             sent_as_written.add(left, spans)
         spans = _spans_for_vault(spans, working_text, vault)
-
-        mint = _token_minter(vault, restorable)
 
         # Tokens are minted right to left, as they always were, so numbering is unchanged.
         # The text is then built from pieces in one pass: splicing each token into a list
