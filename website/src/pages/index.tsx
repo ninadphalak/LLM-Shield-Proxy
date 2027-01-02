@@ -211,7 +211,7 @@ function TryIt(): ReactNode {
         <p className={styles.lead}>It prints what happened. The made-up values differ on each run, and the keys are cut short here:</p>
         <Exchange
           sent={<>Please reply to <b>jane.doe@example.com</b> or call <b>+1 415 555 0123</b>. My card is <b>4111 1111 1111 1111</b> and the deploy key is <b>AKIAIOSF...</b></>}
-          received={<>Please reply to <b>amaxwell@example.net</b> or call <b>+7 558 890 4669</b>. My card is <b>3538062984274451</b> and the deploy key is <b>AKIAZS4J...</b></>}
+          received={<>Please reply to <b>amaxwell@example.net</b> or call <b>+7 558 890 4669</b>. My card is <b>4638318129241111</b> and the deploy key is <b>AKIAZS4J...</b></>}
           back={<>The provider read: Please reply to <b>jane.doe@example.com</b> or call <b>+1 415 555 0123</b>. My card is <b>4111 1111 1111 1111</b> and the deploy key is <b>AKIAIOSF...</b></>}
         />
         <p className={styles.note}>
