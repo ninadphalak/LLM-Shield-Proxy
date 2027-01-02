@@ -38,6 +38,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Pattern, Tuple,
 
 from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS, request_policy_ctx, settings
 from llm_shield_proxy.engines import document_scan
+from llm_shield_proxy.engines.european_addresses import address_field
 from llm_shield_proxy.engines.header_scan import is_credential_header
 from llm_shield_proxy.engines.pii_engine import (
     _SCHEMA_NUMBER_KEYWORDS,
@@ -1986,7 +1987,7 @@ class RequestWalk:
                 return self._file_bytes(node, vault, profile, max_string_length, json_path, restorable, file_text)
             if max_string_length is not None and _is_blob(node, max_string_length):
                 return engine._handle_unmapped_blob(node, json_path, profile)
-            with field_label(label):
+            with field_label(label), address_field(label):
                 if restorable:
                     return engine.redact_text(node, vault, profile)
                 return engine.redact_text(node, vault, profile, restorable=False)

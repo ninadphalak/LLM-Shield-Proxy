@@ -729,6 +729,7 @@ def test_every_setting_the_detectors_read_is_in_the_fingerprint(monkeypatch):
         "DETECT_DATES_OF_BIRTH",
         "DETECT_VAT_NUMBERS",
         "DETECT_POSTAL_ADDRESSES",
+        "DETECT_EUROPEAN_ADDRESSES",
     } <= read, "the corpus missed a branch"
     assert read - {"PAYLOAD_MAX_SCAN_CHARS"} <= set(scan_cache.DETECTOR_SETTINGS)
 
