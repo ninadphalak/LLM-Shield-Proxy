@@ -147,7 +147,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   fits a US or Canadian phone number (`4155550132`), so some large amounts and ids; a column of
   counts under a word of the lists (a `Mobile` column of visits, a `customer_id` column); a number
   right after `M:`, `T:`, `P:` or `F:`, which are read as labels in a signature (`T: 1700000000`);
-  and some numbers separated by single spaces, which together have the shape of a card.
+  and some numbers separated by single spaces that stand in the groups of a card and pass its checks. Numbers
+  in other groups, such as the columns of `df`, are sent with no card word near them. So is a card that
+  somebody wrote in such groups (`411111 1111111111`).
 
   A card with other digits before or after it is still replaced when all of this holds: it is a valid Visa, Mastercard, American Express, Diners
   Club, JCB, Discover, UnionPay, Maestro, Mir, RuPay or Switch card, at a length its network uses;

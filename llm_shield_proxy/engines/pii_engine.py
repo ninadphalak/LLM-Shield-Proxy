@@ -3457,7 +3457,10 @@ def _phones_in_a_cell(text: str, raw_spans: List[_Span]) -> List[_Span]:
 def _wrapped(text: str, span: _Span, gap: str) -> bool:
     start, end, _entity_type, matched = span
     if ")" in matched:
-        return True
+        # "(415)", and the rest on the next line. But "10", a tab and "(415) 680-7863" are two cells, and the ")" of
+        # "http://localhost:3000)" before a line with a date belongs to a link.
+        opens = text.find("(", max(0, start - 1), end)
+        return -1 < opens < start + matched.index(gap)
     if _FOUR_FOUR_ACROSS.fullmatch(matched) is not None:
         return _near(text, start, end, _CARD_WORDS)
     if gap == "\t" or sum(character.isdigit() for character in matched) < 10:
@@ -3505,6 +3508,8 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         before = text[max(0, start - 2) : start]
         if "+" in before or "(" in before or "+" in matched or "(" in matched:
             return False
+        if _two_cells(text, start, end, matched):
+            return True
         # Part of a longer run of digit groups ("4111 1111 1111 1111"): the run may be a card
         # or a phone the patterns split, so it is not judged by this piece alone.
         if _DIGIT_NEXT_BEFORE.search(text, max(0, start - 2), start) or _DIGIT_NEXT_AFTER.match(text, end):
@@ -3526,6 +3531,15 @@ def _lookalike(text: str, span: _Span, about: Optional[_WordsAbout] = None) -> b
         # Next to a card word it is still replaced, typo or not.
         # A time in milliseconds passes Luhn one time in ten, and no card of 13 digits starts with 1.
         digits = "".join(character for character in matched if character.isdigit())
+        # The cells of a table: numbers with one space between them, in no groups of a card.
+        cells = matched.split()
+        if "-" not in matched and all(map(str.isdigit, cells)) and not _groups_of_a_card(list(map(len, cells))):
+            return (
+                _LONG_PHONE_IN_GROUPS.fullmatch(matched.rstrip()) is None
+                and _MOBILE_WITH_COUNTRY_CODE.fullmatch(matched) is None
+                and len(digits) >= _CARD_MIN_DIGITS
+                and not about.near(start, end, _CARD_WORDS)
+            )
         return (
             _LONG_PHONE_IN_GROUPS.fullmatch(matched.rstrip(" -")) is None
             and _MOBILE_WITH_COUNTRY_CODE.fullmatch(matched) is None
@@ -3569,6 +3583,40 @@ _DIGITS_AFTER = re.compile(r"(?:[ ]?" + _DASH + r"?[0-9]){1,23}")
 _NOT_IN_A_WORD = re.compile(_ASCII_RIGHT_BOUNDARY)
 
 
+_TWO_NUMBERS = re.compile(r"[1-9][0-9]{0,18} [1-9][0-9]{0,18}")
+
+
+def _whole_numbers(words: List[str]) -> List[str]:
+    """The first of `words` up to one that is no whole number, as a table writes one."""
+    numbers = []
+    for word in words:
+        if not (word.isascii() and word.isdigit()) or (word[0] == "0" and word != "0"):
+            break
+        numbers.append(word)
+    return numbers
+
+
+def _two_cells(text: str, start: int, end: int, matched: str) -> bool:
+    """Whether a phone shape is two cells in a row of at least four whole numbers: "5357 570 8742833 15567"."""
+    if _TWO_NUMBERS.fullmatch(matched) is None:
+        return False
+    before, after = text[max(0, start - 80) : start].rpartition("\n")[2], text[end : end + 80].partition("\n")[0]
+    row = [
+        *(_whole_numbers(before.split()[::-1])[::-1] if before.endswith(" ") else []),
+        *matched.split(),
+        *(_whole_numbers(after.split()) if after.startswith(" ") else []),
+    ]
+    return len(row) > 3 and not _groups_of_a_card(list(map(len, row)))
+
+
+def _groups_of_a_card(lengths: List[int]) -> bool:
+    """Whether somebody writes a card in groups of so many digits: in one run, 4-4-4-4, 4-6-5 or 8-8.
+    The columns of `df` and `ps aux` ("264212084 11912392", "5 1865252 744920") are no such groups."""
+    if len(lengths) < 2 or lengths in ([8, 8], [4, 6, 4], [4, 6, 5]):
+        return True
+    return len(lengths) > 3 and set(lengths[:-1]) == {4} and lengths[-1] <= 7
+
+
 def _card_inside(text: str, span: _Span) -> Optional[_Span]:
     """The card number inside a card-shaped `span` that is no card as a whole, or None.
 
@@ -3609,6 +3657,10 @@ def _card_inside(text: str, span: _Span) -> Optional[_Span]:
             if stray_after > _MAX_STRAY_DIGITS or (stray_before and stray_after):
                 continue
             if last == len(groups) - 1 and not whole:
+                continue
+            if last > first and not _groups_of_a_card(
+                [groups[first][1] - at, *(right - left for left, right in groups[first + 1 : last]), _at + 1 - groups[last][0]]
+            ):
                 continue
             # A card with nothing glued to it counts at any length, as one that stands alone does.
             alone = known_issuer and not stray_before and not stray_after
