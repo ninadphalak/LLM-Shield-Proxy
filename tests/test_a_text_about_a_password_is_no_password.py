@@ -156,6 +156,36 @@ def test_a_list_of_accounts_is_no_language_file() -> None:
     assert "I love my" not in text
 
 
+WITHOUT_THE_WORD = {"login": "Log in", "email": "Email address", "forgot": "Forgot something?", "welcome": "Welcome back!", "save": "Save changes",
+                    "sent": "We have sent you an email", "error": "Something went wrong", "name": "Your name here", "terms": "Terms of use"}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ("password", "wifi_password", "api_token", "secret"))
+@pytest.mark.parametrize("password", ("Sunny Porch 42", "Sunny porch 42", "Blue horse 7", "42 Blue horses", "Old red barn 365", "Sonnige Veranda 42", "Солнце лошадь 42"))
+def test_a_few_words_with_a_number_are_replaced_in_a_language_file(password: str, name: str) -> None:
+    text = json.dumps({**WITHOUT_THE_WORD, name: password, "help": "Need help?"}, ensure_ascii=False, indent=2)
+    hidden = sent(text)
+    assert password not in hidden
+    assert hidden.count("\n") == text.count("\n") and "We have sent you an email" in hidden
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "Choose what nobody knows",  # no number
+        "At least 8 characters",
+        "Min 8 characters",
+        "Step 2: new password",
+        "Passwort in 5 Minuten ändern",
+        "Wir haben dir vor 5 Minuten geschrieben",  # more than four words
+        "Noch {count} Versuche",
+    ),
+)
+def test_other_texts_of_a_language_file_go_out_as_written(value: str) -> None:
+    text = json.dumps({**WITHOUT_THE_WORD, "password": value, "help": "Need help?"}, ensure_ascii=False, indent=2)
+    assert sent(text) == text
+
+
 @pytest.mark.parametrize("call", ("Hash::make('{}')", "\\Hash::make('{}')", "Crypt::encryptString('{}')"))
 def test_the_password_inside_a_call_is_replaced_and_the_call_stays(call: str) -> None:
     line = f"'password' => {call},"

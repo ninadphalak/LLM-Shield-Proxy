@@ -25,8 +25,11 @@ synthetic text.
 - **Some bare numbers.** An SSN without dashes (`536228147`) or a phone number of seven, eight or nine
   digits is sent when no SSN, tax, phone or card word is near it.
 - **A password of letters only in a sentence**, such as "my password is sunshine". One with digits
-  ("my password is hunter2X9!") is found from 1.18.0, and so is any password after a label
+  ("my password is hunter2X9!") is found from 1.18.0, and so is a password after a label
   (`password: sunshine`).
+- **A password that reads like a text of an app**, such as `"token": "My secret horse"`, or
+  `"Correct horse battery staple"` inside a language file. Two to four words with a number
+  (`"Sunny porch 42"`) are replaced there too.
 - **Some dates of birth and addresses.** A date of birth is found only right after a label
   such as `DOB:`. A postal address is found only in the US shape, with a house number and a street
   type, or as a PO box, and from 1.18.0 as it is written in Germany, France, Italy, Spain, the
