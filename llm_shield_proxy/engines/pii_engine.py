@@ -124,6 +124,20 @@ from llm_shield_proxy.engines.national_ids import (
     dni_stand_in,
 )
 from llm_shield_proxy.engines.redaction_choices import ENCODED_TYPES, NEVER_ALLOWED_TYPES
+from llm_shield_proxy.engines.remaining_vat_numbers import (
+    OTHER_VAT_AFTER_LABEL,
+    OTHER_VAT_ANY,
+    OTHER_VAT_COUNTRIES,
+    OTHER_VAT_GATE,
+    OTHER_VAT_LABEL,
+    OTHER_VAT_LABEL_PARTS,
+    OTHER_VAT_NAME,
+    OTHER_VAT_WITH_COUNTRY_CODE,
+    eu_vat_stand_in,
+    other_vat_after_label,
+    other_vat_check_ok,
+    other_vat_with_country_code,
+)
 from llm_shield_proxy.engines.reply_urls import note_own_urls
 from llm_shield_proxy.engines.vat_numbers import (
     VAT_AFTER_LABEL,
@@ -2111,6 +2125,20 @@ _ADDRESS_GATE = re.compile(r"\d[A-Za-z]?[ ][A-Z]")
 _PO_BOX_GATE = re.compile(r"(?i:box)[ ]{1,2}#?\d")
 
 
+class _LabeledNumberOfTwo(_LabeledNumber):
+    """A _LabeledNumber that either of two settings turns off: its own (`setting`) and `needs_too`."""
+
+    __slots__ = ("own", "needs_too")
+
+    @property  # type: ignore[override]
+    def setting(self) -> str:
+        return self.own if getattr(settings, self.needs_too) else self.needs_too
+
+    @setting.setter
+    def setting(self, name: str) -> None:
+        self.own, self.needs_too = name.split()
+
+
 def _address_value(value: str, pattern: re.Pattern[str]) -> Optional[Tuple[int, int]]:
     """The address in `value` as (0, end), or None.
 
@@ -2365,6 +2393,16 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ("POSTAL_ADDRESS", _Checked(_ADDRESS_PATTERN, ("",), lambda value: _address_value(value, _ADDRESS_PATTERN), _ADDRESS_GATE)),
     ("POSTAL_ADDRESS", _EuropeanAddresses()),
     ("POSTAL_ADDRESS", _Checked(_PO_BOX_PATTERN, ("",), lambda value: _address_value(value, _PO_BOX_PATTERN), _PO_BOX_GATE)),
+    # VAT numbers of the other 21 member states (DETECT_OTHER_EU_VAT_NUMBERS). Last of the VAT_NUMBER patterns:
+    # eu_vat_stand_in then makes the stand-ins of all of them (_MADE_UP_NUMBERS).
+    ("VAT_NUMBER", _WholeNumber(
+        OTHER_VAT_WITH_COUNTRY_CODE, OTHER_VAT_COUNTRIES, other_vat_with_country_code, OTHER_VAT_GATE, eu_vat_stand_in,
+    )),
+    ("VAT_NUMBER", _LabeledNumberOfTwo(
+        OTHER_VAT_AFTER_LABEL, other_vat_after_label, eu_vat_stand_in, parts=OTHER_VAT_LABEL_PARTS, label=OTHER_VAT_LABEL,
+        name=OTHER_VAT_NAME, number=OTHER_VAT_ANY, valid=other_vat_check_ok,
+        setting="DETECT_OTHER_EU_VAT_NUMBERS DETECT_VAT_NUMBERS",
+    )),
 ]
 
 # The types of the _WholeNumber patterns, each with the maker of its stand-ins. A label can give one away, so
@@ -5133,6 +5171,10 @@ class PIIEngine:
         if metered and not formats_of_1_8:
             found = raw_spans
             raw_spans = _without_hashes_and_ids(text, raw_spans)
+            if choices is not None and choices.disabled:
+                # Turned off, "CVR 12345678" is an ordinary number: nothing else there makes it a phone.
+                off = _WHOLE_NUMBER_TYPES.intersection(choices.disabled)
+                raw_spans = [span for span in raw_spans if span[2] not in off]
             raw_spans = _without_lookalikes(text, raw_spans)
             if left is not None and raw_spans is not found:
                 left += _left_as_written(text, found, raw_spans)
