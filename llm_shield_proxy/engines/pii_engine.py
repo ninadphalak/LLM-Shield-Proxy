@@ -1954,6 +1954,18 @@ _MONTH_NAME = (
     r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
 )
 _DAY_ORDINAL = r"\d{1,2}(?:st|nd|rd|th)?"
+# The months in German, French, Italian, Spanish, Dutch and Polish (the form after a day), and a day as it
+# is written before them: "12. M\u00e4rz 1980", "1er mars 1980", "12 de marzo de 1980", "12 marca 1980".
+_EU_MONTH_NAME = (
+    r"(?:j\u00e4nner|januar[iy]?|janvier|gennaio|enero|stycznia|februar[iy]?|f[e\u00e9]vrier|febbraio|febrero|lutego|"
+    r"m\u00e4rz|maerz|mars|marzo|maart|marca|april[e]?|avril|abril|kwietnia|mai|maggio|mayo|mei|maja|"
+    r"juni|juin|giugno|junio|czerwca|juli|juillet|luglio|julio|lipca|august|ao[u\u00fb]t|agosto|augustus|sierpnia|"
+    r"septemb(?:er|re)|settembre|sep?tiembre|wrze[s\u015b]nia|oktober|octobre|ottobre|octubre|pa[z\u017a]dziernika|"
+    r"novemb(?:er|re)|noviembre|listopada|dezember|d[e\u00e9]cembre|dicembre|diciembre|december|grudnia|"
+    r"(?:jan|janv|gen|ene|sty|feb|f[e\u00e9]vr?|lut|m\u00e4r|mrt|mar|apr|avr|abr|kwi|mag|cze|jun|giu|jul|juil|lug|lip|"
+    r"aug|ago|sie|sept?|sett?|set|wrz|okt|oct|ott|pa[z\u017a]|nov|lis|dez|d[e\u00e9]c|dic|gru)\.?)"
+)
+_EU_DATE = r"\d{1,2}(?:\.|er|[\u00ba\u00b0])? (?:de |di )?" + _EU_MONTH_NAME + r",?(?: (?:del? )?\d{4})?"
 _DOB_DATE = (
     r"(?P<date>"
     r"\d{1,2}(?P<s1>[/.-])\d{1,2}(?P=s1)(?:\d{4}|\d{2})"  # 03/12/1980, 12.03.80
@@ -1962,30 +1974,66 @@ _DOB_DATE = (
     r"|" + _MONTH_NAME + r" " + _DAY_ORDINAL + r"(?:,? \d{4})?"  # March 12, 1980; Mar 12
     r"|" + _DAY_ORDINAL + r"(?: of)? " + _MONTH_NAME + r",?(?: \d{4})?"  # 12 March 1980
     r"|\d{1,2}-" + _MONTH_NAME + r"-(?:\d{4}|\d{2})"  # 12-Mar-1980
+    r"|" + _EU_DATE +
+    r"|(?P<spaced>\d{1,2}\. \d{1,2}\. ?\d{4})"  # 12. 3. 1980
     r")"
+)
+# The labels in the same six languages. A person is also "born in" a place before the date: "nato a Reggio
+# Emilia (RE) il 12/03/1980", "n\u00e9e \u00e0 Paris le 12 mars 1980", "geboren in Bad Tolz am 12.03.1980".
+_PLACE_OF_BIRTH = (
+    r"(?: (?:a|ad|\u00e0|au|in|en|te|w|we) [^\W\d_][^\W\d_'\u2019-]{1,24}(?:[ '\u2019-][^\W\d_][^\W\d_.]{0,24}){0,3}(?: \([a-z. -]{2,20}\))?,?)?"
+)
+_EU_DOB_LABEL = (
+    r"(?:geburts[ _-]?(?:datum|tag)|geb(?:urts)?\.?[ _-]?dat(?:um|\.)?|geboorte[ _-]?dat(?:um|a)|"
+    r"date[ _-]?(?:de[ _-]?)?naissance|data[ _-]?(?:di[ _-]?)?nascita|"
+    r"f(?:echa|\.)?[ _-]?(?:de[ _-]?)?nac(?:imiento|\.)|data[ _-]?ur(?:odzenia|\.)|"
+    r"(?:geboren|geb\.|ur\.)" + _PLACE_OF_BIRTH + r"(?: (?:am|op|den|dnia))?|"
+    r"urodz(?:ony|ona)(?:/a)?(?: si[e\u0119])?" + _PLACE_OF_BIRTH + r"(?: (?:dnia|w dniu))?|"
+    r"urodzi(?:\u0142|\u0142a|la) si[e\u0119]" + _PLACE_OF_BIRTH + r"(?: (?:dnia|w dniu))?|"
+    r"(?<!(?<!\\)[^\W\d_])n(?:\u00e9|\u00e9e|\u00e9\(e\)|\u00e9\u00b7e|ee)" + _PLACE_OF_BIRTH + r" le|"
+    # "la NATO il 12 marzo": in capitals only with the word after it in capitals.
+    r"(?-i:[Nn]at[oa](?:/[oa]|\([oa]\))?(?= )|NAT[OA](?:/[OA])?(?= (?:A|AD|IN|IL) ))" + _PLACE_OF_BIRTH + r" il|"
+    r"(?:nacid[oa](?:/a|\(a\))?|naci[o\u00f3])" + _PLACE_OF_BIRTH + r" el)"
 )
 # The label, then what may stand between it and the date: quotes (a JSON or YAML key), a
 # format hint in brackets, ":", "=", "-", "|", "is" or "was". Every part is bounded.
 _DOB_PATTERN = re.compile(
     _ASCII_LEFT_BOUNDARY
-    + r"(?i:d\.?o\.?b\.?|date[ _-]?of[ _-]?birth|birth[ _-]?date|birthday|born(?: on)?)"
+    + r"(?i:d\.?o\.?b\.?|date[ _-]?of[ _-]?birth|birth[ _-]?date|birthday|born(?: on)?|" + _EU_DOB_LABEL + r")"
     + r"(?:[ \t]{0,3}\((?i:[a-z/. -]){1,12}\))?"
-    + r"(?:\\?[\"'])?[ \t]{0,3}(?:(?:[:=|-]|is|was)[ \t]{0,3})?(?:\\?[\"'])?[ \t]{0,3}"
+    + r"(?:\\?[\"'])?[ \t]{0,3}(?:(?:[:=|-]|is|was|ist|war|lautet|est|\u00e8|es|jest)[ \t]{0,3})?(?:\\?[\"'])?[ \t]{0,3}"
     + r"(?i:" + _DOB_DATE + r")"
     + _ASCII_RIGHT_BOUNDARY
 )
-_DOB_GATE = re.compile(r"(?i:d\.?o\.?b|birth|born)")
+# In text in lower case, some ten times faster than with (?i:...).
+_DOB_GATE = re.compile(
+    r"d\.?o\.?b|b(?:irth|orn)|geb(?:ur|o|\.)|na(?:issance|scita|t[oa][ /(]|c(?:i|\.))|n(?:\u00e9|ee)(?![^\W\d_])|n\u00e9e|ur(?:odz|\. ?[0-9])"
+)
+# "am 12.03.1980 in Bonn geboren", "op 12 maart 1980 te Breda geboren": in German and Dutch the date comes first.
+_DOB_BEFORE_LABEL = re.compile(
+    _ASCII_LEFT_BOUNDARY + r"(?i:" + _DOB_DATE + _PLACE_OF_BIRTH + r" geboren)" + _ASCII_RIGHT_BOUNDARY
+)
+_DOB_BEFORE_GATE = re.compile(" geboren")
 
 
 def _valid_day_month(day: int, month: int) -> bool:
     return 1 <= month <= 12 and 1 <= day <= 31
 
 
+class _CheckedInLowerCase(_Checked):
+    """A _Checked pattern whose gate is looked for in the text in lower case."""
+
+    __slots__ = ()
+
+    def _possible(self, text: str) -> bool:
+        return any(need in text for need in self.needs) and self.gate.search(text.lower()) is not None
+
+
 def _dob_value(value: str) -> Optional[Tuple[int, int]]:
     """The date in `value`, a label and a date, as (start, end), or None when it is no date."""
     if not settings.DETECT_DATES_OF_BIRTH:
         return None
-    found = _DOB_PATTERN.fullmatch(value)
+    found = _DOB_PATTERN.fullmatch(value) or _DOB_BEFORE_LABEL.fullmatch(value)
     if found is None:
         return None
     date = found.group("date")
@@ -2000,6 +2048,9 @@ def _dob_value(value: str) -> Optional[Tuple[int, int]]:
     elif date.isdigit():  # YYYYMMDD
         year = int(date[:4])
         valid = _valid_day_month(int(date[6:]), int(date[4:6]))
+    elif found.group("spaced"):
+        valid = _valid_day_month(*numbers[:2])
+        year = numbers[2]
     else:  # a day and a month name, perhaps a year
         valid = 1 <= numbers[0] <= 31
         year = numbers[1] if len(numbers) > 1 else 0
@@ -2283,7 +2334,8 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     ("SECRET_KEY", _LABELED_KEYS),
     # A date of birth after its label, and a postal address (DETECT_DATES_OF_BIRTH,
     # DETECT_POSTAL_ADDRESSES). Two HIPAA Safe Harbor identifiers with no fixed digit shape.
-    ("DATE_OF_BIRTH", _Checked(_DOB_PATTERN, ("",), _dob_value, _DOB_GATE)),
+    ("DATE_OF_BIRTH", _CheckedInLowerCase(_DOB_PATTERN, ("",), _dob_value, _DOB_GATE)),
+    ("DATE_OF_BIRTH", _CheckedInLowerCase(_DOB_BEFORE_LABEL, (" geb", " GEB", " Geb"), _dob_value, _DOB_BEFORE_GATE)),
     ("POSTAL_ADDRESS", _Checked(_ADDRESS_PATTERN, ("",), lambda value: _address_value(value, _ADDRESS_PATTERN), _ADDRESS_GATE)),
     ("POSTAL_ADDRESS", _Checked(_PO_BOX_PATTERN, ("",), lambda value: _address_value(value, _PO_BOX_PATTERN), _PO_BOX_GATE)),
 ]
