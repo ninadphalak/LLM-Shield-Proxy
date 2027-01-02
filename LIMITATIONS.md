@@ -77,10 +77,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   An underscore counts as a letter here, so a value joined to a word by an underscore
   (`w2_219-09-1000.pdf`, `customer_4556737586899855`) is not found either, and neither is an
   SSN split by a line break.
-  A JSON escape written as text (`\n`, `\t`, `\u00e9`) counts as a boundary. A value that could
-  also start on the escape letter, such as an email, is replaced together with the escape.
-  After an escaped backslash (a path that ends in a backslash, then `\n`) the escape is not
-  read as one, so a value right after it is not found, in text or in decoded text.
+  A JSON escape written as text (`\n`, `\t`, `\u00e9`) counts as a boundary, with any number of
+  backslashes before the letter, as in source code inside a tool call. A value that could also
+  start on the escape letter, such as an email, leaves a `\n`, `\r` or `\t` in place, but is replaced
+  together with any other escape, and with the letter after a drive, a network share or a domain
+  name in capitals (`CORP\nancy@example.com`).
   `tests/test_detector_coverage_table.py` lists every such case it checks.
 - An email address with letters outside ASCII is found whole, in the name (`müller@example.com`) and in the
   domain (`info@müller.de`). Two forms are not. A domain in a script that writes no spaces between words

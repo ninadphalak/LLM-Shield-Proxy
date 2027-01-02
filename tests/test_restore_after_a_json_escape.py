@@ -5,7 +5,11 @@ character before a value, so the SSN in `{"note": "Applicant:\\n219-09-9999"}` i
 its placeholder sits right after the "n". Restoring read the "n" as a word character before the
 placeholder and left it in place: /v1/guard/rehydrate and a tool call that was not streamed gave
 the client the made-up value, with no error. Plain text keeps its word boundary: a placeholder
-glued to a letter, or after an escaped backslash and an "n", is still not restored.
+glued to a letter is still not restored.
+
+A model that writes a file with an escape in it (`print("Contact:\\n...")`, or JSON) sends two backslashes
+and an "n" in its tool arguments. Those are the escape one level further in, so a placeholder after them is
+restored too: before 1.18.0 the file got the made-up value.
 """
 
 from __future__ import annotations
@@ -37,9 +41,10 @@ LEFT = {
     "u00a0": (BS + "u00a0", True),
     "u00A0-upper": (BS + "u00A0", True),
     "three-backslashes-n": (BS * 3 + "n", True),
-    # An escaped backslash, then an "n": the "n" is a letter, as in plain text.
-    "escaped-backslash-then-n": (BS * 2 + "n", False),
-    "escaped-backslash-then-u00a0": (BS * 2 + "u00a0", False),
+    # An escape inside the text that the string holds, such as source code.
+    "escaped-backslash-then-n": (BS * 2 + "n", True),
+    "escaped-backslash-then-u00a0": (BS * 2 + "u00a0", True),
+    "four-backslashes-n": (BS * 4 + "n", True),
     "letter": ("x", False),
     "digit": ("7", False),
     "space": (" ", True),
@@ -274,9 +279,7 @@ def test_streamed_tool_call_gets_the_original_after_an_escape(httpx_mock, cut):
 
 # --- A long backslash run at the end of a chunk. ---
 # The stream holds at most 64 backslashes. A longer run used to be emitted whole, and the "n"
-# in the next chunk then arrived with no backslash before it, so the placeholder stayed even
-# when the run was odd and the escape real. Only odd or even decides it: the hold keeps a tail
-# that is odd or even as the whole run is.
+# in the next chunk then arrived with no backslash before it, so the placeholder stayed.
 
 
 @pytest.mark.parametrize("run", [63, 64, 65, 66, 129, 130])
@@ -289,8 +292,7 @@ def test_guard_stream_restores_after_a_long_backslash_run_split_before_the_lette
 
     emissions = _drive_stream([first, second], headers)
 
-    # An odd run ends with a real "\n"; an even one with an escaped backslash and a letter.
-    assert "".join(emissions) == (reply.replace(placeholder, SSN) if run % 2 else reply)
+    assert "".join(emissions) == reply.replace(placeholder, SSN)
     # The hold stays bounded: at most 64 backslashes wait for the next chunk.
     assert len(first) - len(emissions[0]) <= 64
 
@@ -305,9 +307,8 @@ def test_guard_stream_restores_after_a_backslash_run_spread_over_three_chunks(gu
 
     emissions = _drive_stream(chunks, headers)
 
-    # Byte for byte the reply, no backslash lost or repeated, with the placeholder restored
-    # only when the whole run is odd.
-    assert "".join(emissions) == (reply.replace(placeholder, SSN) if sum(pieces) % 2 else reply)
+    # Byte for byte the reply, no backslash lost or repeated, with the placeholder restored.
+    assert "".join(emissions) == reply.replace(placeholder, SSN)
 
 
 @pytest.mark.parametrize("run", [65, 66, 129, 130])
@@ -320,7 +321,7 @@ def test_guard_stream_restores_after_a_long_run_before_a_u_escape(guard, run, cu
 
     emissions = _drive_stream([reply[:at], reply[at:]], headers)
 
-    assert "".join(emissions) == (reply.replace(placeholder, SSN) if run % 2 else reply)
+    assert "".join(emissions) == reply.replace(placeholder, SSN)
 
 
 @pytest.mark.parametrize("run", [65, 66, 129])
@@ -341,5 +342,4 @@ def test_streamed_tool_call_gets_the_original_after_a_long_backslash_run(httpx_m
     assert response.status_code == 200
     placeholder = _placeholder_sent(httpx_mock.get_requests()[0])
     arguments = '{"note": "Applicant:' + BS * run + "n" + placeholder + '"}'
-    expected = arguments.replace(placeholder, SSN) if run % 2 else arguments
-    assert _arguments_the_client_got(response.text) == expected
+    assert _arguments_the_client_got(response.text) == arguments.replace(placeholder, SSN)

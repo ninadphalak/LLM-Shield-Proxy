@@ -102,10 +102,12 @@ def test_a_word_character_before_a_value_still_blocks_it():
     assert _found("C:" + BS + "x ab123-45-6789") == []
 
 
-def test_an_escaped_backslash_then_a_letter_is_not_an_escape():
-    # Decoded JSON "\\n": a backslash, then the letter n. The n is part of what follows.
+def test_after_an_escaped_backslash_a_value_is_found_whatever_the_letter_is():
+    """JSON text writes the "\\n" of source code with two backslashes, and a path too. The engine takes the
+    letter with a value that can start on it; keep_escapes tells the two apart."""
     assert _found(BS + BS + "njohn@example.com") == ["njohn@example.com"]
-    assert _found(BS + BS + "n123-45-6789") == []
+    assert _found(BS + BS + "n123-45-6789") == ["123-45-6789"]
+    assert _found(BS * 4 + "n415-555-2671") == ["415-555-2671"]
     assert _found(BS + BS + "u1234@example.com") == ["u1234@example.com"]
 
 
