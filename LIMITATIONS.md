@@ -583,8 +583,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   seven digits or more (other separators, brackets or none, with or without the country code), IBANs (with
   or without blanks, small letters) and e-mail addresses (capitals, `%40`, a backslash
   before a dot). Not recognised are:
-  - A part of a value: "card ending in 4242", `**** 4242`, the area code, the name or the domain of an
-    e-mail address alone. The reader sees that part of the made-up value.
+  - A part of a value: the area code, the name or the domain of an e-mail address alone, the first digits
+    of a card. The reader sees that part of the made-up value. The last four digits of a card are right:
+    a made-up card ends in the same four, so the provider sees them. That holds for a number with a valid
+    check digit, written without separators or in the groups of a card.
   - A value in words or changed: "ana at example dot com", a date in another order, the next IP address
     or its network (`/24`), a name in capitals.
   - A number with another number right beside it (`12-415.555.0132`, `4155550132-22`), and one of seven to

@@ -268,8 +268,8 @@ def _synthetic_for(fake: Any, entity_type: str, seed: int) -> str:
 
 
 # Which shape a built-in type's stand-in may keep: the hex of a secret, the digits of a phone
-# number or a digit run. The names are matched exactly. An IBAN has `_same_iban` and a token with
-# a known prefix `_same_token`. Every other type (a name, an e-mail address, an SSN, an IP address, a card, a password, an encoded or a custom type,
+# number or a digit run. The names are matched exactly. A card has `_same_last_four`, an IBAN
+# `_same_iban` and a token with a known prefix `_same_token`. Every other type (a name, an e-mail address, an SSN, an IP address, a password, an encoded or a custom type,
 # whatever its name holds) gets the stand-in of its type: the shape of a password or of a
 # custom value could tell what it is made of.
 _KEPT_SHAPE = {  # nosec B105 - type names and shapes, not a password
@@ -467,6 +467,29 @@ def _same_phone(original: str, seed: int) -> Optional[str]:
 _IBAN_CHARACTERS = re.compile(r"[A-Za-z]{2}[0-9]{2}[-. 0-9A-Za-z]{1,60}")
 
 
+# A card number as it is written: no separators, groups of four, or the 4-6-5 and 4-6-4 of Amex and Diners.
+_WRITTEN_CARD = re.compile(r"[0-9]{13,19}|[0-9]{4}([ -])(?:[0-9]{4}\1[0-9]{4}\1[0-9]{1,7}|[0-9]{6}\1[0-9]{4,5})")
+
+
+def _same_last_four(original: str, seed: int) -> Optional[str]:
+    """A made-up card of 16 digits that ends in the last four of `original`, or None when that is no card.
+
+    A receipt and a support chat name a card by these four, and the model is asked for them. The digit
+    before them is another one, so no more than four match, and the length says nothing of the issuer."""
+    if not _WRITTEN_CARD.fullmatch(original):
+        return None
+    digits = re.sub(r"[^0-9]", "", original)
+    if not _looks_like_card(digits):
+        return None
+    rng = random.Random(seed)  # nosec B311 noqa: S311 - synthetic identifier, not crypto
+    while True:
+        start = "4" + "".join(rng.choices("0123456789", k=10))
+        # One digit of the ten makes the check digit right, whatever the last four are.
+        card = next(each for check in "0123456789" if _looks_like_card(each := start + check + digits[-4:]))
+        if card[-5] != digits[-5]:
+            return card
+
+
 def _same_iban(original: str, seed: int) -> Optional[str]:
     """Another IBAN of the same country and length, with valid check digits, without spaces.
 
@@ -577,6 +600,8 @@ def _stand_in(fake: Any, entity_type: str, seed: int, original: str) -> str:
         return phone
     if entity_type in _MADE_UP_NUMBERS:
         return _MADE_UP_NUMBERS[entity_type](_LEADING_JSON_ESCAPES.sub("", original), seed)
+    if entity_type == "CREDIT_CARD" and (card := _same_last_four(_LEADING_JSON_ESCAPES.sub("", original), seed)):
+        return card
     if entity_type == "IBAN" and (iban := _same_iban(original, seed)):
         return iban
     if entity_type in _TOKEN_TYPES and (token := _same_token(original, seed)):
@@ -648,6 +673,14 @@ def _shares_text(stand_in: str, original: str, entity_type: str = "") -> bool:
             # Both have the "00" of the notation, or the country code that a setting keeps.
             same = written[1] if settings.PHONE_STAND_IN_KEEPS_PREFIX else 2 if written[1] and value_digits[:2] == "00" else 0
             value_digits, drawn_digits = value_digits[same:], drawn_digits[same:]
+        if (
+            entity_type == "CREDIT_CARD"
+            and _looks_like_card(value_digits)
+            and value_digits[-4:] == drawn_digits[-4:]
+            and value_digits[-5] != drawn_digits[-5:-4]
+        ):
+            # The last four stay on purpose (see `_same_last_four`).
+            value_digits, drawn_digits = value_digits[:-4], drawn_digits[:-4]
         return any(value_digits[i : i + 4] in drawn_digits for i in range(len(value_digits) - 3))
     return False
 

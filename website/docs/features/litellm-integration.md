@@ -56,6 +56,11 @@ VALID_VIRTUAL_KEYS=sk-shield-demo llm-shield-proxy --host 127.0.0.1 --port 8000
 
 In PowerShell, set `$env:VALID_VIRTUAL_KEYS = "sk-shield-demo"` on its own line first.
 
+**To update later**, update the Shield, not LiteLLM: the detection runs in the Shield, and the guardrail in
+LiteLLM only calls it. With Docker, pull the image again, remove the old container
+(`docker rm -f shield`) and repeat the `docker run` command above. With pip, run
+`pip install -U llm-shield-proxy` and start it again. Your LiteLLM config stays as it is.
+
 `VALID_VIRTUAL_KEYS` is the key LiteLLM will send. `sk-shield-demo` is a made-up value. It
 is acceptable while the Shield listens on `127.0.0.1` only, as it does above. Replace it
 before anything else can reach the port. The Shield needs no provider key on this route:
@@ -85,7 +90,7 @@ curl -s http://127.0.0.1:8000/v1/guard/rehydrate \
 ```
 
 ```
-{"texts":["Email sonya94@example.org about card 4232219968948315767."]}
+{"texts":["Email sonya94@example.org about card 4638318129241111."]}
 {"texts":["Email sarah@example.com about card 4111 1111 1111 1111."]}
 ```
 
