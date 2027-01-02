@@ -548,6 +548,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   before the comma (a `name=` parameter, for example) or in the decoded text: it is forwarded as
   written. A `data:` URI of binary data, an image for example, is forwarded as written too. If
   something is found in the decoded text, the part before the comma loses them.
+- A day, or a day and a time, in one run as the name of a build or a file has them (`v0.0.0-20240606120523-5a60cdf6a761`,
+  `app:20240205-244401`) is sent, unless a phone or card word is near it. Another number in such a name can still be
+  replaced (`app-2173319757-9rv56`, like a US phone), with the letters after it, and comes back in the reply.
 - Identifiers embedded in a URL are redacted like any other span, so a link carrying an email or a
   card-length digit run reaches the provider with that segment replaced. A reply that repeats the
   link exactly gets the original back. A reply that changes it, or that builds a new URL with a
