@@ -170,7 +170,7 @@ FORWARDED = [
     "password: PasswordField,",
     "Password: see below for the rules",
     "Your password: is required",
-    "bypass=123456 compass: N12 passport: X1234567",
+    "bypass=123456 compass: N12 passport: renewed1",
     "keyboard: qwerty123 monkey=banana123",
     "Password: [PASSWORD_1]",
     "password: ref_abcdefgh2345",
