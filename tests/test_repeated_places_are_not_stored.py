@@ -98,7 +98,7 @@ def _reference(text: str, spans: list) -> list:
 def test_overlapping_findings_give_what_the_rule_in_words_gives(monkeypatch):
     # Only the overlap rule: growing over digits, local addresses and the edges come after it.
     monkeypatch.setattr(engine, "_extend_span_over_digit_run", lambda text, end, *_limits, **_options: end)
-    monkeypatch.setattr(engine, "_without_local_addresses", lambda spans: spans)
+    monkeypatch.setattr(engine, "_without_local_addresses", lambda _text, spans, _networks: spans)
     monkeypatch.setattr(engine, "_at_its_edges", lambda span: span)
     rng = random.Random(5)
     types = ["PASSWORD", "SECRET_KEY", "EMAIL", "SSN", "CREDIT_CARD", "PHONE"]
