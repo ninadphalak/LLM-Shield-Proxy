@@ -621,7 +621,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   such as `/users/NAME`; `mailto:` and `tel:` links keep the value, and so does an address that is
   wholly a URL the caller sent (see below). The name of the attribute decides: `href`, `src`,
   `srcset` and `style` on any tag, and others on their own tag, such as `action` on `form`, `data` on
-  `object` and `content` on `meta`. The text of a `<style>` element shows placeholders too. Text
+  `object` and `content` on `meta`. In the text of a `<style>` element a value in `url(`, `src(`,
+  `image(` or `image-set(`, or in a string after one of them or `@import`, shows a placeholder too. Text
   between other tags and attributes such as `title` and `alt` follow the rule above.
 - A value inside the address of a Markdown link or image shows a placeholder, also in a relative link
   such as `/users/NAME`, and so does one in the title of the link or in the address of a definition
