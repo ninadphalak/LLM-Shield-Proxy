@@ -40,6 +40,7 @@ from llm_shield_proxy.core.config import DEFAULT_PROTECTED_PAYLOAD_KEYS as DEFAU
 from llm_shield_proxy.core.config import request_policy_ctx as request_policy_ctx
 from llm_shield_proxy.core.config import settings
 from llm_shield_proxy.core.config_schema import CustomRegexConfig
+from llm_shield_proxy.core.written_text import between, changes
 from llm_shield_proxy.engines import ner_plugin, onnx_names, redaction_choices, scan_cache, sent_values, syntax_hashes
 from llm_shield_proxy.engines.citizen_numbers import (
     BSN,
@@ -2585,10 +2586,9 @@ def normalize_and_desmuggle(text: str) -> str:
 
 
 def _as_written(text: str, normalized: str) -> str:
-    """Text in which nothing was found, as it is forwarded: as the client wrote it.
+    """The text less its invisible characters: what is forwarded, but for the values that are replaced.
 
-    NFKC is for the detectors only: a full-width comma, a circled digit or a ligature in such
-    text is kept. The invisible characters are still removed (INVISIBLE_CHARS_PATTERN): they
+    NFKC is for the detectors only: a full-width comma, a circled digit or a ligature is kept. The invisible characters are still removed (INVISIBLE_CHARS_PATTERN): they
     can carry a value no detector reads, such as ASCII written in tag characters.
     `normalized` is normalize_and_desmuggle(text); when it equals `text`, so does the result.
     """
@@ -2852,15 +2852,17 @@ def _find_known(known: KnownValues, text: str, decoded: Optional[DecodedCopy]) -
     return spans if decoded is None else joined(text, spans, decoded.spans(known.find(decoded.text)))
 
 
-def _with_tokens(text: str, spans: List[_Span], tokens: List[str]) -> str:
-    pieces: List[str] = []
-    cursor = 0
-    for (start, end, _entity_type, _matched_text), token in zip(spans, tokens):
-        pieces.append(text[cursor:start])
-        pieces.append(token)
-        cursor = end
-    pieces.append(text[cursor:])
-    return "".join(pieces)
+def _with_tokens(text: str, spans: List[_Span], tokens: List[str], written: str) -> str:
+    """`text`, which the detectors read, with `tokens` for `spans`, and the rest as it stands in `written`."""
+    starts = [0, *(span[1] for span in spans)]
+    ends = [*(span[0] for span in spans), len(text)]
+    changed = changes(written, text, normalize_and_desmuggle) if written != text else []
+    if changed:
+        rest = between(text, zip(starts, ends), changed)
+    else:
+        rest = [text[start:end] for start, end in zip(starts, ends)]
+    pieces = [piece for pair in zip(rest, tokens) for piece in pair]
+    return "".join([*pieces, rest[-1]])
 
 
 def _note_json_written(text: str, spans: List[_Span], vault: Any, restorable: bool) -> None:
@@ -2870,11 +2872,12 @@ def _note_json_written(text: str, spans: List[_Span], vault: Any, restorable: bo
             vault.note_json_written(values)
 
 
-def _request_text(text: str, spans: List[_Span], tokens: List[str], vault: Any, restorable: bool) -> str:
-    """What the provider gets for `text`. `tokens` as the vault gave them: keep_json quotes here only."""
-    sent = _with_tokens(text, *keep_json(text, spans, tokens))
+def _request_text(text: str, spans: List[_Span], tokens: List[str], written: str, vault: Any, restorable: bool) -> str:
+    """What the provider gets for `written`, read as `text`. `tokens` as the vault gave them: keep_json
+    quotes here only."""
+    sent = _with_tokens(text, *keep_json(text, spans, tokens), written)
     if restorable:
-        note_own_urls(vault, text, sent)
+        note_own_urls(vault, written, sent)
     return sent
 
 
@@ -4476,6 +4479,7 @@ class _ReadText:
 
     sent: str
     working: str
+    written: str
     spans: List[_Span]
     tokens: List[str]
     restorable: bool
@@ -5299,9 +5303,8 @@ class PIIEngine:
         would scan the text, and charge the request's scan budget, twice.
 
         The detectors read the text normalised (normalize_and_desmuggle), so a value in
-        full-width digits or with a zero-width space inside is found. Text in which nothing
-        is found goes out as written, less the invisible characters (_as_written). Text in
-        which something is found goes out normalised, with the stand-ins in it.
+        full-width digits or with a zero-width space inside is found. What is no such value goes
+        out as written, less the invisible characters (_as_written).
         """
         if not text:
             return text, 0
@@ -5337,17 +5340,18 @@ class PIIEngine:
         tokens = [mint(matched_text, entity_type) for _start, _end, entity_type, matched_text in reversed(spans)]
         tokens.reverse()
         _note_json_written(working_text, spans, vault, restorable)
+        written = _as_written(text, working_text)
         if not spans:
-            sent = _as_written(text, working_text)
+            sent = written
         elif metered:
-            sent = _request_text(working_text, spans, tokens, vault, restorable)
+            sent = _request_text(working_text, spans, tokens, written, vault, restorable)
         else:
-            sent = _with_tokens(working_text, *keep_json(working_text, spans, tokens))
+            sent = _with_tokens(working_text, *keep_json(working_text, spans, tokens), written)
         budget = _scan_budget.get()
         if known is not None and budget is not None:
             if not budget.texts:
                 budget.known_before = known.added
-            budget.texts.append(_ReadText(sent, working_text, spans, tokens, restorable, decoded))
+            budget.texts.append(_ReadText(sent, working_text, written, spans, tokens, restorable, decoded))
         return sent, len(spans)
 
     def replace_values_found_later(self, body: Any, vault: Any) -> Any:
@@ -5373,7 +5377,7 @@ class PIIEngine:
             mint = _token_minter(vault, text.restorable)
             tokens = [minted.get(span[:2]) or mint(span[3], span[2]) for span in spans]
             _note_json_written(text.working, spans, vault, text.restorable)
-            rebuilt[id(text.sent)] = _request_text(text.working, spans, tokens, vault, text.restorable)
+            rebuilt[id(text.sent)] = _request_text(text.working, spans, tokens, text.written, vault, text.restorable)
         # Found by the string object itself, so an equal string at a place no text is read from stays.
         holder = [body]
         nodes: List[Any] = [holder] if rebuilt else []

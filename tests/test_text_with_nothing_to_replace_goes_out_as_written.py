@@ -5,7 +5,7 @@ so a value written in full-width digits or with a zero-width space inside is sti
 that normalised copy was also what the provider got when nothing was found in it: a full-width
 comma became an ASCII comma, a circled digit a plain digit, a ligature two letters. Now such text
 goes out as written, apart from the invisible characters the proxy strips from all request text.
-Text in which something is found is sent in its normalised form, as before.
+A text in which something is found does so too, but for the value: tests/test_text_around_a_value_stays_as_written.py.
 """
 
 from __future__ import annotations
@@ -114,13 +114,13 @@ def test_a_value_hidden_by_unicode_is_still_found_and_restored(httpx_mock, monke
     assert restored.startswith("seen ") and f"[{tag}_1]" not in restored
 
 
-def test_text_with_a_finding_is_sent_in_normalised_form_as_before(httpx_mock, monkeypatch):
+def test_text_with_a_finding_is_sent_as_written_but_for_the_value(httpx_mock, monkeypatch):
     _tag_mode(monkeypatch)
     text = "你好，我的邮箱是 john@example.com！谢谢①"
 
     sent, _ = _chat(httpx_mock, text)
 
-    assert sent["messages"][0]["content"] == "你好,我的邮箱是 [EMAIL_1]!谢谢1"
+    assert sent["messages"][0]["content"] == "你好，我的邮箱是 [EMAIL_1]！谢谢①"
 
 
 def test_guard_texts_with_nothing_to_replace_come_back_as_written(monkeypatch):
@@ -227,7 +227,7 @@ ROUTES = {
     [
         (NOTHING_TO_REPLACE["chinese-fullwidth-comma"], NOTHING_TO_REPLACE["chinese-fullwidth-comma"]),
         ("a" + ZWSP + "b ①", "ab ①"),
-        ("mail john＠example.com ①", "mail [EMAIL_1] 1"),
+        ("mail john＠example.com ①", "mail [EMAIL_1] ①"),
     ],
     ids=["nothing-found", "invisible-character", "value-found"],
 )
