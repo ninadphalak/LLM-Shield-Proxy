@@ -20,6 +20,7 @@ except Aider, which stays at a fixed version.
 | [n8n](guides/n8n.md) | The Base URL of its OpenAI credential | Tested with the real client in CI |
 | [Dify](guides/dify.md) | A model plug-in, or the OpenAI-API-compatible provider's URL | Not yet run against the real thing in CI. The plug-in was run once by hand with Dify 1.21.1 |
 | [Claude Code](coding-agents.md#claude-code) | `ANTHROPIC_BASE_URL` | Tested with the real client in CI |
+| [Claude Desktop](guides/claude-desktop.md) | The gateway setting of the app, with an API key | The app: Not yet run against the real thing. Its kinds of request were sent once by hand to the real Claude API |
 | [Continue](coding-agents.md#continue) | `apiBase` in `config.yaml` | CLI: Tested with the real client in CI. Editor extension: Not yet run against the real thing |
 | [Cline](coding-agents.md#cline) | `cline auth` with a base URL | CLI: Tested with the real client in CI. Editor extension: Not yet run against the real thing |
 | [Aider](coding-agents.md#aider) | `OPENAI_API_BASE` | Tested with the real client in CI |
