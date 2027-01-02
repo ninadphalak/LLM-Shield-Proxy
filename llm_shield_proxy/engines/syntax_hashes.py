@@ -7,7 +7,8 @@ itself says what the value is, and pii_engine leaves the characters inside them 
 those detectors only.
 
 A bare digest (32, 40 or 64 hex characters with nothing around it) is not here: many keys
-and tokens are bare hex. A shape next to a key-like word ("api_key", "token=", "Bearer",
+and tokens are bare hex. pii_engine leaves one alone only when the request has it in its own syntax
+before that place (`hashes_in`), so the provider has it already. A shape next to a key-like word ("api_key", "token=", "Bearer",
 "?secret=") is not left alone either, even when it carries a hash prefix.
 """
 
@@ -93,6 +94,8 @@ _PROSE_LABEL = re.compile(r"[ \t][A-Za-z]")
 _BEFORE = 64
 _AFTER = 32
 _VALUE_PADDING = " \t\r\n\"'"
+
+_DIGEST = re.compile(r"(?<![0-9a-f])[0-9a-f]{32,128}(?![0-9a-f])")
 
 # Detectors that read a digest as something it is not. Named formats (keys with a known
 # prefix, emails, private keys, custom patterns) are still found inside these spans.
@@ -184,6 +187,16 @@ def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
         else:
             merged.append((start, end))
     return merged
+
+
+def hashes_in(text: str) -> List[str]:
+    """The whole digests (32 hex digits and more) in what `syntax_hash_regions` finds."""
+    return [digest for start, end in syntax_hash_regions(text) for digest in _DIGEST.findall(text, start, end)]
+
+
+def beside_key_word(text: str, start: int, end: int) -> bool:
+    """Whether a key-like word stands near the value on its line."""
+    return _next_to_key_word(text, start, end, True)
 
 
 def uuid_regions(text: str, is_card: Optional[Callable[[str], bool]] = None) -> List[Tuple[int, int]]:

@@ -513,9 +513,11 @@ reports may add narrower constraints; none should imply a broader assurance than
   package, and a browser in a user agent (`Chrome/131.0.0.0`). A real IPv4 address written in such a place is sent
   too. In a sentence (`version 1.2.3.4`) and in a list of packages (`opencv-python 4.9.0.80`) the number is
   replaced as an IP address. `REDACT_LOOKALIKES=true` replaces it everywhere.
-- Long hex strings, such as git commit hashes in a coding agent's tool results, can be detected
-  as secret keys and replaced. A 40-character hash followed by a space and a digit is replaced
-  together with that digit, and the reply does not get the original back.
+- A long hex string that stands alone, such as the output of `git rev-parse HEAD`, is replaced as a
+  secret key: many keys look like that. The reply gets the original back, also where the model writes
+  only the first seven or more characters. A hash that the same request already sends as
+  `commit <hash>` before that place is sent as written. `git log --oneline` shows only the first
+  characters, so after it the whole hash is still replaced, and the model can say that the two differ.
 - A private network written with its size (`10.0.0.0/16`, `fd00:10:1::/48`, `192.168.4.0 255.255.255.0`) is sent as
   written, so the provider sees how your networks are divided. A single address, a private one too
   (`10.0.0.5`, `10.0.0.5/16`), and a public network are replaced. `REDACT_LOOKALIKES=true` replaces them all. Subnet
@@ -583,8 +585,10 @@ reports may add narrower constraints; none should imply a broader assurance than
   seven digits or more (other separators, brackets or none, with or without the country code), IBANs (with
   or without blanks, small letters) and e-mail addresses (capitals, `%40`, a backslash
   before a dot). Not recognised are:
-  - A part of a value: "card ending in 4242", `**** 4242`, the area code, the name or the domain of an
-    e-mail address alone. The reader sees that part of the made-up value.
+  - A part of a value: the area code, the name or the domain of an e-mail address alone, the first digits
+    of a card. The reader sees that part of the made-up value. The last four digits of a card are right:
+    a made-up card ends in the same four, so the provider sees them. That holds for a number with a valid
+    check digit, written without separators or in the groups of a card.
   - A value in words or changed: "ana at example dot com", a date in another order, the next IP address
     or its network (`/24`), a name in capitals.
   - A number with another number right beside it (`12-415.555.0132`, `4155550132-22`), and one of seven to

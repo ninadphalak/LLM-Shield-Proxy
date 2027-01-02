@@ -471,7 +471,6 @@ PASSWORD = "hunter" + "2X9q"
 TOKEN = "zq8-" + "41" + "-bluebird-7"
 GIVEN_AWAY = {
     "token": (f"the file holds {TOKEN} and no more", f"API_TOKEN={TOKEN}"),
-    "commit": (f"commit {HASH}\nAuthor: A\n\n    Fix it\n", HASH),
     "password": (f"rows:\n1,{PASSWORD},3\n", f"password: {PASSWORD}"),
 }
 
@@ -500,7 +499,7 @@ def echo(chat, httpx_mock):
 @pytest.mark.parametrize("tool", [False, True])
 def test_a_message_stays_as_it_went_out(echo, name, tool, session):
     first, later = GIVEN_AWAY[name]
-    value = {"token": TOKEN, "commit": HASH, "password": PASSWORD}[name]
+    value = {"token": TOKEN, "password": PASSWORD}[name]
     block = [{"type": "tool_result", "tool_use_id": "t", "content": first}] if tool else first
     history = [{"role": "user", "content": block}]
     for question in (later, "and now?", f"again {value}", "bye"):
@@ -515,12 +514,29 @@ def test_a_message_stays_as_it_went_out(echo, name, tool, session):
 
 
 @pytest.mark.parametrize("session", [(), (("X-Session-ID", "s1"),)])
+@pytest.mark.parametrize("tool", [False, True])
+def test_a_hash_of_the_log_gives_nothing_away_where_it_stands_alone(echo, tool, session):
+    """The provider has it from "commit <hash>", so the hash alone goes out as written, and no message changes."""
+    log = f"commit {HASH}\nAuthor: A\n\n    Fix it\n"
+    block = [{"type": "tool_result", "tool_use_id": "t", "content": log}] if tool else log
+    history = [{"role": "user", "content": block}]
+    for question in (HASH, "and now?", f"again {HASH}", "bye"):
+        assert _ask(echo, history, headers=session).status_code == 200
+        history += [{"role": "assistant", "content": f"I see {HASH[:7]}."}, {"role": "user", "content": question}]
+    _ask(echo, history, headers=session)
+    bodies = [body["messages"] for body in echo.bodies]
+    for before, after in zip(bodies, bodies[1:]):
+        assert after[: len(before)] == before
+    assert bodies[-1] == history
+
+
+@pytest.mark.parametrize("session", [(), (("X-Session-ID", "s1"),)])
 def test_in_a_history_from_elsewhere_the_value_is_hidden_everywhere(echo, session):
     for first, later in GIVEN_AWAY.values():
         _ask(echo, [
             {"role": "user", "content": first}, {"role": "assistant", "content": "ok"}, {"role": "user", "content": later}
         ], headers=session)  # fmt: skip
-    for body, value in zip(echo.bodies, (TOKEN, HASH, PASSWORD)):
+    for body, value in zip(echo.bodies, (TOKEN, PASSWORD), strict=True):
         assert value not in json.dumps(body)
 
 
