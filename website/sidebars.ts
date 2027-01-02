@@ -49,6 +49,7 @@ const sidebars: SidebarsConfig = {
         'openwebui-langchain-recipe',
         'guides/python-call',
         'guides/open-webui',
+        'guides/claude-desktop',
         'guides/n8n',
         'guides/dify',
         'guides/openrouter',
