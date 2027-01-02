@@ -1187,7 +1187,8 @@ class Settings(BaseSettings):
         default=True,
         description=(
             "Replace as DATE_OF_BIRTH a date written right after a label that says it is a date "
-            "of birth (DOB, D.O.B., date of birth, birth date, birthdate, birthday, born, born on) "
+            "of birth (DOB, D.O.B., date of birth, birth date, birthdate, birthday, born, born on, "
+            "and the like in German, French, Italian, Spanish, Dutch and Polish) "
             "in text values and replies. The label stays. A date with no such label is left "
             "alone. False sends dates of birth unchanged, as earlier versions did."
         ),
