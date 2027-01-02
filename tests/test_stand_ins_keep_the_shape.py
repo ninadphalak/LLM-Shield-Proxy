@@ -144,11 +144,11 @@ def test_a_stand_in_the_model_puts_in_tool_call_arguments_is_restored(stream, ht
 
 
 def test_other_values_keep_the_stand_in_of_their_type(httpx_mock, monkeypatch):
-    """E-mail addresses, SSNs, cards, IP addresses, AWS key ids,
+    """E-mail addresses, SSNs, IP addresses, AWS key ids,
     mixed-case tokens and hex longer than 64 digits get the stand-in of their type."""
     monkeypatch.setattr(vault_module, "_synthetic_for", lambda fake, entity_type, seed: f"std{seed % 10**12}")
     values = [
-        "jane.doe@example.com", "123-45-6789", "4111 1111 1111 1111", "10.20.30.40",
+        "jane.doe@example.com", "123-45-6789", "10.20.30.40",
         "AK" + "IA" + "IOSFODNN7EXAMPLQ",
         "Zx8Kq2LmP9vR4tW7yB1nC5dF3gH6jJ0s", (H64 * 2)[:128],
     ]

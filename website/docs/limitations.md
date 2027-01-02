@@ -39,8 +39,9 @@ Canadian phone number.
 ## What it does not restore
 
 - A made-up value that the model shortens or changes may not be turned back into the real one, such as
-  "card ending in 4242" or the domain of an e-mail address alone. The reader can then see a realistic
-  value that is not the real one. From 1.18.0, another layout of the whole value is recognised: a phone
+  the area code of a phone number or the domain of an e-mail address alone. The reader can then see a
+  realistic value that is not the real one. From 1.18.0 the last four digits of a card are right, because
+  the made-up card ends in the same four, and another layout of the whole value is recognised: a phone
   number as digits in a `tel:` link, a card with dashes, an e-mail address in capitals.
 - A value in your **system prompt** does not come back with the default settings. See
   [the quick start](proxy.md#if-your-system-prompt-holds-contact-details).
