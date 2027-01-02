@@ -332,7 +332,21 @@ reports may add narrower constraints; none should imply a broader assurance than
   in the request or earlier in the session.
 - A postal address (type `POSTAL_ADDRESS`) is found in the US shape: house number, capitalised
   street name, street type, then a unit and a US city, state and ZIP code when they follow, and a
-  PO box. Other countries' orders, a street with no house number, a misspelt street type, and a
+  PO box. From 1.18.0 it is also found as it is written in Germany, France, Italy, Spain, the
+  Netherlands and Poland, in text values and replies. There a street needs a word that names one
+  (`Lindenstraße 12`, `12 rue de la Paix`, `ul. Lipowa 12`). One with no such word (`Finkenschlag 22`,
+  `Norwida 14`, `Klonowa 12`: usual in Poland) is found only with its postcode and town right after it,
+  a label (`Adresse:`), the heading of its column or the name of its JSON field. NOT found: a street and a
+  house number in two JSON fields, a postcode and a town apart from the street (in a field, a column or a
+  labelled line of their own), a street in small letters with no postcode (but for the commonest), a
+  number in words, a kilometre, most Mannheim squares (`Q7, 24`), a Postfach, and a floor described in
+  words after the street. Of 180 everyday texts written by someone who had not seen the patterns, 167 had
+  the street and number replaced whole (24 of 30 in Polish), and none of 320 ordinary ones was changed. In
+  some 80,000 sentences of news and Wikipedia text, four things that are no address were replaced. A game,
+  a product or a road named like a street (`Plaza Mayor 2`) is replaced. In synthetic mode the provider sees
+  the country; the floor is left out of the stand-in. Each line of an address is replaced on its own, a US one too, so the line
+  breaks stay.
+  Other countries' orders, a street with no house number, a misspelt street type, and a
   city, state or ZIP code on its own are NOT found. A title-case phrase with an address's shape
   (`Page 3 Section Lane`, `the 4 Main St matches`) is replaced.
 - A VAT number (type `VAT_NUMBER`, from 1.18.0) is found for Germany, France, Italy, Spain, the

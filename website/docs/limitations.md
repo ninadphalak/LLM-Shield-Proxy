@@ -28,7 +28,9 @@ synthetic text.
   (`password: hunter2`) is found.
 - **Some dates of birth and addresses.** A date of birth is found only right after a label
   such as `DOB:`. A postal address is found only in the US shape, with a house number and a street
-  type, or as a PO box.
+  type, or as a PO box, and from 1.18.0 as it is written in Germany, France, Italy, Spain, the
+  Netherlands and Poland. A street with no word such as "Straße" or "rue" is found there only with a
+  postcode, a label, a heading or a field name.
 
 It also replaces some harmless values, such as a bare 10-digit id or amount that fits a US or
 Canadian phone number.

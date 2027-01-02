@@ -144,8 +144,9 @@ def test_every_built_in_pattern_with_a_boundary_has_an_escape_aware_form():
         # A private key has no left boundary. A URL password, a value after a label and an email address
         # with letters outside ASCII are read in Python, which reads JSON escapes itself
         # (tests/test_passwords_in_urls.py, tests/test_labeled_secrets.py,
-        # tests/test_an_email_with_other_letters_is_replaced_whole.py).
-        if name in ("SSH_PRIVATE_KEY", "PASSWORD") or isinstance(pattern, (pe._LabeledFinder, pe._EmailFinder)):
+        # tests/test_an_email_with_other_letters_is_replaced_whole.py), and so is a European address
+        # (tests/test_european_addresses.py).
+        if name in ("SSH_PRIVATE_KEY", "PASSWORD") or isinstance(pattern, (pe._LabeledFinder, pe._EmailFinder, pe._EuropeanAddresses)):
             assert twin is regex
         else:
             assert twin is not regex, name
