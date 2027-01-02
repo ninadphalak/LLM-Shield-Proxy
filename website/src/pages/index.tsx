@@ -23,8 +23,10 @@ const TRY_IT = `pip install llm-shield-proxy
 llm-shield-proxy demo`;
 
 // The OpenAI example of docs/proxy.md, which CI runs against the image built from each commit.
-const START_PROXY = String.raw`docker run -d --name shield -p 127.0.0.1:8000:8000 \
+const START_PROXY = String.raw`export SHIELD_ENCRYPTION_KEY=$(openssl rand -hex 32)   # once; then keep it
+docker run -d --name shield -p 127.0.0.1:8000:8000 \
   -e VALID_VIRTUAL_KEYS=sk-my-client-key \
+  -e SHIELD_ENCRYPTION_KEY \
   -e OPENAI_API_KEY \
   -e ANTHROPIC_API_KEY \
   ghcr.io/ninadphalak/llm-shield-proxy:latest`;
