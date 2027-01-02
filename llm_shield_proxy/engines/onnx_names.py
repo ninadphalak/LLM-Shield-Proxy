@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import unicodedata
 from typing import Any, List, Optional, Sequence, Tuple
 
@@ -116,6 +117,34 @@ def names_in(labels: Sequence[Any], offsets: Sequence[Offsets], special: Optiona
                 names.append((start, end))
             first = -1
     return names
+
+
+# A letter of a script that writes spaces between words (Latin, Greek, Cyrillic), with an accent or not.
+_LETTERS = r"[A-Za-z\u00c0-\u052f\u1e00-\u1fff]"
+_REST_OF_A_WORD = re.compile(_LETTERS + "{1,40}")
+_START_OF_A_WORD = re.compile(_LETTERS + r"{1,40}\Z")
+
+
+def whole_words(text: str, names: List[Offsets]) -> List[Offsets]:
+    """`names`, each with the whole of its first and its last word.
+
+    The model reads a word in pieces and can leave one out: of "Brandst\u00e4tter" it can take all but the "r".
+    The stand-in then stood against that letter, and the reply was not restored.
+    """
+    words: List[Offsets] = []
+    for start, end in names:
+        if _REST_OF_A_WORD.match(text[start : start + 1]) and (before := _START_OF_A_WORD.search(text[max(0, start - 41) : start])):
+            first = start - len(before[0])
+            # "\\nAnna" in JSON text: the "n" is no letter of the name.
+            escaped = text[max(0, first - 1) : first] == "\\" and before[0][0] in "bfnrt"
+            start = first + escaped
+        if _REST_OF_A_WORD.match(text[end - 1 : end]) and (after := _REST_OF_A_WORD.match(text, end)):
+            end = after.end()
+        if words and start < words[-1][1]:
+            words[-1] = (words[-1][0], max(end, words[-1][1]))
+        else:
+            words.append((start, end))
+    return words
 
 
 def find_names(

@@ -4696,6 +4696,7 @@ class PIIEngine:
                         skip=excluded_interiors,
                         whole=refuse,
                     )
+                    names = onnx_names.whole_words(text, names)
                     raw_spans.extend((start, end, "PERSON", text[start:end]) for start, end in names)
                 except Exception as exc:
                     # There is nothing to fall back to, and that is the point: no heuristic
