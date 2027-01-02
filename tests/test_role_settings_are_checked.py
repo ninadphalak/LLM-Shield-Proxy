@@ -57,8 +57,8 @@ MCP_URL = "http://93.184.216.34/mcp"
 EMAIL = "jane.roe" + "@acme-corp.com"
 MARKER = "team-alpha-" + "7f3k9q2m"
 
-# It sets other settings when the proxy starts, so a role cannot hold it (test_settings_profiles.py).
-NOT_IN_A_ROLE = {"SHIELD_PROFILE", "EXTRA_PROVIDERS"}
+# SHIELD_PROFILE sets other settings when the proxy starts (test_settings_profiles.py). The other two are for the whole proxy.
+NOT_IN_A_ROLE = {"SHIELD_PROFILE", "EXTRA_PROVIDERS", "STORED_VALUES_ENCRYPTION_KEYS"}
 
 client = TestClient(app)
 

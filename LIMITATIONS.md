@@ -401,6 +401,9 @@ reports may add narrower constraints; none should imply a broader assurance than
 - Stateless crypto avoids a mapping database but plaintext still exists in process memory during
   transformation. Keys, crash dumps, swap, observability, and runtime administration remain in
   scope.
+- Real values in Redis are in clear text unless `STORED_VALUES_ENCRYPTION_KEYS` is set. With it, stand-ins, the number and
+  length of values, session ids and key fingerprints stay readable, and a value in clear text that someone else writes to Redis is still
+  read. A value whose key was removed from the list is not restored. In process memory values are never encrypted.
 - In-memory mappings live until cleanup, expiry, or process termination. Redis TTL makes keys
   eligible for expiry; it does not prove secure erasure from allocator memory, persistence files,
   replicas, backups, or snapshots.

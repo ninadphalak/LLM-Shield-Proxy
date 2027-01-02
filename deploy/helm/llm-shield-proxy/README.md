@@ -54,6 +54,10 @@ Secret if you use the `STATELESS_CRYPTO` masking mode, if you want stream digest
 several replicas must give the same value the same stand-in. Generate it with
 `python -c "import secrets; print(secrets.token_hex(32))"`.
 
+With Redis, add `STORED_VALUES_ENCRYPTION_KEYS` to the Secret too (from 1.18.0) to
+[encrypt the real values that the proxy stores there](https://llmshieldproxy.com/docs/features/data-protection-pii-redaction/stateless-redis-ttl-vault#encrypt-the-stored-values).
+It is another key, generated in the same way.
+
 ### 2. Write your values
 
 Save this as `my-values.yaml`:

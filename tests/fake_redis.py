@@ -70,9 +70,10 @@ class FakeRedisServer:
         with self.lock:
             return [self.strings.get(key) for key in keys]
 
-    def set(self, key: str, value: Any, nx: bool = False, ex: Optional[int] = None) -> Optional[bool]:
+    def set(self, key: str, value: Any, nx: bool = False, ex: Optional[int] = None, xx: bool = False) -> Optional[bool]:
         with self.lock:
-            if nx and (key in self.strings or key in self.hashes):
+            exists = key in self.strings or key in self.hashes
+            if (nx and exists) or (xx and not exists):
                 return None
             self._record("set", key, value)
             self.strings[key] = str(value)
@@ -123,6 +124,10 @@ class FakeRedisServer:
         with self.lock:
             return self.hashes.get(key, {}).get(field)
 
+    def hmget(self, key: str, fields: List[str]) -> List[Optional[str]]:
+        with self.lock:
+            return [self.hashes.get(key, {}).get(field) for field in fields]
+
     def hset(self, key: str, field: Any = None, value: Any = None, mapping: Optional[Dict[str, Any]] = None) -> int:
         with self.lock:
             given = dict(mapping or {}, **({} if field is None else {field: value}))
@@ -166,9 +171,19 @@ class _SyncPipeline:
     def __init__(self, server: FakeRedisServer) -> None:
         self._server = server
         self._queued: List[Tuple[str, tuple, dict]] = []
+        self._watched: Optional[Tuple[str, Dict[str, str]]] = None  # a hash, as it was at WATCH
+        self._immediate = False
+
+    def watch(self, key: str) -> None:
+        self._watched, self._immediate = (key, self._server.hgetall(key)), True
+
+    def multi(self) -> None:
+        self._immediate = False
 
     def __getattr__(self, name: str) -> Any:
-        getattr(self._server, name)  # AttributeError for an unknown command
+        command = getattr(self._server, name)  # AttributeError for an unknown command
+        if self._immediate:
+            return command
 
         def queue(*args: Any, **kwargs: Any) -> "_SyncPipeline":
             self._queued.append((name, args, kwargs))
@@ -178,8 +193,11 @@ class _SyncPipeline:
 
     def execute(self) -> List[Any]:
         queued, self._queued = self._queued, []
+        watched, self._watched = self._watched, None
         results: List[Any] = []
         with self._server.lock:
+            if watched and self._server.hgetall(watched[0]) != watched[1]:
+                raise redis_exceptions.WatchError("Watched variable changed.")
             for name, args, kwargs in queued:
                 try:
                     results.append(getattr(self._server, name)(*args, **kwargs))
