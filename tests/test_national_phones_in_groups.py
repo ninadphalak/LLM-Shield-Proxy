@@ -56,5 +56,7 @@ def test_a_national_number_in_groups_after_its_label_is_replaced(form, country, 
         "Mobile traffic 0.412 345",
     ],
 )
-def test_groups_of_digits_with_no_label_or_no_trunk_zero_are_sent_unchanged(text, httpx_mock):
+def test_groups_of_digits_with_no_label_or_no_trunk_zero_are_sent_unchanged(text, httpx_mock, monkeypatch):
+    # The five pairs of a French number are found with no label when this is on: test_national_phone_numbers.py.
+    monkeypatch.setattr(settings, "DETECT_NATIONAL_PHONES", False)
     assert _forwarded(text, httpx_mock) == text

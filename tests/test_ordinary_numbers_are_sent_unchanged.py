@@ -8,6 +8,7 @@ sent unchanged, unless its digits form a phone number of 10 or 11 digits.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
@@ -185,7 +186,7 @@ def test_a_line_above_is_about_the_number_that_starts_the_next_line(httpx_mock):
 def test_a_date_on_the_next_line_is_no_part_of_a_phone(httpx_mock):
     text = "mobile +1 415 555 0132\n2026-07-24 mobile 500 666 726\n2026-07-24"
     sent = _forwarded(text, httpx_mock)
-    assert sent.startswith("mobile [PHONE_1]\n2026-07-24") and sent.endswith("\n2026-07-24")
+    assert re.fullmatch(r"mobile \[PHONE_\d\]\n2026-07-24 mobile \[PHONE_\d\]\n2026-07-24", sent), sent
 
 
 def test_a_number_in_a_field_named_as_a_phone_is_replaced(httpx_mock):

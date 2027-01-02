@@ -1254,6 +1254,15 @@ class Settings(BaseSettings):
             "when the prompt holds no other person's data and no key or password. Settable per role."
         ),
     )
+    DETECT_NATIONAL_PHONES: bool = Field(
+        default=True,
+        description=(
+            "Replace as PHONE also a phone number written the national way, with no country code, of Germany, "
+            "France, Italy, Spain, the Netherlands and Poland, in text values and replies: French, Spanish and "
+            "some Dutch and Polish forms by their groups (06 12 34 56 78), the others with a word near them that "
+            "says it is a phone number. False sends them as earlier versions did."
+        ),
+    )
     TOOL_DESCRIPTION_VALUES: Literal["one_way", "restore"] = Field(
         default="one_way",
         description=(
