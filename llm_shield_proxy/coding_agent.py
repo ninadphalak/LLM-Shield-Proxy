@@ -36,6 +36,8 @@ What it guarantees:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -216,6 +218,22 @@ def load_or_create_key(path: Path) -> Tuple[str, bool]:
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(value + "\n")
     return value, True
+
+
+def kept_ids(encryption_key: str, agent: str, folder: str) -> Tuple[str, str]:
+    """The client key and the session id for `agent` in `folder`, the same on every run.
+
+    Both are part of every stand-in. An agent that continues a session sends the whole conversation
+    again, and with other stand-ins it would be another one: the prompt cache does not match, and
+    Claude's newer models refuse their earlier thinking. Which session an agent continues is not known
+    before it starts, but it is one of the same folder. Neither can be computed without the key, which
+    only this user can read."""
+
+    def derived(use: str) -> bytes:
+        text = "\x00".join(("agent", use, agent, folder))
+        return hmac.new(encryption_key.encode("utf-8"), text.encode("utf-8", "surrogateescape"), hashlib.sha256).digest()
+
+    return "sk-shield-agent-" + derived("client key").hex()[:48], "agent-" + derived("session").hex()[:32]
 
 
 # ---- Building the plan -------------------------------------------------------------------
@@ -741,6 +759,7 @@ def agent_main(argv: Optional[Sequence[str]] = None) -> int:
                 key, created = load_or_create_key(key_file)
                 if created and not args.quiet:
                     print(f"llm-shield-proxy: kept a new encryption key in {key_file}", file=sys.stderr)
+        client_key, session_id = kept_ids(key, args.agent, os.path.realpath(os.getcwd()))
         plan = build_plan(
             args.agent,
             agent_args,
@@ -749,6 +768,8 @@ def agent_main(argv: Optional[Sequence[str]] = None) -> int:
             encryption_key=key,
             upstream=args.upstream,
             agent_command=args.agent_command,
+            client_key=client_key,
+            session_id=session_id,
         )
         if args.dry_run:
             print(describe(plan))
