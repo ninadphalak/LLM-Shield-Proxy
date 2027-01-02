@@ -191,7 +191,7 @@ Use a random id and do not share it between users.
 - **Values in a system message do not come back by default.** The provider gets a stand-in, and so does
   your application if the model repeats it. See
   [values of a system prompt](../features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
-- **A model can rewrite a stand-in.** A stand-in that comes back in another form is not restored.
+- **A model can rewrite a stand-in.** A part of a stand-in, or a date in another form, is not restored.
 - **Only what goes through the proxy is covered.** This page covers `OpenAIChatGenerator`. Embedders and
   other generators were not run through the proxy for this page.
 - **One more process.** You run and watch the proxy. When it is down, calls fail.
