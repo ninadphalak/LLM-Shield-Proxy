@@ -37,6 +37,7 @@ It runs in your own infrastructure: a container, a Python package, or the Helm c
 hosted service and no account with the project, and the project receives none of your data. You
 choose the country and the data center. The source is Apache 2.0. See the
 [deployment guide](/docs/deployment).
+To keep every place in the EU, see [keeping data in the EU](/docs/compliance/keep-data-in-the-eu).
 
 ### How are callers authenticated?
 
