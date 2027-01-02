@@ -1490,6 +1490,9 @@ def _label_kind(label: str) -> Optional[str]:
     return None
 
 
+_PACKAGE_VERSION = re.compile(r"[~^]?[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}")
+
+
 def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bool, line_ends: bool) -> bool:
     """Whether `value`, written after a label of `kind`, is a literal secret.
 
@@ -1507,6 +1510,8 @@ def _labeled_value(value: str, kind: str, *, quoted: bool, code: bool, colon: bo
         return False
     if value[0] in "$[{<" or _TEMPLATE.search(value) or _MASKED.fullmatch(value) or _PASSWORD_STAND_IN.fullmatch(value):
         return False  # "$DB_PASS", "${PW}", "{{ .Values.pw }}", "<your-token>", "%s", "****", a stand-in
+    if _PACKAGE_VERSION.fullmatch(value):
+        return False  # a package named so: "generate-password": "^1.7.1"
     if value[0] in "!*&" and value[1:].isalpha():
         return False  # a YAML tag, alias or anchor ("!Ref", "*default")
     if value[0] == "/" or value.startswith(("./", "../", "~/")) or _WINDOWS_PATH.match(value):
@@ -3829,6 +3834,20 @@ def _few_places(text: str, values: Dict[str, str]) -> Optional[List[Tuple[int, s
     return places
 
 
+# A field that names a thing, with the word in it: `image: postgres:16`, `POSTGRES_USER=postgres`.
+_NAMES_A_THING = (
+    r"(?i:image|user|username|user_name|name|db|database|repository|service|host|hostname|driver|engine|provider)"
+    r"\\{0,3}[\"']? ?[:=] ?\\{0,3}[\"']?(?:[a-z0-9._-]{1,40}/){0,3}"
+)
+_A_WORD = re.compile(r"[a-z]{8,16}")
+
+
+def _names_a_thing(text: str, value: str) -> bool:
+    """Whether a password is also the name of a thing in `text`, as "postgres" and "wordpress" are in most
+    compose files. Replaced everywhere, it leaves no word that says which database that is."""
+    return _A_WORD.fullmatch(value) is not None and re.search(_NAMES_A_THING + value + r"(?![A-Za-z0-9_])", text) is not None
+
+
 def _repeats(text: str, raw_spans: List[_Span], without: Collection[str] = ()) -> Callable[[], Iterator[_Span]]:
     """Finds each other place a context-found value is written again, in the order of _resolve_overlaps.
 
@@ -3843,7 +3862,11 @@ def _repeats(text: str, raw_spans: List[_Span], without: Collection[str] = ()) -
     for start, end, entity_type, _matched in raw_spans:
         if entity_type in _REPEATED_TYPES and end - start >= _REPEAT_MIN_CHARS:
             values.setdefault(text[start:end], entity_type)
-    values = {value: entity_type for value, entity_type in values.items() if entity_type not in without}
+    values = {
+        value: entity_type
+        for value, entity_type in values.items()
+        if entity_type not in without and not (entity_type == "PASSWORD" and _names_a_thing(text, value))
+    }
     if not values:
         return lambda: iter(())
     taken = {(span[0], span[1]) for span in raw_spans}
