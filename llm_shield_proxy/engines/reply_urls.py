@@ -23,6 +23,8 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
+from hashlib import blake2b
+from itertools import islice
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 # The longest URL of a request that is remembered, and how much of them one session keeps.
@@ -84,6 +86,7 @@ _LOADED_ON = {
 _END_OF_STYLE = re.compile(r"</style", re.IGNORECASE)
 _END_OF_STYLE_IN_JSON = re.compile(r"""<\\?/style|(?<!\\)\"""", re.IGNORECASE)
 _MAIL_OR_PHONE = re.compile(r"(?:mailto|tel):", re.IGNORECASE)
+_MAIL_OR_PHONE_LINK = re.compile(r"""(?<![a-z0-9+.\-])(?:mailto|tel):[^\s"'<>()\\]{1,600}""", re.IGNORECASE)
 
 
 # In Markdown: what can stand before a definition on its line, the definition, one that is not
@@ -302,8 +305,10 @@ def _url_at(text: str, at: int, json_text: bool) -> Optional[_Url]:
     if found[0][0] == ":":
         while start > at and found.start() - start < _LONGEST_SCHEME and _SCHEME.match(text, start - 1):
             start -= 1
-    if json_text and start > at and text[start - 1] == "\\" and (escape := _JSON_BLANK.match(text, start - 1)):
+    if start > at and text[start - 1] == "\\" and (escape := (_JSON_BLANK if json_text else _WRITTEN_BREAK).match(text, start - 1)):
         start = min(escape.end(), found.start())  # "\nhttps://": the "n" is no part of the scheme
+    while found[0][0] == ":" and start < found.start() and not text[start].isalpha():
+        start += 1  # "+https://" in a patch: a scheme starts with a letter
     before = text[max(start - 2, at) : start]
     closing = _CLOSING.get(before[-1:])
     if closing is None and (attribute := _ATTRIBUTE_OPEN.search(text, at, start)):
@@ -391,6 +396,8 @@ class ReplyUrls:
         places += links
         self._values = sorted({place.value for place in places if place.value}, reverse=True)  # the first one last
         self._open_values: List[Tuple[int, int, int]] = []
+        # The address of a link or a tag that the last place of `around` is in, which a reader can open.
+        self.link: Optional[Tuple[int, int]] = None
 
     def around(self, place: int) -> Optional[Tuple[int, int]]:
         """The start and end of the URL that `place` is in, after its first character. A tag after
@@ -404,6 +411,7 @@ class ReplyUrls:
         self._open_values = [*open_values.values()][-3:]
         start = end = 0
         inside = [value for value in self._open_values if value[0] < place or place not in self._first]
+        self.link = inside[-1][:2] if inside else None
         if inside:
             # In a title, or with two readings of the text, it is not a URL the caller sent.
             start, end, _ = inside[-1]
@@ -532,6 +540,74 @@ def _parts(url: str) -> Iterator[str]:
     return (part.rstrip(_AFTER_URL).replace("\\/", "/") for part in url.split("]("))
 
 
+_HOST = re.compile(r"(?:[a-z0-9+.\-]{1,32}:)?(?:\\?/){2}([^\s/\\?#\]()<>\"'`]{1,255})", re.IGNORECASE)
+
+
+def _text_of_the_link(url: str, value_end: int) -> int:
+    """Where the address starts in "https://a.example/x](https://a.example/y?id=<value>", when the value that ends at
+    `value_end` is in the address and the text of the link names the same host, or none that a browser opens. 0 when not."""
+    at = url.rfind("](", 0, value_end)
+    if at < 0 or "](" in url[:at]:
+        return 0
+    text, address = _HOST.match(url), _HOST.match(url, at + 2)
+    if text is None or address is None:
+        return 0
+    opens = url[: text.start(1)].lower().rstrip("/\\") in ("http:", "https:", "ws:", "wss:", "ftp:", "")
+    return at + 2 if not opens or text[1].lower() == address[1].lower() else 0
+
+
+_ESCAPED_QUOTE = re.compile(r"\\{1,8}[\"']")
+
+
+def _in_a_string(url: str, value_end: int) -> Tuple[str, bool]:
+    """`url` without what the source code around it adds, and whether it ends there. In `"url: https://a.example\\n"`
+    an escape stands right after a URL, and in `"<a href=\\"/a\\">"` an escaped quote before it too. Only an
+    escape after the value that ends at `value_end` counts: what follows it can be a URL of its own."""
+    quote = _ESCAPED_QUOTE.match(url)
+    start = quote.end() if quote and quote.end() < value_end else 0
+    end = url.find("\\", value_end)
+    return url[start : end if end >= 0 else len(url)], end >= 0
+
+
+_MAX_ESCAPES = 4
+# A line break or a tab as source code writes it, also inside JSON text.
+_WRITTEN_BREAK = re.compile(r"\\+[nrt]")
+_LINE_BREAK = re.compile(r"[\r\n\t]|\\+[nrt]")
+_WEB_ADDRESS = re.compile(r"https?://")
+_BLANKS = re.compile(r"[\s\\]+")
+_MAX_LINE = 96  # characters of a line before a value
+_MAX_LINES = 4096
+_LINE = "\n"  # starts an entry of `OwnUrls` that is the start of a line
+
+
+def _entry(line: str) -> str:
+    """`line` as `OwnUrls` keeps it: short, since a file can have thousands of lines with a value."""
+    return _LINE + blake2b(line.encode("utf-8", "surrogatepass"), digest_size=12).hexdigest()
+
+
+def _line_up_to(text: str, value: int, end: int) -> str:
+    """The start of the line of `text` up to the value at `value` to `end`, as an entry of `OwnUrls`. No blank is in it and no
+    backslash, since each string around the code adds some, nor the "+" or "-" that a patch adds."""
+    line = _LINE_BREAK.split(text[max(0, value - 4 * _MAX_LINE) : value])[-1]
+    return _entry(_BLANKS.sub("", line).lstrip("+-")[-_MAX_LINE:] + text[value:end])
+
+
+def _after_a_url(text: str, url: int, value: int, end: int) -> str:
+    """As `_line_up_to`, for a line from the URL in it that starts at `url`. What is a blank stays one."""
+    return _entry(_BLANKS.sub(" ", text[url:value]) + text[value:end])
+
+
+def _up_to_escapes(url: str) -> Iterator[str]:
+    """`url` up to each of its first backslashes. In `"mysql://root:<value>@db/shop\n"` of a source file the
+    escape is no part of the URL. In a tool call, which is JSON text, it stands there with two backslashes."""
+    end = -1
+    for _ in range(_MAX_ESCAPES):
+        end = url.find("\\", end + 1, MAX_OWN_URL)
+        if end < 0:
+            return
+        yield url[:end].rstrip(_AFTER_URL)
+
+
 class OwnUrls:
     """The URLs a caller sent in which a value was replaced, as the provider received them.
 
@@ -542,34 +618,50 @@ class OwnUrls:
 
     def __init__(self) -> None:
         self._urls: Dict[str, None] = {}
-        self._characters = 0
+        self._lines: Dict[str, None] = {}  # see `note_lines`
+        self._characters = 0  # of the URLs
+        self._line_characters = 0
         self._lock = threading.Lock()
 
     def note(self, before: str, after: str) -> Tuple[List[str], List[str]]:
         """Remembers the URLs of `after`, a text of the request, that `before` does not hold.
         Returns those not remembered before, and those dropped for them."""
-        changed = dict.fromkeys(url for url in _urls_of(after) if url and len(url) <= MAX_OWN_URL and _CUT not in url)
-        for url in _urls_of(before) if changed else ():
-            changed.pop(url, None)
+        sent = dict.fromkeys(url for url in _urls_of(after) if url and _CUT not in url)
+        known = {part for url in _urls_of(before) for part in (url, *_up_to_escapes(url))} if sent else set()
+        changed: Dict[str, None] = {}
+        for url in sent:
+            if url in known:
+                continue
+            if cut := next((part for part in _up_to_escapes(url) if part not in known), ""):
+                changed[cut] = None
+            if len(url) <= MAX_OWN_URL:
+                changed[url] = None
         return self.add(changed)
 
     def add(self, urls: Iterable[str]) -> Tuple[List[str], List[str]]:
-        """Remembers `urls`, the newest last."""
+        """Remembers `urls`, the newest last. An entry that starts with `_LINE` is the start of a line."""
         new: List[str] = []
         dropped: List[str] = []
         with self._lock:
             for url in urls:
-                if url in self._urls:
-                    del self._urls[url]  # added again as the newest
+                kept = self._lines if url.startswith(_LINE) else self._urls
+                if url in kept:
+                    del kept[url]  # added again as the newest
                 else:
-                    self._characters += len(url)
                     new.append(url)
-                self._urls[url] = None
+                    if kept is self._urls:
+                        self._characters += len(url)
+                    else:
+                        self._line_characters += len(url)
+                kept[url] = None
             while len(self._urls) > _MAX_OWN_URLS or self._characters > _MAX_OWN_CHARACTERS:
-                oldest = next(iter(self._urls))
-                del self._urls[oldest]
-                self._characters -= len(oldest)
-                dropped.append(oldest)
+                dropped.append(next(iter(self._urls)))
+                del self._urls[dropped[-1]]
+                self._characters -= len(dropped[-1])
+            while len(self._lines) > _MAX_LINES or self._line_characters > _MAX_OWN_CHARACTERS:
+                dropped.append(next(iter(self._lines)))
+                del self._lines[dropped[-1]]
+                self._line_characters -= len(dropped[-1])
         return new, dropped
 
     def listed(self) -> List[str]:
@@ -577,11 +669,63 @@ class OwnUrls:
         with self._lock:
             return list(self._urls)
 
-    def holds(self, url: str) -> bool:
+    def entries(self) -> List[str]:
+        """All that `add` needs to remember the same."""
+        with self._lock:
+            return [*self._urls, *self._lines]
+
+    def note_lines(self, text: str, stand_ins: Iterable[Tuple[int, int]]) -> Tuple[List[str], List[str]]:
+        """Remembers how the lines of `text`, as the provider received it, start up to their `stand_ins`.
+
+        In a string of source code a whole file is one run of text, so a URL in it reads on through `\\n` into the next
+        lines: `"APP_URL=https://a.example\\nADMIN_EMAIL=<value>"`."""
+        lines: Dict[str, None] = {}
+        for start, end in islice(stand_ins, _MAX_LINES):
+            lines[_line_up_to(text, start, end)] = None
+            line = max(text.rfind(one, 0, start) for one in "\r\n") + 1
+            if start - line <= MAX_OWN_URL and (url := _WEB_ADDRESS.search(text, line, start)):
+                lines[_after_a_url(text, url.start(), start, end)] = None
+        return self.add(lines)
+
+    def in_source_code(self, text: str, urls: "ReplyUrls", url: int, value: int, end: int) -> Optional[bool]:
+        """Whether the value at `value` to `end`, in the URL that starts at `url`, is in a string of source code and no
+        part of the URL: the caller sent its line so, or the address of the link it is in, in a line after the URL. None: the end of the link says it, and is to come."""
+        if urls.link is None:
+            return self.holds_line(text, url, value, end)
+        start, stop = urls.link
+        if start <= url or _WRITTEN_BREAK.search(text, max(url, start - 4 * _MAX_LINE), start) is None:
+            return False
+        address = text[start : min(stop, start + MAX_OWN_URL + 1)]
+        if stop == len(text):
+            return None if self.may_hold(address, end - start) else False
+        return self.holds(address, end - start)
+
+    def holds_line(self, text: str, url: int, value: int, end: int) -> bool:
+        """Whether the value at `value` to `end` is in a line after the URL that starts at `url`, and the caller sent a line
+        that starts so. Or it is in the line of the URL, which a quote goes on to, and the caller sent just that URL and
+        what stands between: `write("https://a.example <value>")`."""
+        if _WRITTEN_BREAK.search(text, max(url, value - 4 * _MAX_LINE), value) is not None:
+            return _line_up_to(text, value, end) in self._lines
+        return value - url <= MAX_OWN_URL and _after_a_url(text, url, value, end) in self._lines
+
+    def holds(self, url: str, value_end: Optional[int] = None) -> bool:
+        """Whether `url`, with a value that ends at `value_end`, is one of these."""
+        if value_end is None:
+            return self._holds(url)
+        text = _text_of_the_link(url, value_end)
+        return self._holds(url[text:]) or self._holds(_in_a_string(url[text:], value_end - text)[0])
+
+    def _holds(self, url: str) -> bool:
         return len(url) <= MAX_OWN_URL and all(part in self._urls for part in _parts(url))
 
-    def may_hold(self, start: str) -> bool:
-        """Whether a URL that starts with `start` can still be one of these."""
+    def may_hold(self, start: str, value_end: int) -> bool:
+        """Whether a URL that starts with `start`, with a value that ends at `value_end`, can still be one of these."""
+        text = _text_of_the_link(start, value_end)
+        start, value_end = start[text:], value_end - text
+        written, ended = _in_a_string(start, value_end)
+        return self._may_hold(start) or (not ended and written != start and self._may_hold(written))
+
+    def _may_hold(self, start: str) -> bool:
         if not self._urls or len(start) > MAX_OWN_URL:
             return False
         *whole, last = _parts(_OPEN_ESCAPE.sub("", start))
@@ -590,7 +734,21 @@ class OwnUrls:
 
 
 def _urls_of(text: str) -> Iterator[str]:
-    json_text = text.lstrip()[:1] in ("{", "[")
+    """The URLs of `text`, and the addresses of its links, images and tags, a relative one included. A mail or phone
+    link is one too: in a string of source code, `href=\\"mailto:<value>\\"`, it reads as a relative address."""
+    for link in _MAIL_OR_PHONE_LINK.finditer(text):
+        yield from _parts(link[0])
+    yield from _urls_read(text, False)
+    if text.lstrip()[:1] in ("{", "["):  # JSON text, or a README that starts with a badge
+        yield from _urls_read(text, True)
+
+
+def _urls_read(text: str, json_text: bool) -> Iterator[str]:
+    places = _attributes(text, json_text)[0] if "<" in text else []
+    places += _links(text, json_text, 3)[0] if "](" in text or "]:" in text else []
+    for start, end, _ in filter(None, (place.value for place in places)):
+        if end - start <= MAX_OWN_URL:
+            yield from _parts(text[start:end])
     url = _url_at(text, 0, json_text)
     while url:
         yield from _parts(re.split("[<>]", text[url[1] : url[2]], maxsplit=1)[0])
@@ -601,6 +759,9 @@ def note_own_urls(vault: object, before: str, after: str) -> None:
     """For the request scan: `after` is what the provider gets for `before`."""
     urls = getattr(vault, "own_urls", None)
     if urls is not None:
-        new, dropped = urls.note(before, after)
-        if new:
-            vault.own_urls_changed(new, dropped)  # type: ignore[attr-defined]
+        changes = [urls.note(before, after)]
+        if ("/" in after or "\\" in after) and ("\n" in after or "\\n" in after):  # "/* Main */" reads as a relative address
+            changes.append(urls.note_lines(after, vault.stand_ins_in(after)))  # type: ignore[attr-defined]
+        for new, dropped in changes:
+            if new:
+                vault.own_urls_changed(new, dropped)  # type: ignore[attr-defined]

@@ -130,6 +130,6 @@ Some limits of `Shield` itself:
   the original text instead.
 - A stand-in that the model changed, for example by translating it, is not restored.
 - In a URL that was not in your text, a value is not filled in. It shows as a marker.
-- The address of a Markdown image that holds a value comes back as `[IMAGE_EXFILTRATION_BLOCKED]`, also when the
-  image was in your own text. Loading such an image would send the value to its server.
+- The address of a Markdown image that holds a value comes back as `[IMAGE_EXFILTRATION_BLOCKED]`, unless exactly
+  that address was in your own text. Loading such an image would send the value to its server.
 - Do not use it in the process that runs the proxy. After a `Shield()`, the proxy refuses to start there.
