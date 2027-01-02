@@ -167,6 +167,15 @@ from llm_shield_proxy.engines.vat_numbers import (
 from llm_shield_proxy.engines.vault import COUNTRY_CODE, Vault, made_up_by
 from llm_shield_proxy.observability.audit import AuditLogger
 from llm_shield_proxy.observability.tracing import tracer
+from llm_shield_proxy.security.tied_values import (
+    KEY_IN_A_HEADING,
+    Listing,
+    in_a_column,
+    is_a_spaced_setting,
+    value_after,
+)
+from llm_shield_proxy.security.written_passwords import find as find_written_passwords
+from llm_shield_proxy.security.written_passwords import possible as may_hold_a_written_password
 
 # isort: split
 from llm_shield_proxy.engines import id_documents
@@ -1647,6 +1656,72 @@ def _unquoted_value(text: str, start: int) -> Optional[int]:
     return end if end > start else None
 
 
+# What stands before the name in a line that holds one setting and nothing else: an indent, the line
+# number and the sign of a listing or a patch, and "export", "set", "ENV" or the dash of a YAML list.
+_BEFORE_A_SETTING = re.compile(
+    r"(?:^|[\r\n]|\\n)[ \t]*(?:\d{1,6}[ \t]*[:|\u2192\t-][ \t]*)?[+-]?[ \t]*(?:(?:export|set|setx|ENV|ARG|-)[ \t]+)?[\"']?$"
+)
+_CAPITALS = re.compile(r"[A-Z][A-Z0-9_]{0,63}=")
+_REST_OF_LINE = re.compile(r"(?:[^\s\\]|\\(?![bfnrtux/\\\"]))+")
+_NEXT_SETTING = re.compile(r"[;&][ \t]*[\w.-]{1,64}=")
+_SHELL_NAME = re.compile(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
+_AFTER_A_NAME = ("", "/", ".", ":", "-", "@", "[", "]", ")", "(", ",", ";")
+_ENTITY = re.compile(r"&(?:#\d{1,6}|#x[0-9a-fA-F]{1,5}|amp|lt|gt|quot|apos|nbsp);")
+
+
+def _end_of_setting(text: str, name_start: int, start: int, yaml: bool, flag: bool) -> Optional[int]:
+    """The end of a value without quotes that is the rest of its line ("DB_PASSWORD=aB3&x;9<k"), where "&",
+    ";", "<" and a quote are characters of the value, or None when the line holds anything else. Every
+    reader of .env files and of YAML takes such a value to the end of the line. On a command line
+    ("PGPASSWORD=aB3&x9 psql", `flag`: "--password aB3&x9") it goes to the next space."""
+    if not flag:
+        line = max(0, name_start - 64)
+        if name_start and text[name_start - 1] not in "\n\r \t\"'+-:|\u2192n":
+            return None
+        if not _BEFORE_A_SETTING.search(text[line:name_start] if line else "\n" + text[:name_start]):
+            return None
+    rest = _REST_OF_LINE.match(text, start, start + _LABELED_VALUE_MAX_CHARS + 1)
+    if rest is None or rest.end() - start > _LABELED_VALUE_MAX_CHARS:
+        return None
+    end = rest.end()
+    after = end
+    while after < len(text) and text[after] in " \t":
+        after += 1
+    if after < len(text) and text[after] not in "\r\n" and not text.startswith(("\\n", "\\r"), after):
+        command = flag or (not yaml and _CAPITALS.match(text, name_start) and (text[after].isalnum() or text[after] in "./"))
+        if not (after > end and (text[after] == "#" or command)):
+            return None
+    value = text[start:end]
+    if _NEXT_SETTING.search(value) or "</" in value or "://" in value:
+        return None  # a connection string, a query string, XML
+    if _is_code_call(value) and value.rstrip(";,")[-1:] in (")", "]"):
+        return None  # "password=getpass()"
+    if yaml and value[0] in "[{&*!|>%@":
+        return None
+    return None if flag and not value[0].isalnum() else end
+
+
+def _is_literal_setting(whole: str, kind: str, *, bare: str = "", code: bool = False) -> bool:
+    """Whether `whole`, the rest of a line or a word of a command, is a literal. With `bare`, what the rule
+    for a bare value reads of it, only when that rule would cut it ("aB3&x9", read as "aB3") or not see it
+    ("$aB3x9!", "aB3(x9"). `code`: spaces stand around the "=", so a quote or a bracket is one of code."""
+    if _ENTITY.search(whole):
+        return False  # text of a web page: "&#34;"
+    dollars = len(whole) - len(whole.lstrip("$"))
+    if dollars:
+        name = _SHELL_NAME.match(whole, dollars - 1)
+        if whole[dollars : dollars + 1] in ("", "{", "(") or (name is not None and whole[name.end() : name.end() + 1] in _AFTER_A_NAME):
+            return False  # "$DB_PASS", "$$DB_PASS", "${DB_PASS}", "$(cat secret)", "$tokens[0]"
+    elif bare:
+        if _is_code_call(whole):
+            if code or whole[-1] in "([" or "'" in whole or '"' in whole or not any(one.isdigit() for one in whole):
+                return False  # "token = attach(", "password: ENV["DB_PASSWORD"])}"
+        elif (code and any(sign in whole for sign in "('\"")) or not any(character.isalnum() for character in whole[len(bare) :]):
+            return False  # nothing is cut: the rule for a bare value decides
+    judged = whole[dollars:]
+    return judged[0] not in "<[{" and _labeled_value(judged, kind, quoted=True, code=False, colon=False, line_ends=True)
+
+
 def _line_ends(text: str, index: int) -> bool:
     """Only closing punctuation, spaces or a comment follow `index` on its line."""
     while index < len(text) and text[index] in " \t,;)]}\"'":
@@ -1736,8 +1811,16 @@ def _is_word_with_digits(value: str) -> bool:
     return value[-3:].isdigit() if _SECRET_NAME_WORDS.intersection(words) else digits > 1
 
 
+_ENDS_A_CELL = frozenset(("", " ", "|", "\t", ",", ";", '"', "\r", "\n", "\\"))
+
+
+def _is_tied_literal(kind: str, value: str) -> bool:
+    return bool(value) and _is_literal_setting(value, kind)
+
+
 def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
     """(start, end, PASSWORD or SECRET_KEY) of each value after a label (see above)."""
+    listing = Listing(text)
     found: List[Tuple[int, int, str]] = []
     size = len(text)
     position = 0
@@ -1760,15 +1843,29 @@ def _labeled_secrets(text: str) -> List[Tuple[int, int, str]]:
             continue  # the user of a URL ("https://x-access-token:PW@host"): the URL rule reads it
         label = text[start:end].rstrip(".-")
         kind = _label_kind(label) if label else None
+        if kind is None and label.lower() == "key" and (words := KEY_IN_A_HEADING.search(text, max(0, start - 16), start)):
+            heading = words.start("words")  # "| service | API key |"
+            values, resume = in_a_column(listing.plain, heading, start + len(label), functools.partial(_is_tied_literal, "SECRET_KEY"))
+            found += [(*value, "SECRET_KEY") for value in values]
         if kind is None:
             continue
-        span, resume = _value_after_label(text, start, end, kind)
+        span, resume = _value_after_label(text, start, end, kind, listing)
         if span is not None:
             found.append(span)
+        elif kind != "AUTHORIZATION" and text[end : end + 1] in _ENDS_A_CELL:
+            values, after = in_a_column(listing.plain, start, start + len(label), functools.partial(_is_tied_literal, kind))
+            found += [(*value, kind) for value in values]
+            resume = max(resume, after)
         position = max(position, resume)
 
 
-def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Optional[Tuple[int, int, str]], int]:
+def _fills_its_quotes(text: str, start: int, value_end: int, value: str) -> bool:
+    """Whether the label and its value are one quoted string, as a header of curl is: -H 'X-Api-Key: k9f3zz81'."""
+    mark = text[start - 1 : start]
+    return mark in ("'", '"') and text.startswith((mark, "\\" + mark), value_end) and any(map(str.isdigit, value))
+
+
+def _value_after_label(text: str, start: int, end: int, kind: str, listing: Listing) -> Tuple[Optional[Tuple[int, int, str]], int]:
     """The value after the label text[start:end], or None when no literal value follows, and
     where the scan goes on."""
     size = len(text)
@@ -1801,7 +1898,8 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
     elif flag and spaced and index < size and text[index] != "-":
         spaced = False  # "--password VALUE"
     else:
-        return None, end
+        tied = None if kind == "AUTHORIZATION" else value_after(listing.plain, start, end, functools.partial(_is_tied_literal, kind))
+        return (None, end) if tied is None else ((*tied, kind), tied[1])
     if index < size and text[index] in " \t":
         spaced = spaced or not colon
         while index < size and text[index] in " \t":
@@ -1830,13 +1928,21 @@ def _value_after_label(text: str, start: int, end: int, kind: str) -> Tuple[Opti
         return None, -value_end
     if value_end is None or value_end <= value_start:
         return None, end
+    setting = None if quote or listed else _end_of_setting(text, start, value_start, colon, flag)
+    if setting is not None:
+        whole = text[value_start:setting].rstrip(";,'\"`")
+        if whole and _is_literal_setting(whole, kind, bare=text[value_start:value_end] or "-", code=code and not colon):
+            return (value_start, value_start + len(whole), kind), value_start + len(whole)
     value = text[value_start:value_end]
-    line_ends = bool(quote) or _line_ends(text, value_end)
+    line_ends = bool(quote) or _line_ends(text, value_end) or _fills_its_quotes(text, start, value_end, value)
     listed = listed and code and not (spaced or quote or flag) and _is_word_with_digits(value)
     if listed:  # a password in a settings list, not a variable: judged as if it stood alone
         code, colon, line_ends = False, False, True
     # A command-line flag's value is a word of its own, never a name in code: "--token s.Ab12".
     if not _labeled_value(value, kind, quoted=bool(quote) or flag, code=code, colon=colon, line_ends=line_ends):
+        if code and not (quote or colon or keyword_argument) and _is_literal_setting(value, kind):
+            if is_a_spaced_setting(listing.plain, start, value_start, value_end):
+                return (value_start, value_end, kind), value_end
         return None, value_end if _ENVIRON_REFERENCE.fullmatch(value) else end
     if not quote and not flag and _is_code_syntax(value, text[value_end : value_end + 1]):
         return None, value_end
@@ -1879,7 +1985,7 @@ class _LabeledFinder(_Gated):
     __slots__ = ("kind",)
 
     def __init__(self, kind: str) -> None:
-        super().__init__(_LABEL_WORD, ("=", ":", "--"))
+        super().__init__(_LABEL_WORD, ("",))  # any text: the sign after a name can be a space
         self.kind = kind
         self.regex = self  # type: ignore[assignment]  # scanned through finditer below
 
@@ -1903,6 +2009,37 @@ class _LabeledFinder(_Gated):
 
 _LABELED_PASSWORDS = _LabeledFinder("PASSWORD")
 _LABELED_KEYS = _LabeledFinder("SECRET_KEY")
+
+
+def _is_written_password(value: str) -> bool:
+    return _is_literal_setting(value, "PASSWORD")
+
+
+class _WrittenFinder(_LabeledFinder):
+    """The passwords of sentences and of command lines (written_passwords.py). Same settings and same
+    place behind the other detectors as a value after a label."""
+
+    __slots__ = ()
+
+    def _possible(self, text: str) -> bool:
+        if not settings.DETECT_LABELED_SECRETS or not settings.DETECT_PASSWORDS:
+            return False
+        return may_hold_a_written_password(text)
+
+    def finditer(self, text: str) -> Iterator[_Found]:  # type: ignore[override]
+        spans = sorted(find_written_passwords(text, _is_written_password))
+        plain = Listing(text).plain
+        if plain != text:  # "  12\trequirepass ...", "./redis.conf:requirepass ..."
+            starts = [start for start, _ in spans]
+            for start, end in find_written_passwords(plain, _is_written_password):
+                at = bisect.bisect_left(starts, end)
+                if not at or spans[at - 1][1] <= start:
+                    yield _Found(text, start, end)
+        for start, end in spans:
+            yield _Found(text, start, end)
+
+
+_WRITTEN_PASSWORDS = _WrittenFinder("PASSWORD")
 
 
 def labeled_field_kind(label: Any) -> Optional[str]:
@@ -2465,6 +2602,7 @@ _TIER1_ADDED_FORMATS: List[Tuple[str, Any]] = [
     )),
     # A password or a key after a label (see _labeled_secrets).
     ("PASSWORD", _LABELED_PASSWORDS),
+    ("PASSWORD", _WRITTEN_PASSWORDS),  # in a sentence or on a command line
     ("SECRET_KEY", _LABELED_KEYS),
     # A date of birth after its label, and a postal address (DETECT_DATES_OF_BIRTH,
     # DETECT_POSTAL_ADDRESSES). Two HIPAA Safe Harbor identifiers with no fixed digit shape.
