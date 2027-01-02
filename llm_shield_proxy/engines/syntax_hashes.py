@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from typing import Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional, Tuple
 
 _Span = Tuple[int, int, str, str]
 
@@ -186,19 +186,24 @@ def syntax_hash_regions(text: str) -> List[Tuple[int, int]]:
     return merged
 
 
-def uuid_regions(text: str) -> List[Tuple[int, int]]:
-    """Canonical UUIDs with a hex letter, inside larger text, with no key-like word next to
-    them (some services issue UUIDs as API keys)."""
+def uuid_regions(text: str, is_card: Optional[Callable[[str], bool]] = None) -> List[Tuple[int, int]]:
+    """Canonical UUIDs inside larger text. The digits in one are no phone and no card. That holds next to a key-like
+    word too: a part of a UUID that is a key is no secret, and the whole key is found by its label. One of digits only
+    ("00000000-0000-...", "12345678-1234-...") is no UUID when it starts with a card, as `is_card` says: a card has the
+    same first groups.
+
+    Without `is_card`, as 1.8.0 read them: with a hex letter, and with no key-like word next to them."""
     regions: List[Tuple[int, int]] = []
     if "-" not in text:
         return regions
     for match in _UUID.finditer(text):
         start, end = match.span()
-        if not (
-            match.group(0).replace("-", "").isdigit()
-            or _whole_value(text, start, end)
-            or _next_to_key_word(text, start, end, False)
-        ):
+        digits = match.group(0).replace("-", "")
+        if is_card is not None:
+            kept = not digits.isdigit() or not any(is_card(digits[:length]) for length in range(13, 20))
+        else:
+            kept = not (digits.isdigit() or _whole_value(text, start, end) or _next_to_key_word(text, start, end, False))
+        if kept:
             regions.append((start, end))
     return regions
 
