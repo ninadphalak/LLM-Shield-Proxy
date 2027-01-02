@@ -164,6 +164,13 @@ reports may add narrower constraints; none should imply a broader assurance than
   (`sha256:<hex>`, `commit <hex>` in a sentence, `sha256 of the file: <hex>`) with no key-like
   word or credential label near it is sent unchanged, and that includes a password hash written
   that way. `SYNTAX_HASHES=redact` replaces them.
+- An Italian codice fiscale (`IT_CODICE_FISCALE`) and a Spanish DNI or NIE (`ES_DNI`), from 1.18.0, are
+  found with no label only when the check letter is right, and a DNI or NIE only in capitals. NOT found: a
+  mistyped one that no label right before it, heading, JSON field name or question names, a DNI with no
+  letter that nothing names, a DNI with a space before its letter that nothing names, and a codice fiscale
+  with a letter in place of a digit of the year. One part number in 23 that is eight digits and a capital
+  letter (`10485760K` too) is replaced. The stand-in of a DNI written with no letter is eight digits, and
+  those can be a real person's.
 - IPv6 addresses are found in text values and replies since 1.10.0, not in JSON keys, headers
   (an IPv6 address in a client-IP header is forwarded as before) or decoded text. An address with
   no group of three or four hex digits (`1:2:3:4:5:6:7:8`, `10::1`) is not found, nor is one with
