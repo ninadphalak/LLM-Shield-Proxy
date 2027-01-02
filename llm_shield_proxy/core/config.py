@@ -1233,6 +1233,16 @@ class Settings(BaseSettings):
             "start-up. At most 1,000 entries of at most 256 characters. Settable per role."
         ),
     )
+    DETECT_OTHER_EU_VAT_NUMBERS: bool = Field(
+        default=True,
+        description=(
+            "Replace as VAT_NUMBER also the VAT numbers of the other 21 EU member states, in text values and "
+            "replies: with the country code and a right check digit (ATU10223006), or after a label that says "
+            "what it is (OIB, CVR, DI\u010c, \u0391\u03a6\u039c, VAT number). The label stays. False sends them unchanged, as earlier "
+            "versions did, and keeps the numbers of the first six countries replaced. "
+            "DETECT_VAT_NUMBERS=false turns off both."
+        ),
+    )
     SYSTEM_PROMPT_VALUES: Literal["one_way", "restore"] = Field(
         default="one_way",
         description=(
