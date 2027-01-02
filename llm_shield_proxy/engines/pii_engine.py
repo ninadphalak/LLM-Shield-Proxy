@@ -210,6 +210,17 @@ INVISIBLE_CHARS_PATTERN: re.Pattern[str] = re.compile(
     "\U000e0000-\U000e007f"  # tag block, the classic ASCII smuggler
     "]"
 )
+# A joiner that is part of the writing: in an emoji of several, and in a word of Arabic, Persian, an Indian
+# language, Burmese or Khmer. One between two such characters hides no text, as a run of them could.
+_EMOJI = "\u2190-\u2bff\ufe0f\U0001f000-\U0001faff"
+_JOINED_LETTERS = "\u0620-\u065f\u066e-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\u0900-\u0dff\u1000-\u109f\u1780-\u17d3"
+_WRITTEN_JOINER: re.Pattern[str] = re.compile(
+    f"(?<=[{_EMOJI}])\u200d(?=[{_EMOJI}])"
+    f"|(?<=[{_JOINED_LETTERS}])[\u200c\u200d](?=[{_JOINED_LETTERS}])"
+    # The mark at the start of a file, which Visual Studio writes, at the start of its first line as an agent shows it: an edit
+    # of a file without it does not fit. One alone hides no text.
+    + "|(?:\\A|(?<=[\n\t\u2192+\"]))\ufeff(?=[\x20-\x7e])"
+)
 
 # Candidate base64 patterns for obfuscated PII smuggling.
 BASE64_CANDIDATE_PATTERN: re.Pattern[str] = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{8,}={0,2}(?![A-Za-z0-9+/=_-])")
@@ -2594,7 +2605,10 @@ def _as_written(text: str, normalized: str) -> str:
     """
     if normalized == text:
         return text
-    return INVISIBLE_CHARS_PATTERN.sub("", text)
+    joiners = {match.start() for match in _WRITTEN_JOINER.finditer(text)}
+    if not joiners:
+        return INVISIBLE_CHARS_PATTERN.sub("", text)
+    return INVISIBLE_CHARS_PATTERN.sub(lambda match: match[0] if match.start() in joiners else "", text)
 
 
 def calculate_shannon_entropy(text: str) -> float:

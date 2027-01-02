@@ -78,7 +78,8 @@ def test_text_with_nothing_to_replace_reaches_the_provider_as_written(httpx_mock
     sent, response = _chat(httpx_mock, text, reply=text)
 
     # Only the invisible characters the proxy strips from all request text are gone.
-    assert sent["messages"][0]["content"] == INVISIBLE_CHARS_PATTERN.sub("", text)
+    joined = case == "emoji-zwj-sequence"  # a joiner in an emoji is part of the writing
+    assert sent["messages"][0]["content"] == (text if joined else INVISIBLE_CHARS_PATTERN.sub("", text))
     assert response.json()["choices"][0]["message"]["content"] == text
 
 

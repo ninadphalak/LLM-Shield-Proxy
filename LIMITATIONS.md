@@ -520,8 +520,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   spaces. The text around it is forwarded as written. In a name of a field and in an identifier
   such as a file name, the text around the value is normalized too.
   Zero-width and other invisible characters are removed from the text values that are scanned as
-  text, a zero-width joiner in an emoji sequence and a zero-width non-joiner in Persian text
-  included. They are not removed from a base64 `data:` URI in which nothing is found, in the part
+  text, except the mark (U+FEFF) at the start of a file, a zero-width joiner in an emoji sequence, and a joiner or non-joiner in a word of
+  Arabic, Persian, an Indian language, Burmese or Khmer. They are not removed from a base64 `data:` URI in which nothing is found, in the part
   before the comma (a `name=` parameter, for example) or in the decoded text: it is forwarded as
   written. A `data:` URI of binary data, an image for example, is forwarded as written too. If
   something is found in the decoded text, the part before the comma loses them.
