@@ -161,7 +161,7 @@ settings:
 | Labeled password or secret | 68 | 58 |
 
 Our public [detection scorecard](/docs/features/detection-scorecard) has all 16 kinds, as percentages. It
-measures the detector alone on the same texts, and gives 88.8% for all values together with default settings.
+measures the detector alone on the same texts, for the version of the proxy that the page names.
 
 The rows matter more than the total. The proxy was `CLEAN` in step 3, and here it caught no name at all.
 Names of people are not replaced by default. That needs a

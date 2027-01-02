@@ -3,19 +3,17 @@
  "corpus_sha256": "320202b21ee7e6e2ca4fac79d257f859d3065ef31a399d1e04f9cbac9bb8d78b",
  "corpus_version": "1",
  "environment": {
-  "host": "a Linux container on a Windows laptop with an AMD Ryzen 7 5800U processor",
+  "host": "a Linux cloud machine with four cores of an Intel Xeon at 2.1 GHz",
   "machine": "x86_64",
-  "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41",
-  "python": "3.12.16"
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "python": "3.12.3"
  },
  "median_ms_of_each_run": [
-  0.131,
-  0.141,
-  0.127,
-  0.124,
-  0.128
+  0.304,
+  0.26,
+  0.246
  ],
- "median_ms_per_record": 0.128,
+ "median_ms_per_record": 0.26,
  "name": "LLM-Shield-Proxy",
  "packages": {},
  "schema": 1,
@@ -29,8 +27,8 @@
      "with_a_finding": 6
     },
     "overall": {
-     "correct": 1018,
-     "found": 1032,
+     "correct": 1028,
+     "found": 1042,
      "out_of_scope": 0
     },
     "precision": {
@@ -63,8 +61,8 @@
       "found": 97
      },
      "SECRET": {
-      "correct": 464,
-      "found": 464
+      "correct": 474,
+      "found": 474
      },
      "SSN": {
       "correct": 45,
@@ -112,7 +110,7 @@
       "partial": 0
      },
      "LABELED_PASSWORD": {
-      "caught": 58,
+      "caught": 68,
       "labeled": 68,
       "partial": 0
      },
@@ -171,7 +169,7 @@
     "precision.SECRET": 1.0,
     "precision.SSN": 1.0,
     "precision.UK_NINO": 1.0,
-    "precision.all": 0.9864,
+    "precision.all": 0.9866,
     "recall.AWS_ACCESS_KEY": 1.0,
     "recall.CREDIT_CARD": 1.0,
     "recall.EMAIL": 1.0,
@@ -179,7 +177,7 @@
     "recall.IBAN": 1.0,
     "recall.IP_ADDRESS": 1.0,
     "recall.JWT": 1.0,
-    "recall.LABELED_PASSWORD": 0.8529,
+    "recall.LABELED_PASSWORD": 1.0,
     "recall.PERSON": 0.0,
     "recall.PHONE": 1.0,
     "recall.PRIVATE_KEY": 1.0,
@@ -188,11 +186,11 @@
     "recall.UK_NINO": 1.0,
     "recall.URL_PASSWORD": 0.9833,
     "recall.VENDOR_API_KEY": 1.0,
-    "recall.all": 0.8882
+    "recall.all": 0.8969
    }
   }
  ],
- "version": "1.13.0",
+ "version": "1.17.0 plus unreleased changes on main",
  "findings": {
   "aws_access_key-0-0": [[25, 45, "AWS_API_KEY", 1.0]],
   "aws_access_key-0-1": [[25, 45, "AWS_API_KEY", 1.0]],
@@ -656,6 +654,16 @@
   "labeled_password-2-7": [[41, 51, "PASSWORD", 1.0]],
   "labeled_password-2-8": [[41, 61, "PASSWORD", 1.0]],
   "labeled_password-2-9": [[41, 56, "PASSWORD", 1.0]],
+  "labeled_password-3-0": [[22, 34, "PASSWORD", 1.0]],
+  "labeled_password-3-1": [[22, 33, "PASSWORD", 1.0]],
+  "labeled_password-3-2": [[22, 33, "PASSWORD", 1.0]],
+  "labeled_password-3-3": [[22, 38, "PASSWORD", 1.0]],
+  "labeled_password-3-4": [[22, 33, "PASSWORD", 1.0]],
+  "labeled_password-3-5": [[22, 36, "PASSWORD", 1.0]],
+  "labeled_password-3-6": [[22, 33, "PASSWORD", 1.0]],
+  "labeled_password-3-7": [[22, 35, "PASSWORD", 1.0]],
+  "labeled_password-3-8": [[23, 40, "PASSWORD", 1.0]],
+  "labeled_password-3-9": [[22, 33, "PASSWORD", 1.0]],
   "labeled_password-4-0": [[11, 28, "PASSWORD", 1.0]],
   "labeled_password-4-1": [[11, 27, "PASSWORD", 1.0]],
   "labeled_password-4-2": [[11, 24, "PASSWORD", 1.0]],
