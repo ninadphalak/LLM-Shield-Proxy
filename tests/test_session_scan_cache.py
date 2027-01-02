@@ -710,7 +710,7 @@ def test_every_setting_the_detectors_read_is_in_the_fingerprint(monkeypatch):
     monkeypatch.setattr(settings, "REDACTION_DISABLED_TYPES", "IP_ADDRESS")
     monkeypatch.setattr(settings, "ENABLE_TIER2_ENTROPY", True)
     texts = [_tool_result(i) for i in range(12)] + [f"sha256:{_hex(1, 64)} and commit {_hex(2)} by {_email(1)}"]
-    texts.append("host 2001:db8::1")
+    texts.append("host 2001:db8::1 of 12345678Z")
     texts.append("redis://:Tr0ub" "4dor&3@cache")
     texts.append("DOB: 03/12/1980 at 742 Evergreen Terrace")
     texts.append("VAT number DE111111125")
@@ -723,6 +723,7 @@ def test_every_setting_the_detectors_read_is_in_the_fingerprint(monkeypatch):
         "REDACTION_ALLOW_VALUES",
         "SYNTAX_HASHES",
         "SHANNON_MIN_LENGTH",
+        "DETECT_EU_IDS",
         "DETECT_IPV6_ADDRESSES",
         "DETECT_PASSWORDS",
         "DETECT_DATES_OF_BIRTH",
