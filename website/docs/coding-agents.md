@@ -85,9 +85,14 @@ What it does on each run:
   the project's `.env` file, or start the agent with `--agent-command` and a script that sets it.
 - **Keeps the encryption key.** It uses `SHIELD_ENCRYPTION_KEY` when you set it. Otherwise it makes
   one on the first run and keeps it in `llm-shield-proxy/agent-encryption-key` in your config
-  folder (`~/.config` on Linux and macOS, `%APPDATA%` on Windows), readable by you only. Each run
-  has its own session id, so a resumed session gets new stand-ins. Your earlier values still come
-  back correctly. `--key-file` names another file.
+  folder (`~/.config` on Linux and macOS, `%APPDATA%` on Windows), readable by you only.
+  `--key-file` names another file.
+- **Keeps a continued session as it was.** The session id and the agent's client key come from that key
+  and the folder you run the command in. So a session that you continue there (`claude -c`, `claude
+  --resume`, `codex resume`) gets the same stand-ins as before, and the provider's prompt cache and
+  Claude's earlier thinking still fit. Two chats in one folder get the same stand-in for the same value.
+  One thing is not carried over: which odd values are passwords. When the agent wrote a summary of a long
+  chat (`/compact`) and the word "password" is not beside the password there, it is sent after you continue.
 - **Sets the defaults this page recommends.** `SYNTAX_HASHES=keep` and `SCAN_CACHE_ENABLED=true`,
   with an `X-Session-ID` for the run sent by the agent (Claude Code through
   `ANTHROPIC_CUSTOM_HEADERS`, Codex through the provider's `http_headers`, Gemini CLI through
@@ -98,7 +103,7 @@ What it does on each run:
   proxy settings come from your environment, as when you start the proxy yourself. A relative path in
   `POLICIES_FILE_PATH`, or in another setting that names a file for the proxy to read or write (audit
   log and key, custom patterns, name model, outbound TLS files), means the folder you run the command in.
-  A policy file set this way applies to the agent. The agent's client key is new on each run, so the
+  A policy file set this way applies to the agent. The agent's client key is not one you set, so the
   agent gets the policy's `default_role`. Without one it is refused with `HTTP 403` (`FAIL_CLOSED`).
 - **Fails closed.** If the proxy stops while the agent runs, the agent's requests fail and none
   reaches the provider. The command then shows the proxy's last output.
@@ -208,8 +213,8 @@ every request goes to that address. Up to 1.15.0, set it: `https://api.anthropic
 Set `SHIELD_ENCRYPTION_KEY` yourself and keep it. Without it, each proxy process picks a
 random key, so the made-up values that stand in for your data change after a restart and
 differ between worker processes. A coding agent sends its whole conversation again on every
-turn. With changing stand-ins the provider sees a different prompt each time, and its prompt
-cache does not match.
+turn. With changing stand-ins the provider sees a different prompt each time: its prompt
+cache does not match, and Claude's newer models refuse their own earlier thinking.
 
 ### One proxy for two providers
 
