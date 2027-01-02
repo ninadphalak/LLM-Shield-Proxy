@@ -24,8 +24,9 @@ synthetic text.
   default, and it does not read text in their pictures.
 - **Some bare numbers.** An SSN without dashes (`536228147`) or a phone number of seven, eight or nine
   digits is sent when no SSN, tax, phone or card word is near it.
-- **A password in a sentence**, such as "my password is hunter2". A password after a label
-  (`password: hunter2`) is found.
+- **A password of letters only in a sentence**, such as "my password is sunshine". One with digits
+  ("my password is hunter2X9!") is found from 1.18.0, and so is any password after a label
+  (`password: sunshine`).
 - **Some dates of birth and addresses.** A date of birth is found only right after a label
   such as `DOB:`. A postal address is found only in the US shape, with a house number and a street
   type, or as a PO box, and from 1.18.0 as it is written in Germany, France, Italy, Spain, the

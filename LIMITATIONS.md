@@ -222,8 +222,20 @@ reports may add narrower constraints; none should imply a broader assurance than
   `--password X`, `?password=` in a query string, `Password=` in a connection string, a JSON
   field named `password`); a key or token after a label (`API_KEY=`, `client_secret:`,
   `GITHUB_TOKEN=`, `--token`, `Authorization: Bearer`) is found as `SECRET_KEY`. Only the value is
-  replaced. A password in prose ("my password is hunter2"), in Oracle's `user/password@host`
-  form, or after a label that is not a password or key word (`DB_CRED=`, `login:`) is NOT found.
+  replaced. A password in Oracle's `user/password@host` form, or after a label that is not a password or
+  key word (`DB_CRED=`, `login:`) is NOT found.
+  From 1.18.0 a password is also found in a sentence ("my password is hunter2X9!", "Passwort für den
+  Router: ...", also in French, Spanish, Portuguese, Italian, Dutch and Polish), alone on the line below
+  `Password:`, and in a table row that starts with the word. It must look like a password: six characters or more
+  with a digit or, when it has large and small letters, a sign such as `#` or `!` inside. NOT found in a sentence: a password of
+  letters only ("my password is sunshine"), one of fewer than six characters, one with a space in it, one
+  more than nine words behind the word for it, and one that reads as a technical name, a file, a measure
+  or a numbered thing (`sha256x`, `app2.py`, `24hours`; `field2` right behind the word).
+  A password is also found on the command line of `mysql` and `mariadb` tools, `curl -u`, `wget`, `sshpass`,
+  `redis-cli`, `docker`, `podman`, `helm`, `az` and `oc login`, `mongosh`, `sqlcmd`, `smbclient`, `lftp`,
+  `ldapsearch`, `keytool`, `zip`, `7z` and a few more, in `echo ... | sudo -S` and `chpasswd`, `net user`, SQL
+  (`IDENTIFIED BY '...'`, `WITH PASSWORD '...'`), `requirepass` and `.netrc`. Other programs are NOT known, and the
+  passwords such programs are tried out with (`root`, `test`, `postgres`) are sent.
   A secret that only its field name gives away (such as `password` or `api_key`) is also found when the
   JSON stands as a string inside other JSON, with or without a space after the colon.
   After a label, a value is left alone when it is a variable or a call in code
@@ -269,7 +281,9 @@ reports may add narrower constraints; none should imply a broader assurance than
   `secret=self.secret_v2`), and one of the nouns above with a plain last
   word (`password: account.hash`). `REDACTION_ALLOW_VALUES=form.password1.data` keeps such a name
   after a password label; after a key or token label no value can be kept.
-  A bare value stops at a space, a quote, `&`, `<`, `>`, `;` or `, `, and what follows is sent as written. It
+  A bare value that is the rest of its line, as in a `.env` file or in YAML, goes to the end of the line
+  (`DB_PASSWORD=aB3&x;9`, `password: aB3<x`). Elsewhere, or when `;` or `&` and the next setting follow
+  (`Password=aB3;Server=db`), it stops at a space, a quote, `&`, `<`, `>`, `;` or `, `, and what follows is sent as written. It
   also stops at a closing bracket that it did not
   open when that bracket ends it or only punctuation or a method call follows (`):`, `).chat(`). Before
   such a bracket `None`, `null`, `true`, `false` and, after a colon only, a plain type word
@@ -313,6 +327,18 @@ reports may add narrower constraints; none should imply a broader assurance than
   number, a key or a token keeps that type. In `https://host:443,ops@example.com` the text between the colon and the `@` (`443,ops`) is replaced as a URL password and the rest of the address as `EMAIL`: no part of the address is sent, and the reply gets the original text back. In tags and stateless crypto mode the stand-in is
   written in brackets, which Python's `urllib.parse` refuses in a URL; synthetic mode gives plain
   URL text.
+- In settings files and code a `PASSWORD` or a key is also found where another sign ties it to its name: a
+  second field that is called the value (`name: DB_PASSWORD` and `value: ...`, in YAML, JSON, Terraform and
+  XML attributes), an XML element (`<password>...</password>`), the next argument of a call
+  (`getenv("DB_PASSWORD", "...")`), a fallback (`process.env.DB_PASSWORD || "..."`), a setter
+  (`setPassword("...")`), a space after `ENV` or `SetEnv`, the heading of a column (CSV, tabs, Markdown), a
+  line of `.pgpass`, and `password = ...` alone in its line. What `cat -n`, `grep`, a patch or a
+  mail writes before each line does not hide it. NOT found there: a value with a space in it, a
+  value that comes before its name (`value="..." name="password"`), a heading that is no single name
+  (`Initial password`), a table of fixed width or without a heading, and, where the sign does not say that a
+  value follows (the text of `<string name="db_password">`, a Markdown table, a lower-case name before `||`, a
+  function that only names a password), a value of letters only. `password = sunshine` is found under a
+  `[section]` of an ini file only, because in code it names a variable.
 - A password, key, date of birth, address, phone, SSN or card number that is found by what
   stands beside it (a label, a heading, the name of its JSON field) is also replaced where the
   same value of 4 characters or more stands alone in any other text of the request, and in later
