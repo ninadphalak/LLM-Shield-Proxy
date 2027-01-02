@@ -92,7 +92,9 @@ also choose how values are replaced. See [Can I exclude a request?](policies.md#
   controls: [answers for a security review](compliance/security-review.md).
 - When the provider keeps the conversation, a reply can repeat a value of an earlier turn. The proxy restores it
   for `previous_response_id`, for 8 hours after the last use by default. When those values are gone, it refuses
-  the request. When it does not know the earlier turn at all, a stand-in stays in the text and a reply header says so. Other conversations kept by the provider are not covered. See
+  the request. When it does not know the earlier turn at all, a stand-in stays in the text and a reply header says so. A reply that is fetched later,
+  such as an OpenAI background answer, is restored for the same time. When its values are not known, personal data in it
+  shows as markers such as `[EMAIL_REDACTED]`. Other conversations kept by the provider are not covered. See
   [follow-up turns](features/data-protection-pii-redaction/stateless-redis-ttl-vault.md#follow-up-turns-without-a-session-id).
 - It has no guaranteed latency. `llm-shield-proxy demo` prints the time it adds on your machine.
 - CI plays the model provider with a stand-in and calls no live one. See

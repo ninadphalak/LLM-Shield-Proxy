@@ -21,6 +21,9 @@ When there is no marker either, the reply says so in a header (UNKNOWN). A store
 or is slow counts as not known: a request is never refused for it here, and the store is left
 alone for a while, so that not every request waits for it.
 
+A reply that the provider stores can also be fetched later: stored_replies.py reads the same copies. For that
+a chat completion with `store: true` leaves one too.
+
 A request with `X-Session-ID` uses its session and nothing else. It gets the header when it names
 the reply to a request without one, whose values the session does not have.
 """
@@ -167,7 +170,7 @@ memory_store = ReplyCopies()
 
 
 def applies_to(path: str) -> bool:
-    return request_format(path) == "openai responses"
+    return request_format(path) in ("openai responses", "openai chat")
 
 
 def _copy_of(vault: Vault, complete: bool, earlier: Optional[str] = None) -> bytes:
@@ -239,11 +242,17 @@ class Turn:
         self._keeps = False
         self._expired = False
         self._store_failed = False
+        self._is_chat = False
 
     @property
     def headers(self) -> Dict[str, str]:
         """For the reply: UNKNOWN when it can hold a stand-in that this proxy cannot restore."""
         return {} if self._complete else UNKNOWN
+
+    async def load_reply(self, reply_id: str) -> bool:
+        """Puts the values of the reply `reply_id` into the vault, to show that reply again. Whether they are known."""
+        await self.load(jsonio.dumps({"previous_response_id": reply_id}))
+        return self._found is not None
 
     def _name(self, reply_id: str) -> str:
         owner = "\x00".join((self._key_id, self._role, reply_id))
@@ -298,6 +307,16 @@ class Turn:
             return _refusal()
         if not isinstance(body, dict):
             return None
+        if request_format(path) == "openai chat":
+            # Each request sends its whole conversation. A copy only helps when the provider stores the reply.
+            self._keeps = (
+                settings.KEEP_VALUES_FOR_NEXT_TURN
+                and body.get("store") is True
+                and self._key_id != "anonymous"
+                and not self._in_session
+            )
+            self._is_chat = True
+            return None
         previous = body.get("previous_response_id")
         if previous and previous != self._found and not self._in_session:
             self._complete = False
@@ -343,9 +362,10 @@ class Turn:
             if self._keeps:
                 *lines, rest = (rest + piece).split(b"\n")
                 for line in lines:
-                    if line.startswith(b"data:") and b'"response"' in line:
+                    if line.startswith(b"data:") and (self._is_chat or b'"response"' in line):
                         event = await _parsed(line[5:])
-                        await self.keep(event.get("response") if isinstance(event, dict) else None)
+                        if isinstance(event, dict):
+                            await self.keep(event if self._is_chat else event.get("response"))
                 if len(rest) > settings.MAX_SSE_LINE_LENGTH:
                     self._keeps = False  # such a line ends the stream
             yield piece
