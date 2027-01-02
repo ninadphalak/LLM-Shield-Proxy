@@ -84,6 +84,9 @@ The middle column is what the provider's own pages said about the place on 2026-
 check it, so ask the provider before you rely on it. It says nothing about who owns the company. No
 request was sent to these addresses through the proxy.
 
+For the EU addresses of OpenAI, Azure, Amazon Bedrock and Google Cloud, and for where to run the proxy and Redis, see
+[keeping data in the EU](/docs/compliance/keep-data-in-the-eu).
+
 | Provider | Base URL to give the proxy | Where its pages say it runs | How it was checked |
 | --- | --- | --- | --- |
 | Berget AI | `https://api.berget.ai/v1` | [Stockholm, Sweden](https://docs.berget.ai/quickstart) | not run: from its documentation |
