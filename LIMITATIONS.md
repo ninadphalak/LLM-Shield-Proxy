@@ -997,7 +997,8 @@ reports may add narrower constraints; none should imply a broader assurance than
   networks, provider/model time, concurrency, and durable audit I/O.
 - **The published timing figures are local measurements, each on one machine.** They are:
   - the [median time per text](website/docs/features/detection-scorecard.md#totals) of the detector,
-    next to Presidio and LLM Guard: 0.128 ms with default settings, 6.141 ms with the name model on
+    0.26 ms with default settings, 8.265 ms with the name model on. The times of Presidio and LLM Guard
+    beside it are from another machine
   - the [time added per turn](website/docs/coding-agents.md#added-time) in a long coding-agent
     session: 113 ms for a 208 KiB request, 23 ms with the scan cache on
   - the [request rate and median time](website/docs/features/data-protection-pii-redaction/tier-3-quantized-onnx-bert-ner.md#several-workers)
