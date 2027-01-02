@@ -61,6 +61,10 @@ def test_environment_setup():
 
     _readyz_cache.clear()
 
+    from llm_shield_proxy.api import earlier_turns
+
+    earlier_turns.memory.clear()
+
 
 @pytest.fixture(autouse=True)
 def no_method_pinned_on_the_pii_engine():

@@ -477,11 +477,11 @@ later). Its key then goes in a variable of its own, not in one of the proxy's se
   value that stands in the system prompt, a key or password included. See
   [values of a system prompt](features/data-protection-pii-redaction/request-field-coverage.md#values-of-a-system-prompt).
 - **Bare hashes in tool results are replaced as secrets.** A bare hex string such as a commit hash on its own, as in `git log --format='%H %h'`, is replaced: many keys are bare hex. With `SYNTAX_HASHES=redact`, hashes in their own syntax are replaced too. Every replacement now comes back in the reply: a key or token replacement no longer takes the space and the digit after it. In synthetic mode the stand-in is other hex digits of the same length and letter case, so the model reads a hash, not an AWS key id.
-- **Thinking text the model wrote is checked again when the agent sends it back.** A value the
-  model wrote in its own thinking, such as an e-mail address it made up, reaches the agent
-  unchanged. On the next turn the agent sends that thinking block back, and the proxy replaces
-  the value. The provider then receives thinking text that differs from what it wrote. Whether
-  the provider accepts that was not checked.
+- **Thinking the proxy no longer knows is left out when Claude refuses it.** An agent sends the model's
+  thinking back on the next turn, and it goes out as the model wrote it, made-up values included. Earlier
+  messages go out as they did before too. After a restart of the proxy that can fail, because without Redis
+  the proxy forgets what it sent. Claude's newer models then refuse the request. The proxy sends it once
+  more without the earlier thinking, so the session goes on.
 - **A claude.ai login works with `llm-shield-proxy agent claude`, not with a proxy you start
   yourself on its default settings.** That proxy needs an API key. The command turns on
   [`ANTHROPIC_LOGIN_PASSTHROUGH`](deployment.md#security--authentication) for its run. A ChatGPT login
